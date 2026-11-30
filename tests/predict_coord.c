@@ -42,6 +42,8 @@ static int build_model(libxs_predict_t* model, int coordinate)
   int i, result = EXIT_SUCCESS;
   libxs_predict_set_decompose(model, LIBXS_PREDICT_RAW);
   libxs_predict_set_coordinate(model, coordinate);
+  /* the coordinate alone: a focus finds the inputs that carry the label for a rank as well */
+  libxs_predict_set_focus(model, LIBXS_PREDICT_FOCUS_NONE);
   for (i = 0; i < NENTRY && EXIT_SUCCESS == result; ++i) {
     double inputs[NINPUT], output;
     fill(inputs, &output, i);

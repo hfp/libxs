@@ -294,10 +294,20 @@ LIBXS_API_INLINE double internal_libxs_predict_decompose_probe(
      * measured as it would be built.
      */
     probe->kreq = model->kreq;
-    /* the reach in effect, as a fixed one: a probe runs no trial of its own */
-    probe->reach = (0 < model->reach_eff) ? model->reach_eff : LIBXS_PREDICT_REACH_NONE;
-    probe->reach_eff = model->reach_eff;
-    probe->focus = LIBXS_PREDICT_FOCUS_NONE;
+    /**
+     * A neighbour mode is scored as it would be built: with the reach and the
+     * focus its own trials settle, where the model's are still open. Scored
+     * without them, it was a candidate no build produces, and it lost to a
+     * forest on tables where the built one matches as many parameters.
+     */
+    if (0 != model->reach_done) {
+      probe->reach = (0 < model->reach_eff) ? model->reach_eff : LIBXS_PREDICT_REACH_NONE;
+      probe->reach_eff = model->reach_eff;
+    }
+    else {
+      libxs_predict_set_reach(probe, model->reach);
+    }
+    probe->focus = model->focus;
     { int nfit = 0, stride, seen = 0;
       for (i = 0; i < model->nentries; ++i) {
         if (0 == role[i]) ++nfit;
