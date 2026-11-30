@@ -4212,7 +4212,7 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_feat(
 
 
 LIBXS_API_INLINE double internal_libxs_predict_ts_window_score(
-  const libxs_predict_t* model, int w, int nsteps, int nfold)
+  const libxs_predict_t* model, int w)
 {
   const int s = model->nseries;
   const int h = model->noutputs;
@@ -4223,21 +4223,17 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_score(
   const int nwin = nts - w - h + 1;
   double result = 1e30;
   /**
-   * The window sizer scores the first step only (nsteps 1). Scoring the whole
-   * horizon instead was available as a switch and is not kept: it moves the
-   * selected window (14 to 20 on the monthly sunspot series) and recovers 0.1
-   * of the 2.8 points that window selection costs at six steps
+   * The proxy scores the first step only. Scoring the whole horizon instead
+   * was available as a switch and is not kept: it moves the selected window
+   * (14 to 20 on the monthly sunspot series) and recovers 0.1 of the 2.8
+   * points that window selection costs at six steps
    * (Section 5, "What Automatic Selection Costs" in the paper), so the
    * objective was never what made the proxy prefer short windows. A switch
-   * that changes the model and buys nothing is worse than no switch. The trial
-   * of the window's shape passes the horizon: a level moves the later steps,
-   * which the first does not show. It also holds back several stretches in
-   * turn (nfold), each answered by the windows before it and the later ones
-   * weighing more, as internal_libxs_predict_ts_window_probe does and for its
-   * reason: one stretch of a long cycle is no sample of the series.
+   * that changes the model and buys nothing is worse than no switch.
    */
+  const int nsteps = 1;
   const int nval = (nwin / 5 > 256) ? 256 : (nwin / 5 > 0 ? nwin / 5 : 1);
-  const int ntrain = nwin - nfold * nval;
+  const int ntrain = nwin - nval;
   if (nwin >= 8 && 0 < m && ntrain >= 4) {
     int f_pool = 0, o_pool = 0, mn_pool = 0, rg_pool = 0, rw_pool = 0;
     double* feat = (double*)LIBXS_PREDICT_MALLOC((size_t)nwin * m * sizeof(double), f_pool);
@@ -4247,8 +4243,8 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_score(
     double* raw = (double*)LIBXS_PREDICT_MALLOC((size_t)2 * s * w * sizeof(double), rw_pool);
     if (NULL != feat && NULL != outs && NULL != mn && NULL != rg && NULL != raw) {
       const int kk = (LIBXS_PREDICT_KNN < ntrain) ? LIBXS_PREDICT_KNN : ntrain;
-      double err_sum = 0, fold_err = 0, fold_wsum = 0;
-      int t, i, j, vi, fold;
+      double err_sum = 0;
+      int t, i, j, vi;
       for (t = 0; t < nwin; ++t) {
         const double level = internal_libxs_predict_ts_window_feat(model, w, t,
           raw, feat + (size_t)t * m);
@@ -4275,48 +4271,42 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_score(
           if (NULL != model->weights) f[j] *= model->weights[j];
         }
       }
-      for (fold = 0; fold < nfold; ++fold) {
-        const int begin = nwin - (nfold - fold) * nval;
-        err_sum = 0;
-        for (vi = begin; vi < begin + nval; ++vi) {
-          const double* q = feat + (size_t)vi * m;
-          double dist[LIBXS_PREDICT_KNN];
-          int idx[LIBXS_PREDICT_KNN];
-          int nfound = 0, worst = 0, step;
-          for (i = 0; i < begin; ++i) {
-            const double d = libxs_dist2(q, feat + (size_t)i * m, m);
-            if (nfound < kk) {
-              dist[nfound] = d; idx[nfound] = i;
-              if (d > dist[worst]) worst = nfound;
-              ++nfound;
-            }
-            else if (d < dist[worst]) {
-              int wi;
-              dist[worst] = d; idx[worst] = i;
-              worst = 0;
-              for (wi = 1; wi < kk; ++wi) {
-                if (dist[wi] > dist[worst]) worst = wi;
-              }
-            }
+      for (vi = ntrain; vi < nwin; ++vi) {
+        const double* q = feat + (size_t)vi * m;
+        double dist[LIBXS_PREDICT_KNN];
+        int idx[LIBXS_PREDICT_KNN];
+        int nfound = 0, worst = 0, step;
+        for (i = 0; i < ntrain; ++i) {
+          const double d = libxs_dist2(q, feat + (size_t)i * m, m);
+          if (nfound < kk) {
+            dist[nfound] = d; idx[nfound] = i;
+            if (d > dist[worst]) worst = nfound;
+            ++nfound;
           }
-          for (step = 0; step < nsteps; ++step) {
-            double wsum = 0, vsum = 0, pred = 0;
-            int exact = 0;
-            for (i = 0; i < nfound; ++i) {
-              const double ov = outs[(size_t)idx[i] * h + step];
-              if (dist[i] <= 0) { pred = ov; exact = 1; break; }
-              { const double wgt = 1.0 / sqrt(dist[i]);
-                wsum += wgt; vsum += wgt * ov;
-              }
+          else if (d < dist[worst]) {
+            int wi;
+            dist[worst] = d; idx[worst] = i;
+            worst = 0;
+            for (wi = 1; wi < kk; ++wi) {
+              if (dist[wi] > dist[worst]) worst = wi;
             }
-            if (0 == exact) pred = (wsum > 0) ? (vsum / wsum) : 0;
-            err_sum += LIBXS_FABS(pred - outs[(size_t)vi * h + step]);
           }
         }
-        fold_err += (fold + 1) * (err_sum / ((double)nval * nsteps));
-        fold_wsum += fold + 1;
+        for (step = 0; step < nsteps; ++step) {
+          double wsum = 0, vsum = 0, pred = 0;
+          int exact = 0;
+          for (i = 0; i < nfound; ++i) {
+            const double ov = outs[(size_t)idx[i] * h + step];
+            if (dist[i] <= 0) { pred = ov; exact = 1; break; }
+            { const double wgt = 1.0 / sqrt(dist[i]);
+              wsum += wgt; vsum += wgt * ov;
+            }
+          }
+          if (0 == exact) pred = (wsum > 0) ? (vsum / wsum) : 0;
+          err_sum += LIBXS_FABS(pred - outs[(size_t)vi * h + step]);
+        }
       }
-      result = fold_err / fold_wsum;
+      result = err_sum / ((double)nval * nsteps);
     }
     LIBXS_PREDICT_FREE(raw, rw_pool);
     LIBXS_PREDICT_FREE(rg, rg_pool);
@@ -4550,7 +4540,7 @@ LIBXS_API_INLINE int internal_libxs_predict_ts_window(
       }
       if (0 == ngrid || grid[ngrid - 1] != wcap) grid[ngrid++] = wcap;
       for (i = 0; i < ngrid; ++i) {
-        score[i] = internal_libxs_predict_ts_window_score(model, grid[i], 1, 1);
+        score[i] = internal_libxs_predict_ts_window_score(model, grid[i]);
         if (score[i] < score[best_i]) best_i = i;
       }
       if (score[best_i] < 1e29) {
@@ -4578,9 +4568,10 @@ LIBXS_API_INLINE int internal_libxs_predict_ts_window(
  * of several series lays its coordinates out by the window's length, which a
  * pyramid changes. What was left to the build is tried for a single series:
  * each combination sizes its own window where that is the build's too, and is
- * scored by the window sizer's held-back error over the whole horizon and
- * three stretches of the series; the least wins, and of equals the plainer
- * one. The level tried is the last value.
+ * scored by the held-back error of the window sizer; the least wins, and of
+ * equals the plainer one. The level tried is the last value. The sizer's first
+ * step is the score on purpose: taken over the whole horizon, it left out a
+ * level that takes 30% off the error of a daily river series.
  */
 LIBXS_API_INLINE void internal_libxs_predict_ts_shape_trial(libxs_predict_t* model)
 {
@@ -4607,10 +4598,7 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_shape_trial(libxs_predict_t* mod
         model->ts_pyramid_eff = (0 != try_pyramid) ? ip : fixed_pyramid;
         w = (0 < model->window) ? model->window
           : internal_libxs_predict_ts_window(model, model->ninputs);
-        if (0 < w) {
-          score = internal_libxs_predict_ts_window_score(model, w,
-            model->noutputs, 3);
-        }
+        if (0 < w) score = internal_libxs_predict_ts_window_score(model, w);
         if (score < best) {
           best = score;
           level = model->ts_level_eff;
