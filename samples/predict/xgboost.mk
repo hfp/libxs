@@ -92,5 +92,13 @@ ifneq (0,$(XGB))
   # headers of a foreign project are not held to the warning policy of this one
   ifneq (,$(XGBLDFLAGS))
     WERROR_CFLAG := $(NULL)
+  else ifneq (,$(wildcard $(XGBOOST_ROOT)/include/xgboost/c_api.h))
+    # a checkout has the headers only, and a build without the comparison says so
+    $(info XGBoost: headers in $(XGBOOST_ROOT) but no library, built without it. Set XGBOOST_LIBDIR, or PYTHON to an interpreter that has the xgboost package ($(PYTHON) has none).)
   endif
 endif
+# What the objects are compiled against, rewritten only when it changes: a build
+# that gains or loses XGBoost recompiles instead of keeping the binaries it found.
+XGBSTATE := $(BLDDIR)/.xgboost
+XGBSTATEOK := $(shell $(MKDIR) -p $(BLDDIR) && { echo '$(XGBLDFLAGS)' \
+  | cmp -s - $(XGBSTATE) || echo '$(XGBLDFLAGS)' > $(XGBSTATE); })

@@ -51,6 +51,15 @@ library only):
     make                                  # or found via pkg-config
     XGB=0 make                            # never compile it in
 
+A source checkout under `XGBOOST_ROOT` has the headers but no library. The
+library is then taken from the Python package of the interpreter `PYTHON`
+names, or from the directory `XGBOOST_LIBDIR` names:
+
+    make XGBOOST_ROOT=/path/to/xgboost PYTHON=/path/to/venv/bin/python
+
+Where the headers are found and no library is, the build says so and goes
+without the comparison.
+
 Requesting `xgb` from a binary built without it is an error, not a silent
 LIBXS-only run.
 
