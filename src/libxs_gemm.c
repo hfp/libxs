@@ -8,6 +8,7 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 #include <libxs/libxs_gemm.h>
+#include <libxs/libxs_cpuid.h>
 #include <libxs/libxs_math.h>
 #include <libxs/libxs_malloc.h>
 #include "libxs_gemm_internal.h"
@@ -455,8 +456,10 @@ LIBXS_API_INLINE int internal_libxs_gemm_select(
      * a caller streaming such windows on purpose says so (stream) */
     strided = (0 == stream && (kernel_shape->lda > (0 != ta ? kk : km)
       || kernel_shape->ldb > (0 != tb ? kn : kk)));
+    /* LIBXSMM transposes A using AVX2 instructions on AVX-only targets unless M is a multiple of 8 */
     xgemm_ok = (1.0 == kernel_shape->alpha
-      && (0.0 == kernel_shape->beta || 1.0 == kernel_shape->beta));
+      && (0.0 == kernel_shape->beta || 1.0 == kernel_shape->beta)
+      && (0 == ta || 0 == LIBXS_MOD2(km, 8) || LIBXS_X86_AVX != libxs_cpuid(NULL)));
     kernel_ok = (0 != kernel_ok
       && kflops < (size_t)internal_libxs_gemm_jit_max * kbytes);
     /* even when requested (LIBXS_GEMM_BACKEND=1), since LIBXSMM or BLAS take over */

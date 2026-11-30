@@ -325,7 +325,9 @@ requests the respective generator regardless.
 
 Among the generators, automatic selection tries the MKL JIT first and
 LIBXSMM second, which in addition requires `alpha` of one and `beta` of
-zero or one. A shape that neither generator serves reaches BLAS.
+zero or one. On x86 with AVX but without AVX2, LIBXSMM is also skipped
+for a transposed A unless M is a multiple of eight, since its kernels
+fault there. A shape that neither generator serves reaches BLAS.
 
 Backend callback signatures (MKL-compatible):
 
