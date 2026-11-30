@@ -135,7 +135,7 @@ CALL libxs_syrk_release(plan)
 
 - **Arguments:** a, b, and c are `C_LOC` pointers. ldb=0 selects SYRK, as in C. The backends (module LIBXS) are OPTIONAL function pointers, and module LIBXS_JIT fills them in.
 - **OpenMP:** compiled with OpenMP, `libxs_syrk` runs over a team sized by `libxs_syrk_ntasks`, unless it is called from within a parallel region.
-- **Errors:** without `info`, an error goes to stderr.
+- **Errors:** `info` receives the status the C functions return (0: success); without `info`, an error is not reported.
 - **Distributed:** `dist` is a `TYPE(libxs_pdist_t)` with the Fortran handle of the communicator as is, and `ranks = C_LOC` of an `INTEGER(C_INT)` array.
 - **Device:** `device` is a `TYPE(libxs_syrk_device_t)` as an implementation provides it (`C_FUNPTR` and `C_PTR` members).
 

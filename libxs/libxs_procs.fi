@@ -1309,17 +1309,11 @@
           END IF
         END SUBROUTINE
 
-        ! without info, an error is reported rather than lost
+        ! status as the C functions return it (no output)
         SUBROUTINE internal_syrk_status(status, info)
-          USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: ERROR_UNIT
           INTEGER(C_INT), INTENT(IN) :: status
           INTEGER(C_INT), INTENT(OUT), OPTIONAL :: info
-          IF (PRESENT(info)) THEN
-            info = status
-          ELSE IF (0 .NE. status) THEN
-            WRITE(ERROR_UNIT, "(A)")                                    &
-     &        "LIBXS ERROR: invalid or failed SYRK/SYR2K"
-          END IF
+          IF (PRESENT(info)) info = status
         END SUBROUTINE
 
         ! SYRK/SYR2K over an OpenMP team which balances itself, unless
