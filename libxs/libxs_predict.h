@@ -482,7 +482,8 @@ LIBXS_API void libxs_predict_set_series_aux(libxs_predict_t* model,
  * (default) lets the build decide by trial together with the pyramid (see
  * libxs_predict_set_series_pyramid): for a single series, each combination
  * sizes its window as the build would and is scored by the window sizer's
- * held-back error, the last value serving as the level; the least wins. It
+ * held-back error over the whole horizon, the last value serving as the level;
+ * the least wins. It
  * costs up to four runs of the sizer. Several series keep the values as they
  * are unless told otherwise. Not applied to a differenced series (see
  * libxs_predict_set_diff). LIBXS_PREDICT_LEVEL overrides the setting at build.
