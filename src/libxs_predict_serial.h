@@ -454,12 +454,15 @@ LIBXS_API_INLINE size_t internal_libxs_predict_ksel_write(unsigned char* dst,
   /* a series window that is not read as given: its level and whether it is a pyramid */
   const int shaped = (0 < model->nseries
     && (0 < model->ts_level_eff || 0 != model->ts_pyramid_eff)) ? 1 : 0;
+  /* the views of a window bank, which follow from their count */
+  const int bank = (1 < model->nbank && NULL != model->bank_w) ? 1 : 0;
   size_t result = 0;
   int j;
   /* version 2: an older file derives the count; one without bit 2 has no reach,
-   * one without bit 4 no focus, one without bit 8 a window read as given */
+   * one without bit 4 no focus, one without bit 8 a window read as given, one
+   * without bit 16 no window bank */
   WRITE_U8((NULL != model->k_sel ? 1 : 0) | (0 < model->reach_eff ? 2 : 0)
-    | (0 != focus ? 4 : 0) | (0 != shaped ? 8 : 0));
+    | (0 != focus ? 4 : 0) | (0 != shaped ? 8 : 0) | (0 != bank ? 16 : 0));
   if (NULL != model->k_sel) {
     for (j = 0; j < model->noutputs; ++j) WRITE_U8(model->k_sel[j]);
   }
@@ -473,6 +476,7 @@ LIBXS_API_INLINE size_t internal_libxs_predict_ksel_write(unsigned char* dst,
     WRITE_U8(LIBXS_MIN(model->ts_level_eff, 255));
     WRITE_U8(model->ts_pyramid_eff);
   }
+  if (0 != bank) WRITE_U8(LIBXS_MIN(model->nbank, 255));
   return result;
 }
 
@@ -1336,7 +1340,23 @@ LIBXS_API_INLINE int internal_libxs_predict_flags_read(const unsigned char** src
 }
 
 
-/** What internal_libxs_predict_ksel_write wrote (version 2): neighbour counts, reach and focus. */
+/**
+ * What a loaded model derives from what its file holds, before the mean/median
+ * trial that votes as the model will: the factors of a focus, the views of a
+ * window bank, and the signature a blend weighs clusters by.
+ */
+LIBXS_API_INLINE void internal_libxs_predict_derived(libxs_predict_t* model)
+{
+  int c;
+  internal_libxs_predict_focus_apply(model);
+  internal_libxs_predict_bank_all(model);
+  for (c = 0; c < model->nclusters && NULL != model->clusters; ++c) {
+    internal_libxs_predict_cluster_sig(&model->clusters[c], model->noutputs);
+  }
+}
+
+
+/** What internal_libxs_predict_ksel_write wrote (version 2): neighbour counts, reach, focus, window shape and bank. */
 LIBXS_API_INLINE int internal_libxs_predict_ksel_read(const unsigned char** src,
   const unsigned char* end, libxs_predict_t* model)
 {
@@ -1394,6 +1414,12 @@ LIBXS_API_INLINE int internal_libxs_predict_ksel_read(const unsigned char** src,
     model->ts_level_eff = (int)shape[0];
     model->ts_pyramid = (0 != shape[1]) ? 1 : 0;
     model->ts_pyramid_eff = model->ts_pyramid;
+  }
+  if (EXIT_SUCCESS == result && 0 != (v & 16)) {
+    uint8_t nbank = 0;
+    result = internal_libxs_predict_read(src, end, &nbank, 1);
+    /* the request the views are rebuilt from once the series is known */
+    model->nbank = (int)nbank;
   }
   return result;
 }
@@ -1850,8 +1876,7 @@ LIBXS_API_INLINE libxs_predict_t* internal_libxs_predict_load_hknn(
     internal_libxs_predict_support_all(model);
     internal_libxs_predict_keff_all(model);
     internal_libxs_predict_kapply(model);
-    /* before the trial below, which votes as the model will */
-    internal_libxs_predict_focus_apply(model);
+    internal_libxs_predict_derived(model);
     if (0 >= model->central) internal_libxs_predict_central_all(model);
   }
   else if (NULL != model) {
@@ -2313,8 +2338,7 @@ LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
       internal_libxs_predict_support_all(model);
       internal_libxs_predict_keff_all(model);
       internal_libxs_predict_kapply(model);
-      /* before the trial below, which votes as the model will */
-      internal_libxs_predict_focus_apply(model);
+      internal_libxs_predict_derived(model);
       if (0 >= model->central) internal_libxs_predict_central_all(model);
     }
     else if (0 == hknn && NULL != model) {

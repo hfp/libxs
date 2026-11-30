@@ -1753,6 +1753,22 @@ LIBXS_API_INLINE void internal_libxs_predict_lsq_fit(
 }
 
 
+/**
+ * What a blend of a temporal model weighs its clusters by: the mean of the
+ * outputs' fit errors. Derived from what a file holds, so it is taken after a
+ * refit and again after a load: left at zero there, a loaded model blended
+ * with other weights than the one it was saved from.
+ */
+LIBXS_API_INLINE void internal_libxs_predict_cluster_sig(
+  internal_libxs_predict_cluster_t* cl, int n)
+{
+  double sum = 0;
+  int j;
+  for (j = 0; j < n && NULL != cl->errors; ++j) sum += cl->errors[j];
+  cl->fprint_sig = (0 < n) ? (sum / n) : 0.0;
+}
+
+
 LIBXS_API_INLINE void internal_libxs_predict_cluster_refit(
   internal_libxs_predict_cluster_t* cl, int n, int use_fprint, const int discrete[])
 {
@@ -1861,12 +1877,8 @@ LIBXS_API_INLINE void internal_libxs_predict_cluster_refit(
     LIBXS_PREDICT_FREE(buf, buf_pool);
   }
   { int nclassify = 0;
-    double sig_sum = 0;
-    for (j = 0; j < n; ++j) {
-      nclassify += cl->mode[j];
-      sig_sum += cl->errors[j];
-    }
-    cl->fprint_sig = (n > 0) ? sig_sum / n : 0.0;
+    for (j = 0; j < n; ++j) nclassify += cl->mode[j];
+    internal_libxs_predict_cluster_sig(cl, n);
     cl->k_eff = (nclassify > n / 2)
       ? LIBXS_MIN(LIBXS_MAX(5, nc / 3), LIBXS_PREDICT_KNN)
       : LIBXS_MIN(LIBXS_MAX(3, (int)(sqrt((double)nc) + 0.5)),

@@ -30,7 +30,7 @@ static double value(int t)
 }
 
 
-static libxs_predict_t* build_model(int nlevel, int pyramid)
+static libxs_predict_t* build_model(int nlevel, int pyramid, int nbank)
 {
   libxs_predict_t* result = libxs_predict_create(WINDOW, HORIZON);
   int t, ok = (NULL != result) ? EXIT_SUCCESS : EXIT_FAILURE;
@@ -40,6 +40,7 @@ static libxs_predict_t* build_model(int nlevel, int pyramid)
     libxs_predict_set_series(result, 1, WINDOW);
     libxs_predict_set_series_level(result, nlevel);
     libxs_predict_set_series_pyramid(result, pyramid);
+    libxs_predict_set_series_bank(result, nbank);
   }
   for (t = 0; t < NTRAIN && EXIT_SUCCESS == ok; ++t) {
     const double v = value(t);
@@ -94,12 +95,13 @@ static libxs_predict_t* reload(const libxs_predict_t* model)
 
 int main(void)
 {
-  libxs_predict_t* plain = build_model(-1, -1);
-  libxs_predict_t* level = build_model(1, -1);
-  libxs_predict_t* both = build_model(1, 1);
-  libxs_predict_t* tried = build_model(0, 0);
-  int result = (NULL != plain && NULL != level && NULL != both && NULL != tried)
-    ? EXIT_SUCCESS : EXIT_FAILURE;
+  libxs_predict_t* plain = build_model(-1, -1, 1);
+  libxs_predict_t* level = build_model(1, -1, 1);
+  libxs_predict_t* both = build_model(1, 1, 1);
+  libxs_predict_t* tried = build_model(0, 0, 1);
+  libxs_predict_t* views = build_model(1, -1, 2);
+  int result = (NULL != plain && NULL != level && NULL != both && NULL != tried
+    && NULL != views) ? EXIT_SUCCESS : EXIT_FAILURE;
   if (EXIT_SUCCESS == result) {
     libxs_predict_query_t qp, ql, qb;
     memset(&qp, 0, sizeof(qp));
@@ -138,6 +140,25 @@ int main(void)
       result = EXIT_FAILURE;
     }
   }
+  /* window views are saved with the model: a loaded one averages the same views */
+  if (EXIT_SUCCESS == result) {
+    libxs_predict_t* const v = reload(views);
+    libxs_predict_query_t qv, qr;
+    memset(&qv, 0, sizeof(qv));
+    memset(&qr, 0, sizeof(qr));
+    libxs_predict_query(views, &qv);
+    if (NULL != v) libxs_predict_query(v, &qr);
+    if (2 != qv.nbank || 0 == error(views, level)) {
+      fprintf(stderr, "a second view was not built or changed nothing (%i views)\n", qv.nbank);
+      result = EXIT_FAILURE;
+    }
+    else if (NULL == v || qv.nbank != qr.nbank || 0 != error(views, v)) {
+      fprintf(stderr, "a reloaded model lost its window views (%i of %i)\n",
+        qr.nbank, qv.nbank);
+      result = EXIT_FAILURE;
+    }
+    libxs_predict_destroy(v);
+  }
   /* the shape is saved: a loaded model reads its windows as the built one did */
   if (EXIT_SUCCESS == result) {
     libxs_predict_t* const l = reload(level);
@@ -154,6 +175,7 @@ int main(void)
     libxs_predict_destroy(b);
     libxs_predict_destroy(l);
   }
+  libxs_predict_destroy(views);
   libxs_predict_destroy(tried);
   libxs_predict_destroy(both);
   libxs_predict_destroy(level);
