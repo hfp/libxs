@@ -262,6 +262,7 @@ libxs_predict_set_coordinate
 libxs_predict_set_decompose
 libxs_predict_set_diff
 libxs_predict_set_floor
+libxs_predict_set_focus
 libxs_predict_set_forest
 libxs_predict_set_missing
 libxs_predict_set_mode
@@ -273,6 +274,8 @@ libxs_predict_set_series
 libxs_predict_set_series_aux
 libxs_predict_set_series_bank
 libxs_predict_set_series_deriv
+libxs_predict_set_series_level
+libxs_predict_set_series_pyramid
 libxs_predict_set_smooth
 libxs_predict_set_target
 libxs_predict_set_transform
