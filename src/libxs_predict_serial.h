@@ -451,12 +451,15 @@ LIBXS_API_INLINE size_t internal_libxs_predict_ksel_write(unsigned char* dst,
   /* the factors exist where an output has a focus, and only then is one written */
   const int focus = (NULL != model->focus_fac && NULL != model->focus_mask
     && NULL != model->focus_group) ? 1 : 0;
+  /* a series window that is not read as given: its level and whether it is a pyramid */
+  const int shaped = (0 < model->nseries
+    && (0 < model->ts_level_eff || 0 != model->ts_pyramid_eff)) ? 1 : 0;
   size_t result = 0;
   int j;
   /* version 2: an older file derives the count; one without bit 2 has no reach,
-   * one without bit 4 no focus */
+   * one without bit 4 no focus, one without bit 8 a window read as given */
   WRITE_U8((NULL != model->k_sel ? 1 : 0) | (0 < model->reach_eff ? 2 : 0)
-    | (0 != focus ? 4 : 0));
+    | (0 != focus ? 4 : 0) | (0 != shaped ? 8 : 0));
   if (NULL != model->k_sel) {
     for (j = 0; j < model->noutputs; ++j) WRITE_U8(model->k_sel[j]);
   }
@@ -465,6 +468,10 @@ LIBXS_API_INLINE size_t internal_libxs_predict_ksel_write(unsigned char* dst,
     WRITE_U8(model->focus_ngroups);
     WRITE_BLK(model->focus_group, (size_t)model->ninputs);
     WRITE_BLK(model->focus_mask, (size_t)model->noutputs);
+  }
+  if (0 != shaped) {
+    WRITE_U8(LIBXS_MIN(model->ts_level_eff, 255));
+    WRITE_U8(model->ts_pyramid_eff);
   }
   return result;
 }
@@ -1380,6 +1387,14 @@ LIBXS_API_INLINE int internal_libxs_predict_ksel_read(const unsigned char** src,
   }
   /* as the reach: what the file holds or lacks is kept, and no trial reruns */
   model->focus_done = 1;
+  if (EXIT_SUCCESS == result && 0 != (v & 8)) {
+    uint8_t shape[2] = { 0, 0 };
+    result = internal_libxs_predict_read(src, end, shape, 2);
+    model->ts_level = (int)shape[0];
+    model->ts_level_eff = (int)shape[0];
+    model->ts_pyramid = (0 != shape[1]) ? 1 : 0;
+    model->ts_pyramid_eff = model->ts_pyramid;
+  }
   return result;
 }
 

@@ -50,6 +50,10 @@
 #if !defined(LIBXS_PREDICT_REACH_DEFAULT)
 #  define LIBXS_PREDICT_REACH_DEFAULT 4
 #endif
+/* Recent values a pyramid window keeps as they are; older ones enter as means over blocks doubling from this length. */
+#if !defined(LIBXS_PREDICT_PYRAMID)
+#  define LIBXS_PREDICT_PYRAMID 4
+#endif
 /* Groups of inputs a focus is chosen among, a mask of them being one byte. */
 #define LIBXS_PREDICT_FOCUSGROUPS 8
 /* What an input outside an output's focus keeps of its squared difference: a tie-break. */
@@ -586,6 +590,13 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   /** Window views: nbank requested, bank_w[] lags each view reads. */
   int nbank;
   int* bank_w;
+  /**
+   * Shape of a series window (see set_series_level, set_series_pyramid): the
+   * requests (positive: as given, zero: the build's trial decides, negative:
+   * off), and what the expansion of the series settled on, which is what every
+   * later reader goes by and what is saved.
+   */
+  int ts_level, ts_pyramid, ts_level_eff, ts_pyramid_eff;
   int diff_mode, diff_order;
   int refine;
   /** Absent inputs accepted (set_missing), and whether any is actually present.
@@ -2768,6 +2779,20 @@ LIBXS_API void libxs_predict_set_series_bank(libxs_predict_t* model, int nbank)
 }
 
 
+LIBXS_API void libxs_predict_set_series_level(libxs_predict_t* model, int nlevel)
+{
+  LIBXS_ASSERT(NULL != model);
+  if (NULL != model) model->ts_level = nlevel;
+}
+
+
+LIBXS_API void libxs_predict_set_series_pyramid(libxs_predict_t* model, int enable)
+{
+  LIBXS_ASSERT(NULL != model);
+  if (NULL != model) model->ts_pyramid = enable;
+}
+
+
 LIBXS_API void libxs_predict_set_series_aux(libxs_predict_t* model, int naux)
 {
   LIBXS_ASSERT(NULL != model);
@@ -3922,6 +3947,116 @@ LIBXS_API_INLINE double* internal_libxs_predict_slot(
 }
 
 
+/* Coordinates a series window of w values takes (internal_libxs_predict_ts_shape). */
+LIBXS_API_INLINE int internal_libxs_predict_ts_width(
+  const libxs_predict_t* model, int w)
+{
+  int result = w;
+  if (0 != model->ts_pyramid_eff && 2 * LIBXS_PREDICT_PYRAMID <= w) {
+    int used = LIBXS_PREDICT_PYRAMID, b = LIBXS_PREDICT_PYRAMID;
+    result = LIBXS_PREDICT_PYRAMID;
+    while (used + b <= w) {
+      used += b;
+      b *= 2;
+      ++result;
+    }
+  }
+  return result;
+}
+
+
+/**
+ * Values a caller hands over per query: the windows as given and what follows
+ * them for a series, the inputs otherwise. A series stores fewer coordinates
+ * than that once it is differenced, extended by differences, or read as a
+ * pyramid, and rows of queries are laid out by what the caller holds.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_rowsize(const libxs_predict_t* model)
+{
+  return (0 < model->nseries && 0 < model->window)
+    ? (model->nseries * model->window + model->naux) : model->ninputs;
+}
+
+
+/* Non-zero where a window is not read as it is given. */
+LIBXS_API_INLINE int internal_libxs_predict_ts_shaped(
+  const libxs_predict_t* model, int w)
+{
+  return (0 < model->ts_level_eff
+    || w != internal_libxs_predict_ts_width(model, w)) ? 1 : 0;
+}
+
+
+/* The transform the target's window is read through: its output transform where the window is assembled. */
+LIBXS_API_INLINE int internal_libxs_predict_ts_transform(
+  const libxs_predict_t* model)
+{
+  return (NULL != model->transforms && (0 < model->naux || 0 < model->nderiv))
+    ? model->transforms[model->target] : 0;
+}
+
+
+/* What a future of output j is stored relative to, given the target's level. */
+LIBXS_API_INLINE double internal_libxs_predict_ts_offset(
+  const libxs_predict_t* model, int j, double level)
+{
+  return (0 >= model->ts_level_eff) ? 0.0 : ((NULL != model->transforms)
+    ? internal_libxs_predict_fwd(model->transforms[j], level) : level);
+}
+
+
+/**
+ * Shapes the windows of the series (w values each, oldest first) into the
+ * coordinates the distance reads, written to out, which is not lags: each
+ * series relative to its level, the mean of its last ts_level_eff values, and
+ * as a pyramid where that is in effect - the recent values as they are, older
+ * ones as means over blocks that double in length going back, oldest first.
+ * What is older than the last whole block is not read. The target's values and
+ * its level pass through the transform its window is read through, so that
+ * internal_libxs_predict_ts_assemble finds them transformed. Returns the
+ * target's level as given: the stored futures are relative to it (see
+ * internal_libxs_predict_ts_offset), and a forecast is given it back.
+ */
+LIBXS_API_INLINE double internal_libxs_predict_ts_shape(
+  const libxs_predict_t* model, int w, const double* lags, double* out)
+{
+  const int s = model->nseries;
+  const int wf = internal_libxs_predict_ts_width(model, w);
+  const int nl = LIBXS_MIN(model->ts_level_eff, w);
+  double result = 0;
+  int si, i;
+  for (si = 0; si < s; ++si) {
+    const int tf = (si == model->target)
+      ? internal_libxs_predict_ts_transform(model) : 0;
+    const double* const x = lags + (size_t)si * w;
+    double* const f = out + (size_t)si * wf;
+    double level = 0, base;
+    for (i = 0; i < nl; ++i) level += x[w - 1 - i];
+    if (0 < nl) level /= nl;
+    if (si == model->target) result = level;
+    base = (0 < nl) ? internal_libxs_predict_fwd(tf, level) : 0.0;
+    if (wf == w) {
+      for (i = 0; i < w; ++i) f[i] = internal_libxs_predict_fwd(tf, x[i]) - base;
+    }
+    else {
+      int at = w - LIBXS_PREDICT_PYRAMID, b = LIBXS_PREDICT_PYRAMID;
+      int c = wf - LIBXS_PREDICT_PYRAMID;
+      for (i = 0; i < LIBXS_PREDICT_PYRAMID; ++i) {
+        f[c + i] = internal_libxs_predict_fwd(tf, x[at + i]) - base;
+      }
+      while (0 < c) {
+        double sum = 0;
+        at -= b;
+        for (i = 0; i < b; ++i) sum += internal_libxs_predict_fwd(tf, x[at + i]);
+        f[--c] = sum / b - base;
+        b *= 2;
+      }
+    }
+  }
+  return result;
+}
+
+
 LIBXS_API_INLINE int internal_libxs_predict_ts_diff_order(
   const libxs_predict_t* model)
 {
@@ -3947,11 +4082,13 @@ LIBXS_API_INLINE int internal_libxs_predict_ts_diff_order(
 
 LIBXS_API_INLINE void internal_libxs_predict_ts_assemble(
   const libxs_predict_t* model, int w, const double* lags,
-  const double* aux, double* out)
+  const double* aux, double* out, int shaped)
 {
   const int s = model->nseries;
   const int tgt = model->target;
-  const int tf = (NULL != model->transforms) ? model->transforms[tgt] : 0;
+  /* a shaped window arrives transformed (internal_libxs_predict_ts_shape) */
+  const int tf = (NULL != model->transforms && 0 == shaped)
+    ? model->transforms[tgt] : 0;
   int si, i, k;
   for (si = 0; si < s; ++si) {
     const int t = (si == tgt) ? tf : 0;
@@ -4032,24 +4169,33 @@ LIBXS_API_INLINE int internal_libxs_predict_ts_window_acf(
 }
 
 
-LIBXS_API_INLINE void internal_libxs_predict_ts_window_feat(
+/* The features of the window starting at step t and the target's level; raw holds 2 * s * w values. */
+LIBXS_API_INLINE double internal_libxs_predict_ts_window_feat(
   const libxs_predict_t* model, int w, int t, double* raw, double* feat)
 {
   const int s = model->nseries;
+  const int wf = internal_libxs_predict_ts_width(model, w);
+  const double* lags = raw;
+  double result = 0;
   int si, i;
   for (si = 0; si < s; ++si) {
     for (i = 0; i < w; ++i) {
       raw[si * w + i] = model->ts_buf[(t + i) * s + si];
     }
   }
+  if (0 != internal_libxs_predict_ts_shaped(model, w)) {
+    result = internal_libxs_predict_ts_shape(model, w, raw, raw + (size_t)s * w);
+    lags = raw + (size_t)s * w;
+  }
   if (model->naux > 0 || model->nderiv > 0) {
     const double* aux = (NULL != model->aux_buf)
       ? model->aux_buf + (size_t)(t + w) * model->naux : NULL;
-    internal_libxs_predict_ts_assemble(model, w, raw, aux, feat);
+    internal_libxs_predict_ts_assemble(model, wf, lags, aux, feat, (lags != raw) ? 1 : 0);
   }
   else {
-    memcpy(feat, raw, (size_t)s * w * sizeof(double));
+    memcpy(feat, lags, (size_t)s * wf * sizeof(double));
   }
+  return result;
 }
 
 
@@ -4060,7 +4206,8 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_score(
   const int h = model->noutputs;
   const int tgt = model->target;
   const int nts = model->nts;
-  const int m = s * w + model->nderiv + model->naux;
+  const int m = s * internal_libxs_predict_ts_width(model, w)
+    + model->nderiv + model->naux;
   const int nwin = nts - w - h + 1;
   double result = 1e30;
   /**
@@ -4081,17 +4228,19 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_score(
     double* outs = (double*)LIBXS_PREDICT_MALLOC((size_t)nwin * h * sizeof(double), o_pool);
     double* mn = (double*)LIBXS_PREDICT_MALLOC((size_t)m * sizeof(double), mn_pool);
     double* rg = (double*)LIBXS_PREDICT_MALLOC((size_t)m * sizeof(double), rg_pool);
-    double* raw = (double*)LIBXS_PREDICT_MALLOC((size_t)s * w * sizeof(double), rw_pool);
+    double* raw = (double*)LIBXS_PREDICT_MALLOC((size_t)2 * s * w * sizeof(double), rw_pool);
     if (NULL != feat && NULL != outs && NULL != mn && NULL != rg && NULL != raw) {
       const int kk = (LIBXS_PREDICT_KNN < ntrain) ? LIBXS_PREDICT_KNN : ntrain;
       double err_sum = 0;
       int t, i, j, vi;
       for (t = 0; t < nwin; ++t) {
-        internal_libxs_predict_ts_window_feat(model, w, t, raw, feat + (size_t)t * m);
+        const double level = internal_libxs_predict_ts_window_feat(model, w, t,
+          raw, feat + (size_t)t * m);
         for (j = 0; j < h; ++j) {
           const double o = model->ts_buf[(t + w + j) * s + tgt];
-          outs[(size_t)t * h + j] = (NULL != model->transforms)
-            ? internal_libxs_predict_fwd(model->transforms[j], o) : o;
+          outs[(size_t)t * h + j] = ((NULL != model->transforms)
+            ? internal_libxs_predict_fwd(model->transforms[j], o) : o)
+            - internal_libxs_predict_ts_offset(model, j, level);
         }
       }
       for (j = 0; j < m; ++j) { mn[j] = feat[j]; rg[j] = feat[j]; }
@@ -4210,6 +4359,9 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe(
             probe->smooth = model->smooth;
             probe->central = model->central;
             probe->nbank = model->nbank;
+            /* the shape as settled: a probe holds no trial of its own */
+            probe->ts_level = (0 < model->ts_level_eff) ? model->ts_level_eff : -1;
+            probe->ts_pyramid = (0 != model->ts_pyramid_eff) ? 1 : -1;
             probe->nderiv = model->nderiv;
             probe->naux = a;
             probe->nseries = s;
@@ -4399,6 +4551,54 @@ LIBXS_API_INLINE int internal_libxs_predict_ts_window(
 
 
 /**
+ * Settles the shape of a series window. What the caller fixed is taken where it
+ * can apply: a differenced series has no level left to remove, and a rotation
+ * of several series lays its coordinates out by the window's length, which a
+ * pyramid changes. What was left to the build is tried for a single series:
+ * each combination sizes its own window where that is the build's too, and is
+ * scored by the held-back error of the window sizer; the least wins, and of
+ * equals the plainer one. The level tried is the last value.
+ */
+LIBXS_API_INLINE void internal_libxs_predict_ts_shape_trial(libxs_predict_t* model)
+{
+  const int level_ok = (0 > model->diff_mode) ? 1 : 0;
+  const int pyramid_ok = (2 > model->nseries
+    || LIBXS_PREDICT_RAW == model->decompose
+    || LIBXS_PREDICT_HKNN == model->decompose
+    || LIBXS_PREDICT_RF == model->decompose) ? 1 : 0;
+  const int try_level = (0 == model->ts_level && 0 != level_ok
+    && 1 >= model->nseries) ? 1 : 0;
+  const int try_pyramid = (0 == model->ts_pyramid && 0 != pyramid_ok
+    && 1 >= model->nseries) ? 1 : 0;
+  int level = (0 < model->ts_level && 0 != level_ok) ? model->ts_level : 0;
+  int pyramid = (0 < model->ts_pyramid && 0 != pyramid_ok) ? 1 : 0;
+  if (0 != try_level || 0 != try_pyramid) {
+    const int fixed_level = level, fixed_pyramid = pyramid;
+    double best = DBL_MAX;
+    int il, ip;
+    for (il = 0; il <= try_level; ++il) {
+      for (ip = 0; ip <= try_pyramid; ++ip) {
+        double score = DBL_MAX;
+        int w;
+        model->ts_level_eff = (0 != try_level) ? il : fixed_level;
+        model->ts_pyramid_eff = (0 != try_pyramid) ? ip : fixed_pyramid;
+        w = (0 < model->window) ? model->window
+          : internal_libxs_predict_ts_window(model, model->ninputs);
+        if (0 < w) score = internal_libxs_predict_ts_window_score(model, w);
+        if (score < best) {
+          best = score;
+          level = model->ts_level_eff;
+          pyramid = model->ts_pyramid_eff;
+        }
+      }
+    }
+  }
+  model->ts_level_eff = level;
+  model->ts_pyramid_eff = pyramid;
+}
+
+
+/**
  * Differences s series of n steps d times in place, element (step i, series si)
  * at buf[i * ldt + si * lds]: each pass leaves one step fewer at the front.
  */
@@ -4422,11 +4622,17 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_expand(libxs_predict_t* model)
   const int s = model->nseries;
   const int h = model->noutputs;
   int nts = model->nts, diff_d, w, m, nwindows;
-  int raw_pool = 0, in_pool = 0, out_pool = 0;
+  int raw_pool = 0, in_pool = 0, out_pool = 0, wf;
+  const char* const lenv = getenv("LIBXS_PREDICT_LEVEL");
+  const char* const penv = getenv("LIBXS_PREDICT_PYRAMID");
   double* raw;
   double* inputs;
   double* outputs;
   int t;
+  if (NULL != lenv) model->ts_level = atoi(lenv);
+  if (NULL != penv) model->ts_pyramid = atoi(penv);
+  /* before the window is sized, whose trial reads the shape */
+  internal_libxs_predict_ts_shape_trial(model);
   if (0 >= model->window) {
     const int guess = -model->window;
     const int wcap = internal_libxs_predict_ts_window_cap(model, model->ninputs);
@@ -4448,12 +4654,13 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_expand(libxs_predict_t* model)
     model->nts = nts;
   }
   w = model->window - diff_d;
-  m = s * w + model->nderiv + model->naux;
+  wf = internal_libxs_predict_ts_width(model, w);
+  m = s * wf + model->nderiv + model->naux;
   if (m != model->ninputs) {
     model->ninputs = m;
   }
   nwindows = nts - w - h + 1;
-  raw = (double*)LIBXS_PREDICT_MALLOC((size_t)s * w * sizeof(double), raw_pool);
+  raw = (double*)LIBXS_PREDICT_MALLOC((size_t)2 * s * w * sizeof(double), raw_pool);
   /**
    * One pair of window buffers for the whole scan rather than a pair per
    * window: the values are copied into the entry arena, so nothing outlives an
@@ -4463,22 +4670,29 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_expand(libxs_predict_t* model)
   outputs = (double*)LIBXS_PREDICT_MALLOC((size_t)h * sizeof(double), out_pool);
   if (NULL != raw && NULL != inputs && NULL != outputs && nwindows > 0) {
     for (t = 0; t < nwindows; ++t) {
+      const double* lags = raw;
+      double level = 0;
       int si, i;
       for (si = 0; si < s; ++si) {
         for (i = 0; i < w; ++i) {
           raw[si * w + i] = model->ts_buf[(t + i) * s + si];
         }
       }
+      if (0 != internal_libxs_predict_ts_shaped(model, w)) {
+        level = internal_libxs_predict_ts_shape(model, w, raw, raw + (size_t)s * w);
+        lags = raw + (size_t)s * w;
+      }
       if (model->naux > 0 || model->nderiv > 0) {
         const double* aux = (NULL != model->aux_buf)
           ? model->aux_buf + (size_t)(t + w) * model->naux : NULL;
-        internal_libxs_predict_ts_assemble(model, w, raw, aux, inputs);
+        internal_libxs_predict_ts_assemble(model, wf, lags, aux, inputs,
+          (lags != raw) ? 1 : 0);
       }
       else if (LIBXS_PREDICT_RAW != model->decompose && s >= 2) {
-        internal_libxs_predict_decompose_apply(model, raw, inputs);
+        internal_libxs_predict_decompose_apply(model, lags, inputs);
       }
       else {
-        memcpy(inputs, raw, (size_t)m * sizeof(double));
+        memcpy(inputs, lags, (size_t)m * sizeof(double));
       }
       for (i = 0; i < h; ++i) {
         outputs[i] = model->ts_buf[(t + w + i) * s + model->target];
@@ -4491,6 +4705,9 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_expand(libxs_predict_t* model)
           for (j = 0; j < h; ++j) {
             outputs[j] = internal_libxs_predict_fwd(model->transforms[j], outputs[j]);
           }
+        }
+        for (i = 0; i < h; ++i) {
+          outputs[i] -= internal_libxs_predict_ts_offset(model, i, level);
         }
         if (NULL != slot) {
           e->inputs = slot;
@@ -5558,7 +5775,9 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
     double* norm_inputs = (double*)LIBXS_PREDICT_MALLOC((size_t)mc * sizeof(double), norm_pool);
     double local_buf[256];
     double *vals, *errs, *conf, *var, *lo, *hi, best_dist = 0;
-    int *rels, c, j, best_c = 0, voted = 0;
+    double* shape_inputs = NULL;
+    double level = 0;
+    int *rels, c, j, best_c = 0, voted = 0, shape_pool = 0;
     if (NULL != src || NULL != src_mode || NULL != src_out
       || NULL != src_nout)
     {
@@ -5569,13 +5788,29 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
         if (NULL != src_nout) src_nout[j] = n;
       }
     }
+    if (0 < model->nseries && 0 >= diff_d
+      && 0 != internal_libxs_predict_ts_shaped(model, model->window))
+    { /* as the stored windows were shaped; what follows the windows moves up */
+      const int s = model->nseries, w = model->window;
+      const int wf = internal_libxs_predict_ts_width(model, w);
+      shape_inputs = (double*)LIBXS_PREDICT_MALLOC(
+        ((size_t)s * wf + model->naux) * sizeof(double), shape_pool);
+      if (NULL != shape_inputs) {
+        level = internal_libxs_predict_ts_shape(model, w, inputs, shape_inputs);
+        for (j = 0; j < model->naux; ++j) {
+          shape_inputs[(size_t)s * wf + j] = inputs[(size_t)s * w + j];
+        }
+        inputs = shape_inputs;
+      }
+    }
     if ((model->naux > 0 || model->nderiv > 0) && model->nseries > 0) {
-      const int w = model->window;
+      const int w = internal_libxs_predict_ts_width(model, model->window);
       const double* aux = (model->naux > 0)
         ? inputs + (size_t)model->nseries * w : NULL;
       diff_inputs = (double*)LIBXS_PREDICT_MALLOC((size_t)m * sizeof(double), diff_pool);
       if (NULL != diff_inputs) {
-        internal_libxs_predict_ts_assemble(model, w, inputs, aux, diff_inputs);
+        internal_libxs_predict_ts_assemble(model, w, inputs, aux, diff_inputs,
+          (NULL != shape_inputs) ? 1 : 0);
         inputs = diff_inputs;
       }
     }
@@ -6234,6 +6469,16 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
         }
       }
     }
+    if (NULL != shape_inputs && 0 < model->ts_level_eff) {
+      for (j = 0; j < n; ++j) { /* the stored futures are relative to their window's level */
+        const double offset = internal_libxs_predict_ts_offset(model, j, level);
+        vals[j] += offset;
+        if (model->quantile > 0 && LIBXS_NOTNAN(lo[j])) {
+          lo[j] += offset;
+          hi[j] += offset;
+        }
+      }
+    }
     if (NULL != model->transforms) {
       for (j = 0; j < n; ++j) {
         vals[j] = internal_libxs_predict_inv(model->transforms[j], vals[j]);
@@ -6323,6 +6568,7 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
     LIBXS_PREDICT_FREE(norm_inputs, norm_pool);
     if (NULL != decomp_inputs) LIBXS_PREDICT_FREE(decomp_inputs, decomp_pool);
     if (NULL != diff_inputs) LIBXS_PREDICT_FREE(diff_inputs, diff_pool);
+    if (NULL != shape_inputs) LIBXS_PREDICT_FREE(shape_inputs, shape_pool);
     if (NULL != lock) LIBXS_LOCK_RELEASE(LIBXS_LOCK, lock);
   }
 }
@@ -6402,7 +6648,7 @@ LIBXS_API int libxs_predict_shape(const libxs_predict_t* model,
 {
   int result = EXIT_FAILURE;
   if (NULL != model) {
-    if (NULL != ninputs) *ninputs = model->ninputs;
+    if (NULL != ninputs) *ninputs = internal_libxs_predict_rowsize(model);
     if (NULL != noutputs) *noutputs = model->noutputs;
     result = EXIT_SUCCESS;
   }
@@ -6451,7 +6697,7 @@ LIBXS_API int libxs_predict_recalibrate_prob(libxs_predict_t* model,
   {
     internal_libxs_predict_rf_t* rf = model->rf;
     const int nbin = LIBXS_PREDICT_RF_CALIB, n = rf->noutputs;
-    const int m = model->ninputs, nout = model->noutputs;
+    const int m = internal_libxs_predict_rowsize(model), nout = model->noutputs;
     int hit_pool = 0, cnt_pool = 0;
     double* hit = (double*)LIBXS_PREDICT_MALLOC(
       (size_t)n * nbin * sizeof(double), hit_pool);
@@ -6512,7 +6758,7 @@ LIBXS_API int libxs_predict_recalibrate_interval(libxs_predict_t* model,
   if (NULL != model && 0 != model->built && 0 < model->quantile
     && NULL != inputs && NULL != outputs && 0 < nentries)
   {
-    const int m = model->ninputs, n = model->noutputs;
+    const int m = internal_libxs_predict_rowsize(model), n = model->noutputs;
     double* fit = (double*)malloc((size_t)n * sizeof(double));
     /* one eval yields every output, so the scores are gathered in one pass and
      * the per-output quantile is taken afterwards */
@@ -6630,7 +6876,7 @@ LIBXS_API void libxs_predict_eval_batch_task(
   const double inputs_batch[], double outputs_batch[],
   int count, int nblend, int tid, int ntasks)
 {
-  const int m = model->ninputs, n = model->noutputs;
+  const int m = internal_libxs_predict_rowsize(model), n = model->noutputs;
   int begin, end, i;
   internal_libxs_predict_split(count, tid, ntasks, &begin, &end);
   LIBXS_ASSERT(NULL != model && 0 != model->built);
@@ -7246,10 +7492,12 @@ LIBXS_API_INLINE void internal_libxs_predict_bank_all(libxs_predict_t* model)
    * a model keeps the single view it would have had.
    */
   if (1 < nreq && 0 < model->nseries && 0 < model->window
+    && 0 == model->ts_pyramid_eff
     && (LIBXS_PREDICT_RAW == model->decompose
       || LIBXS_PREDICT_HKNN == model->decompose))
   {
-    const int w = model->window - ((0 < model->diff_order) ? model->diff_order : 0);
+    const int w = internal_libxs_predict_ts_width(model,
+      model->window - ((0 < model->diff_order) ? model->diff_order : 0));
     if (3 < w) {
       int* wv = (int*)malloc((size_t)nreq * sizeof(int));
       if (NULL != wv) {
@@ -8829,6 +9077,8 @@ LIBXS_API void libxs_predict_query(
   info->diff_order = model->diff_order;
   info->window = (model->nseries > 0) ? model->window : 0;
   info->nbank = (0 < model->nbank) ? model->nbank : 1;
+  info->series_level = (model->nseries > 0) ? model->ts_level_eff : 0;
+  info->series_pyramid = (model->nseries > 0) ? model->ts_pyramid_eff : 0;
   info->decompose = model->decompose;
   info->coordinate = (NULL != model->input_score) ? LIBXS_PREDICT_SCORE
     : ((NULL != model->input_knot) ? LIBXS_PREDICT_RANK : 0);

@@ -33,6 +33,7 @@ set(
   predict_prob
   predict_reach
   predict_serial
+  predict_shape
   predict_unique
   predict_weights
   registry

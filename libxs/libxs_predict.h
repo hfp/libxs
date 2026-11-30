@@ -221,6 +221,10 @@ LIBXS_EXTERN_C typedef struct libxs_predict_query_t {
   int reach;
   /** Outputs voting through a focus (see set_focus); 0 where every input is read. */
   int nfocus;
+  /** Values a series window's level is the mean of (see set_series_level); 0 for none. */
+  int series_level;
+  /** Non-zero where a series window is read as a pyramid (see set_series_pyramid). */
+  int series_pyramid;
 } libxs_predict_query_t;
 
 /** Kind of quantity libxs_predict_prob reports for an output. */
@@ -464,6 +468,50 @@ LIBXS_API void libxs_predict_set_series_deriv(libxs_predict_t* model,
  */
 LIBXS_API void libxs_predict_set_series_aux(libxs_predict_t* model,
   int naux);
+
+/**
+ * Read every window relative to its level, the mean of its last nlevel
+ * values (1: the last value), and store the futures relative to the target's
+ * level. A forecast gets the level of the query's window back, so neighbours
+ * are matched by the shape of their window and not by where it sits: on a
+ * series whose level drifts, the level of a neighbour's own period is the
+ * wrong one to forecast with. Under an output transform the level is taken
+ * through it, so a logarithm makes the futures ratios to the level.
+ *
+ * nlevel > 0 applies it, a negative value reads the values as they are, and 0
+ * (default) lets the build decide by trial together with the pyramid (see
+ * libxs_predict_set_series_pyramid): for a single series, each combination
+ * sizes its window as the build would and is scored by the window sizer's
+ * held-back error, the last value serving as the level; the least wins. It
+ * costs up to four runs of the sizer. Several series keep the values as they
+ * are unless told otherwise. Not applied to a differenced series (see
+ * libxs_predict_set_diff). LIBXS_PREDICT_LEVEL overrides the setting at build.
+ * Must be called before push; libxs_predict_query_t::series_level reports the
+ * count in effect, which is saved with the model.
+ */
+LIBXS_API void libxs_predict_set_series_level(libxs_predict_t* model,
+  int nlevel);
+
+/**
+ * Read a window as a pyramid: its four most recent values as they are, and
+ * the older ones as means over blocks of 4, 8, 16, ... values going back, as
+ * far as whole blocks fit. A window of 132 values then costs nine coordinates
+ * instead of 132, so a long history can be matched without the distance being
+ * taken over many near-equal lags.
+ *
+ * enable > 0 applies it, a negative value reads every value of the window, and
+ * 0 (default) lets the build decide by trial (see
+ * libxs_predict_set_series_level). A pyramid reads the window at several
+ * lengths already, so a model that takes one builds no window views (see
+ * libxs_predict_set_series_bank): a view of half its coordinates drops the
+ * long blocks, and measured on a monthly series that gave the gain up. Not
+ * applied where several series are rotated (LIBXS_PREDICT_SPREAD,
+ * LIBXS_PREDICT_PCA). LIBXS_PREDICT_PYRAMID overrides the setting at build.
+ * Must be called before push; libxs_predict_query_t::series_pyramid reports
+ * whether it is in effect, which is saved with the model.
+ */
+LIBXS_API void libxs_predict_set_series_pyramid(libxs_predict_t* model,
+  int enable);
 
 /**
  * Average the forecast over nbank views of the window, each seeing a
@@ -970,6 +1018,9 @@ LIBXS_API void libxs_predict_eval(libxs_lock_t* lock,
 /**
  * The model's shape, for a caller that sizes its own arrays. Either pointer may
  * be NULL. Returns EXIT_FAILURE for a NULL model, leaving the outputs untouched.
+ * For a series, ninputs is what a query holds (the windows as given, then the
+ * auxiliary values), which is also how rows of queries are laid out; the
+ * coordinates stored per window may be fewer.
  */
 LIBXS_API int libxs_predict_shape(const libxs_predict_t* model,
   int* ninputs, int* noutputs);

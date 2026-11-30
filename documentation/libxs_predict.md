@@ -268,6 +268,10 @@ void libxs_predict_set_series_deriv(libxs_predict_t* model,
   int nderiv);
 void libxs_predict_set_series_aux(libxs_predict_t* model,
   int naux);
+void libxs_predict_set_series_level(libxs_predict_t* model,
+  int nlevel);
+void libxs_predict_set_series_pyramid(libxs_predict_t* model,
+  int enable);
 void libxs_predict_set_series_bank(libxs_predict_t* model,
   int nbank);
 void libxs_predict_set_target(libxs_predict_t* model,
@@ -296,6 +300,17 @@ several builds (see `LIBXS_PREDICT_WINDOW_FOLDS`).
 - set_series_aux: naux exogenous per-timestep features (e.g.
   day-of-year), pushed after the series values and neither windowed
   nor transformed (default 0). Call before push.
+- set_series_level: read every window relative to the mean of its
+  last nlevel values and give a forecast the query's level back.
+  nlevel>0 applies it, negative is off, 0 (default) is decided at
+  build by trial for a single series. Not with a differenced series.
+  Call before push.
+- set_series_pyramid: read a window as its four most recent values
+  followed by means over blocks of 4, 8, 16, ... older values.
+  enable>0 applies it, negative is off, 0 (default) is decided at
+  build by trial for a single series. A model that takes it builds
+  no window views. Not with a rotation of several series. Call
+  before push.
 - set_series_bank: average the forecast over nbank views of the
   window, each halving the lags of the one before (default 1 =
   off). Call before build; `libxs_predict_query_t::nbank` reports
@@ -759,5 +774,7 @@ All are read at build and default to the behavior without them.
 | `LIBXS_PREDICT_REFINE`          | Overrides `libxs_predict_set_refine` (same values). |
 | `LIBXS_PREDICT_REACH`           | Overrides `libxs_predict_set_reach` at build (same values, `none` for `LIBXS_PREDICT_REACH_NONE`). |
 | `LIBXS_PREDICT_FOCUS`           | Overrides `libxs_predict_set_focus` at build (same values, `none` for `LIBXS_PREDICT_FOCUS_NONE`). |
+| `LIBXS_PREDICT_LEVEL`           | Overrides `libxs_predict_set_series_level` at build (same values). |
+| `LIBXS_PREDICT_PYRAMID`         | Overrides `libxs_predict_set_series_pyramid` at build (same values). |
 | `LIBXS_PREDICT_RF_FRONTIER`     | N > 0 builds each forest tree in up to N (at most 64) frontier parts; the trees are the same. Off by default. |
 | `LIBXS_PREDICT_RF_RATE`         | Shrinkage of the forest's boosted corrections (default 0.1, applied to regression outputs). Setting it also enables corrections for classification outputs; 0 or less disables them. |
