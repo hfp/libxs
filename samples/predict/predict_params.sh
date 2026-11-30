@@ -21,10 +21,11 @@ if [ ! -x "${HERE}/predict_params.x" ]; then
 fi
 
 # Deployed models are embedded, so the default names the method rather than
-# leaving it to the trial, which scores exact matches only. A forest of eight
-# trees matches hKNN on shapes it was not built from, at under twice its size,
-# and its gate reads a calibrated probability where hKNN's confidence overstates.
-ARGS="${*:-rf trees8}"
+# leaving it to the trial, which does not weigh a model's size. The neighbour
+# vote matches as many parameters of shapes it was not built from as a forest
+# of eight trees does, at about a quarter of its size. Its confidence ranks
+# and is no probability: a deployment that gates by a rate names "rf trees8".
+ARGS="${*:-knn}"
 
 for csv in "${PARAMS_DIR}"/tune_multiply_*.csv; do
   if [ -f "${csv}" ]; then
