@@ -444,18 +444,28 @@ LIBXS_API_INLINE int internal_libxs_predict_has_ihash(const libxs_predict_t* mod
 }
 
 
-/* the resolved neighbour counts, one byte each behind a flag, and the reach */
+/* the resolved neighbour counts, one byte each behind a flag, the reach and the focus */
 LIBXS_API_INLINE size_t internal_libxs_predict_ksel_write(unsigned char* dst,
   const libxs_predict_t* model)
 {
+  /* the factors exist where an output has a focus, and only then is one written */
+  const int focus = (NULL != model->focus_fac && NULL != model->focus_mask
+    && NULL != model->focus_group) ? 1 : 0;
   size_t result = 0;
   int j;
-  /* version 2: an older file derives the count; one without bit 2 has no reach */
-  WRITE_U8((NULL != model->k_sel ? 1 : 0) | (0 < model->reach_eff ? 2 : 0));
+  /* version 2: an older file derives the count; one without bit 2 has no reach,
+   * one without bit 4 no focus */
+  WRITE_U8((NULL != model->k_sel ? 1 : 0) | (0 < model->reach_eff ? 2 : 0)
+    | (0 != focus ? 4 : 0));
   if (NULL != model->k_sel) {
     for (j = 0; j < model->noutputs; ++j) WRITE_U8(model->k_sel[j]);
   }
   if (0 < model->reach_eff) WRITE_U8(LIBXS_MIN(model->reach_eff, 255));
+  if (0 != focus) {
+    WRITE_U8(model->focus_ngroups);
+    WRITE_BLK(model->focus_group, (size_t)model->ninputs);
+    WRITE_BLK(model->focus_mask, (size_t)model->noutputs);
+  }
   return result;
 }
 
@@ -1319,7 +1329,7 @@ LIBXS_API_INLINE int internal_libxs_predict_flags_read(const unsigned char** src
 }
 
 
-/** What internal_libxs_predict_ksel_write wrote (version 2): neighbour counts and reach. */
+/** What internal_libxs_predict_ksel_write wrote (version 2): neighbour counts, reach and focus. */
 LIBXS_API_INLINE int internal_libxs_predict_ksel_read(const unsigned char** src,
   const unsigned char* end, libxs_predict_t* model)
 {
@@ -1344,6 +1354,32 @@ LIBXS_API_INLINE int internal_libxs_predict_ksel_read(const unsigned char** src,
   if (EXIT_SUCCESS == result) {
     libxs_predict_set_reach(model, (0 < r) ? (int)r : LIBXS_PREDICT_REACH_NONE);
   }
+  if (EXIT_SUCCESS == result && 0 != (v & 4)) {
+    uint8_t ng = 0;
+    int j;
+    result = internal_libxs_predict_read(src, end, &ng, 1);
+    model->focus_group = (unsigned char*)malloc((size_t)model->ninputs);
+    model->focus_mask = (unsigned char*)malloc((size_t)model->noutputs);
+    if (NULL == model->focus_group || NULL == model->focus_mask
+      || 1 > ng || LIBXS_PREDICT_FOCUSGROUPS < ng)
+    {
+      result = EXIT_FAILURE;
+    }
+    if (EXIT_SUCCESS == result) {
+      result = internal_libxs_predict_read(src, end, model->focus_group,
+        (size_t)model->ninputs);
+    }
+    if (EXIT_SUCCESS == result) {
+      result = internal_libxs_predict_read(src, end, model->focus_mask,
+        (size_t)model->noutputs);
+    }
+    for (j = 0; j < model->ninputs && EXIT_SUCCESS == result; ++j) {
+      if (ng <= model->focus_group[j]) result = EXIT_FAILURE;
+    }
+    model->focus_ngroups = (int)ng;
+  }
+  /* as the reach: what the file holds or lacks is kept, and no trial reruns */
+  model->focus_done = 1;
   return result;
 }
 
@@ -1799,6 +1835,8 @@ LIBXS_API_INLINE libxs_predict_t* internal_libxs_predict_load_hknn(
     internal_libxs_predict_support_all(model);
     internal_libxs_predict_keff_all(model);
     internal_libxs_predict_kapply(model);
+    /* before the trial below, which votes as the model will */
+    internal_libxs_predict_focus_apply(model);
     if (0 >= model->central) internal_libxs_predict_central_all(model);
   }
   else if (NULL != model) {
@@ -2260,6 +2298,8 @@ LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
       internal_libxs_predict_support_all(model);
       internal_libxs_predict_keff_all(model);
       internal_libxs_predict_kapply(model);
+      /* before the trial below, which votes as the model will */
+      internal_libxs_predict_focus_apply(model);
       if (0 >= model->central) internal_libxs_predict_central_all(model);
     }
     else if (0 == hknn && NULL != model) {

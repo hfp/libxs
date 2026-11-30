@@ -297,6 +297,7 @@ LIBXS_API_INLINE double internal_libxs_predict_decompose_probe(
     /* the reach in effect, as a fixed one: a probe runs no trial of its own */
     probe->reach = (0 < model->reach_eff) ? model->reach_eff : LIBXS_PREDICT_REACH_NONE;
     probe->reach_eff = model->reach_eff;
+    probe->focus = LIBXS_PREDICT_FOCUS_NONE;
     { int nfit = 0, stride, seen = 0;
       for (i = 0; i < model->nentries; ++i) {
         if (0 == role[i]) ++nfit;
@@ -577,6 +578,7 @@ internal_libxs_predict_neighbors_prep(libxs_predict_t* model, int ntasks)
       probe->refine = model->refine;
       probe->reach = (0 < model->reach_eff) ? model->reach_eff : LIBXS_PREDICT_REACH_NONE;
       probe->reach_eff = model->reach_eff;
+      probe->focus = LIBXS_PREDICT_FOCUS_NONE;
       probe->missing_mode = model->missing_mode;
       probe->rf_ntrees = model->rf_ntrees;
       probe->rf_depth = model->rf_depth;
@@ -628,8 +630,9 @@ LIBXS_API_INLINE void internal_libxs_predict_neighbors_loo(
         double cand[LIBXS_PREDICT_KNN], dist[LIBXS_PREDICT_KNN];
         double iw[LIBXS_PREDICT_KNN];
         int order[LIBXS_PREDICT_KNN], t, u, j, ci;
-        internal_libxs_predict_loo_gather(model, cl, e, 0, LIBXS_PREDICT_KNN,
-          &scan);
+        /* one scan for every output, so through no output's focus */
+        internal_libxs_predict_loo_scan(model, cl, e, 0, LIBXS_PREDICT_KNN,
+          model->reach_eff, NULL, &scan);
         for (t = 0; t < scan.nfound; ++t) {
           for (u = t; 0 < u && (scan.dists[order[u - 1]] > scan.dists[t]
             || (scan.dists[order[u - 1]] == scan.dists[t]

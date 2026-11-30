@@ -50,6 +50,24 @@
 #if !defined(LIBXS_PREDICT_REACH_DEFAULT)
 #  define LIBXS_PREDICT_REACH_DEFAULT 4
 #endif
+/* Groups of inputs a focus is chosen among, a mask of them being one byte. */
+#define LIBXS_PREDICT_FOCUSGROUPS 8
+/* What an input outside an output's focus keeps of its squared difference: a tie-break. */
+#if !defined(LIBXS_PREDICT_FOCUSEPS)
+#  define LIBXS_PREDICT_FOCUSEPS (1.0 / 256)
+#endif
+/* Entries the focus trial holds out at most. */
+#if !defined(LIBXS_PREDICT_FOCUSMAX)
+#  define LIBXS_PREDICT_FOCUSMAX 65536
+#endif
+/* Inputs beyond which no focus is tried: grouping them is quadratic in their count. */
+#if !defined(LIBXS_PREDICT_FOCUSDIMS)
+#  define LIBXS_PREDICT_FOCUSDIMS 256
+#endif
+/* Entries the inputs' correlation is read from when they are grouped. */
+#if !defined(LIBXS_PREDICT_FOCUSSAMPLE)
+#  define LIBXS_PREDICT_FOCUSSAMPLE 4096
+#endif
 /**
  * Values an integer output may take and still be discrete: scored by its misses
  * in the trial, and answered by the vote at any count of distinct values. A tuned
@@ -253,10 +271,13 @@ typedef struct internal_libxs_predict_cluster_t {
 /**
  * One window view: the distance reads only the most recent w lags of each of
  * s series, out of full lags stored per series. NULL or w == full means the
- * whole window, which is the only view a non-series model has.
+ * whole window, which is the only view a non-series model has. fac, where it
+ * is not NULL, is an output's focus instead: a factor per coordinate on its
+ * squared difference, and the window fields are then zero.
  */
 typedef struct internal_libxs_predict_view_t {
   int w, s, full;
+  const double* fac;
 } internal_libxs_predict_view_t;
 
 /**
@@ -291,6 +312,18 @@ typedef struct internal_libxs_predict_ktrial_t {
   /* how kind, mad, held and part were allocated, in that order */
   int pool[4];
 } internal_libxs_predict_ktrial_t;
+
+/**
+ * The focus trial while it runs. Per output: the groups taken so far, the best
+ * set seen, whether another round is due, and the misses of the last round, of
+ * the best set and of all inputs. A round adds one group to every running output.
+ */
+typedef struct internal_libxs_predict_ftrial_t {
+  unsigned char *cur, *best, *active;
+  double *prev, *besterr, *base;
+  /* every stride-th member of a cluster is held out */
+  int round, stride;
+} internal_libxs_predict_ftrial_t;
 
 typedef struct internal_libxs_predict_order_ctx_t {
   libxs_predict_t* model;
@@ -584,6 +617,17 @@ LIBXS_EXTERN_C struct libxs_predict_t {
    */
   int reach, reach_eff, reach_done;
   /**
+   * Inputs an output votes through (see set_focus): the request and whether the
+   * trial ran; the group of every input and their count; per output the groups
+   * it reads, zero for all inputs; and per output and coordinate the factor on a
+   * squared difference, NULL where no output has a focus. Groups and masks are
+   * saved with the model, the factors derived from them.
+   */
+  int focus, focus_done, focus_ngroups;
+  unsigned char* focus_group;
+  unsigned char* focus_mask;
+  double* focus_fac;
+  /**
    * Requested coordinate (see set_coordinate), and the build's resolution of
    * it: negative until resolved, then non-zero where the score is fitted. The
    * resolution is the build's own, so the order search inside one build does
@@ -674,6 +718,8 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   int sync_partial_pool;
   /* The neighbour-count trial between its prep and its finish, likewise. */
   internal_libxs_predict_ktrial_t* sync_ktrial;
+  /* The focus trial between its prep and its finish, likewise. */
+  internal_libxs_predict_ftrial_t* sync_ftrial;
   /* The team scoring the nodes of the hierarchical partition, likewise. */
   struct internal_libxs_predict_hknn_team_t* sync_hknn;
 };
@@ -751,6 +797,18 @@ LIBXS_API_INLINE int internal_libxs_predict_loo_ok(
 LIBXS_API_INLINE void internal_libxs_predict_loo_gather(
   const libxs_predict_t* model, const internal_libxs_predict_cluster_t* cl,
   int e, int g, int depth, internal_libxs_predict_scan_t* scan);
+LIBXS_API_INLINE void internal_libxs_predict_loo_scan(
+  const libxs_predict_t* model, const internal_libxs_predict_cluster_t* cl,
+  int e, int g, int depth, int reach, const internal_libxs_predict_view_t* view,
+  internal_libxs_predict_scan_t* scan);
+LIBXS_API_INLINE int internal_libxs_predict_focus_prep(libxs_predict_t* model,
+  int ntasks);
+LIBXS_API_INLINE void internal_libxs_predict_focus_task(
+  const libxs_predict_t* model, int tid, int ntasks, double* miss);
+LIBXS_API_INLINE int internal_libxs_predict_focus_reduce(
+  libxs_predict_t* model, const double* miss, int ntasks);
+LIBXS_API_INLINE void internal_libxs_predict_focus_finish(libxs_predict_t* model);
+LIBXS_API_INLINE int internal_libxs_predict_focus_apply(libxs_predict_t* model);
 LIBXS_API_INLINE double internal_libxs_predict_scan_value(
   const libxs_predict_t* model, const internal_libxs_predict_cluster_t* cl,
   const internal_libxs_predict_scan_t* scan, int t, int n, int j);
@@ -1835,17 +1893,56 @@ LIBXS_API_INLINE double internal_libxs_predict_viewdist2(const double* a,
   const double* b, int m, const internal_libxs_predict_view_t* view,
   int missing)
 {
-  double result = internal_libxs_predict_dist2(a, b, m, missing);
-  if (NULL != view && view->w < view->full && 0 < view->s) {
-    int si, li;
-    for (si = 0; si < view->s; ++si) {
-      for (li = 0; li < view->full - view->w; ++li) {
-        const int c = si * view->full + li;
-        const double d = a[c] - b[c];
-        result -= d * d;
+  double result;
+  if (NULL != view && NULL != view->fac) {
+    int i, used = 0;
+    result = 0;
+    for (i = 0; i < m; ++i) {
+      if (0 == missing || (LIBXS_NOTNAN(a[i]) && LIBXS_NOTNAN(b[i]))) {
+        const double d = a[i] - b[i];
+        result += view->fac[i] * d * d;
+        ++used;
       }
     }
-    if (0 > result) result = 0;
+    /* as internal_libxs_predict_dist2 scales what it could read */
+    if (0 != missing) result = (0 < used) ? (result * m / used) : (double)m;
+  }
+  else {
+    result = internal_libxs_predict_dist2(a, b, m, missing);
+    if (NULL != view && view->w < view->full && 0 < view->s) {
+      int si, li;
+      for (si = 0; si < view->s; ++si) {
+        for (li = 0; li < view->full - view->w; ++li) {
+          const int c = si * view->full + li;
+          const double d = a[c] - b[c];
+          result -= d * d;
+        }
+      }
+      if (0 > result) result = 0;
+    }
+  }
+  return result;
+}
+
+
+/**
+ * The view output j votes through: the caller's window view where there is one,
+ * else the output's focus (store receives it), else NULL. A series has window
+ * views and no focus, so the two never meet.
+ */
+LIBXS_API_INLINE const internal_libxs_predict_view_t* internal_libxs_predict_oview(
+  const libxs_predict_t* model, int j, const internal_libxs_predict_view_t* view,
+  internal_libxs_predict_view_t* store)
+{
+  const internal_libxs_predict_view_t* result = view;
+  if (NULL == view && NULL != model && NULL != model->focus_fac
+    && NULL != model->focus_mask && 0 != model->focus_mask[j])
+  {
+    store->w = 0;
+    store->s = 0;
+    store->full = 0;
+    store->fac = model->focus_fac + (size_t)j * model->ncoord;
+    result = store;
   }
   return result;
 }
@@ -2504,6 +2601,10 @@ LIBXS_API void libxs_predict_destroy(libxs_predict_t* model)
     free(model->aux_buf);
     free(model->bank_w);
     free(model->k_sel);
+    free(model->focus_group);
+    free(model->focus_mask);
+    free(model->focus_fac);
+    free(model->sync_ftrial);
     free(model->decompose_mat);
     free(model->hknn_assignments);
     if (NULL != model->hknn_po_assignments) {
@@ -2814,6 +2915,22 @@ LIBXS_API_INLINE int internal_libxs_predict_reach_trial(const libxs_predict_t* m
 {
   const int r = (0 == model->reach) ? -LIBXS_PREDICT_REACH_DEFAULT : model->reach;
   return (0 > r && LIBXS_PREDICT_REACH_NONE != r) ? -r : 0;
+}
+
+
+LIBXS_API void libxs_predict_set_focus(libxs_predict_t* model, int focus)
+{
+  LIBXS_ASSERT(NULL != model);
+  if (NULL != model) {
+    model->focus = focus;
+    /* a trial's choice is the build's to make; until then every input is read */
+    model->focus_done = 0;
+    if (NULL != model->focus_mask) {
+      memset(model->focus_mask, 0, (size_t)model->noutputs);
+    }
+    free(model->focus_fac);
+    model->focus_fac = NULL;
+  }
 }
 
 
@@ -4598,7 +4715,13 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
   /* the builder's alone: it rewrites the corpus and resolves what follows.
    * Every task tested the same state above, so the verdict is already shared */
   if (0 == tid && EXIT_SUCCESS == result) {
+    const char* const focus = (NULL != model) ? getenv("LIBXS_PREDICT_FOCUS") : NULL;
     int rewrote = 0;
+    if (NULL != focus) { /* the builder's: the setter releases what a focus derived */
+      const int f = (0 == strcmp("none", focus)) ? LIBXS_PREDICT_FOCUS_NONE
+        : atoi(focus);
+      if (f != model->focus) libxs_predict_set_focus(model, f);
+    }
     /**
      * The entries were scanned for gaps by the public build before it came here,
      * and the order search re-enters over the same entries. A series expanded
@@ -4851,6 +4974,12 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
           internal_libxs_predict_fit_knots(model);
           if (0 < model->coord_sel) internal_libxs_predict_fit_scores(model);
         }
+      }
+      /* a focus kept from an earlier build spans the coordinates fitted just now */
+      if (NULL != model->focus_fac
+        && EXIT_SUCCESS != internal_libxs_predict_focus_apply(model))
+      {
+        result = EXIT_FAILURE;
       }
       if (0 >= nclusters) {
         nclusters = (int)(sqrt((double)p) + 0.5);
@@ -5111,6 +5240,34 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
         LIBXS_PREDICT_FREE(model->sync_partial, model->sync_partial_pool);
         model->sync_partial = NULL;
       }
+    }
+    /**
+     * Which inputs a discrete output votes through is decided after the reach,
+     * which the trial gathers with, and before the mean/median trial and the
+     * calibration, which score the vote the model will use. A round is the
+     * team's, its reduction the builder's, and how many rounds there are is
+     * the builder's verdict, broadcast so that every task leaves the loop at
+     * the same rendezvous.
+     */
+    { int more = 0;
+      if (0 == tid && EXIT_SUCCESS == result) {
+        more = (EXIT_SUCCESS == internal_libxs_predict_focus_prep(model, ntasks))
+          ? 1 : 0;
+      }
+      more = libxs_barrier_bcast(barrier, tid, 0, more);
+      while (0 != more) {
+        internal_libxs_predict_focus_task(model, tid, ntasks, model->sync_partial
+          + (size_t)tid * n * (LIBXS_PREDICT_FOCUSGROUPS + 1));
+        libxs_barrier_wait(barrier);
+        if (0 == tid) {
+          more = internal_libxs_predict_focus_reduce(model, model->sync_partial,
+            ntasks);
+          if (0 == more) internal_libxs_predict_focus_finish(model);
+        }
+        more = libxs_barrier_bcast(barrier, tid, 0, more);
+      }
+    }
+    if (0 == tid) {
       /* the partials of the stage below, whose slices the tasks fill. A model
        * that wants no trial allocates none, which is what that stage tests */
       if (EXIT_SUCCESS == result && 0 >= model->central && NULL == model->rf
@@ -5401,7 +5558,7 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
     double* norm_inputs = (double*)LIBXS_PREDICT_MALLOC((size_t)mc * sizeof(double), norm_pool);
     double local_buf[256];
     double *vals, *errs, *conf, *var, *lo, *hi, best_dist = 0;
-    int *rels, c, j, best_c = 0;
+    int *rels, c, j, best_c = 0, voted = 0;
     if (NULL != src || NULL != src_mode || NULL != src_out
       || NULL != src_nout)
     {
@@ -5561,9 +5718,11 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
       const internal_libxs_predict_cluster_t* cl = &model->clusters[best_c];
       const int nearest = (int)internal_libxs_predict_position(model, cl, norm_inputs);
       const double qi = (NULL != info && model->quantile > 0) ? model->quantile : 0;
+      voted = 1;
       for (j = 0; j < n; ++j) {
         { const int use_classify = (0 != force_classify)
             ? 1 : ((0 != force_interp) ? 0 : cl->mode[j]);
+          internal_libxs_predict_view_t focus;
           /**
            * The per-output cluster the nearest flat member belongs to answers,
            * as a flat cluster would: by its own mode, with its own vote and
@@ -5638,7 +5797,8 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
               model, best_c, cl, mc, norm_inputs, j, n,
               cl->ndistinct[j], extrapolate, -1, NULL, NULL, -1,
               &conf[j], &var[j], qi, &lo[j], &hi[j],
-              internal_libxs_predict_central(model, j), view,
+              internal_libxs_predict_central(model, j),
+              internal_libxs_predict_oview(model, j, view, &focus),
               model->has_missing, qhash);
             errs[j] = 0;
             rels[j] = 0;
@@ -5699,7 +5859,9 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
         for (j = 0; j < n; ++j) {
           const int use_classify = (0 != force_classify)
             ? 1 : ((0 != force_interp) ? 0 : cl->mode[j]);
-          if (0 != use_classify && 0 == internal_libxs_predict_many(cl, j, cl->ndistinct[j])) {
+          if (0 != use_classify && LIBXS_PREDICT_MODE_DISCRETE != cl->mode[j]
+            && 0 == internal_libxs_predict_many(cl, j, cl->ndistinct[j]))
+          {
             avg_conf += conf[j];
             ++nvote;
           }
@@ -5789,7 +5951,36 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
             double blend_val = 0, blend_conf = 0, blend_var = 0, blend_err = 0;
             double blend_lo = 0, blend_hi = 0, wsum = 0;
             int blend_rel = 0;
-            if (conf[j] >= conf_thr && (0.0 >= model->smooth || 0 != use_classify)) {
+            /**
+             * A discrete output keeps the nearest cluster's vote: a blend averages
+             * the clusters' answers, and the average of two labels is a third
+             * that no neighbour holds. Models of one discrete output, which blend
+             * whenever that output is unsure, matched 5 to 9 points fewer of the
+             * tuned parameters of GPU kernels than their nearest cluster alone.
+             */
+            if (0 != use_classify
+              && LIBXS_PREDICT_MODE_DISCRETE == cl_primary->mode[j])
+            {
+              if (0 == voted) {
+                internal_libxs_predict_view_t focus;
+                vals[j] = internal_libxs_predict_classify2(
+                  model, dists[0].idx, cl_primary, mc, norm_inputs, j, n,
+                  cl_primary->ndistinct[j], extrapolate, -1, NULL, NULL, -1,
+                  &conf[j], &var[j], qi, &lo[j], &hi[j],
+                  internal_libxs_predict_central(model, j),
+                  internal_libxs_predict_oview(model, j, view, &focus),
+                  model->has_missing, qhash);
+                errs[j] = 0;
+                rels[j] = 0;
+                if (NULL != src) src[j] = cl_primary;
+                if (NULL != src_mode) src_mode[j] = LIBXS_PREDICT_SRC_CLASSIFY;
+              }
+              continue;
+            }
+            /* a count the caller named blends whatever an earlier query left here */
+            if (0 != voted && conf[j] >= conf_thr
+              && (0.0 >= model->smooth || 0 != use_classify))
+            {
               continue;
             }
             for (b = 0; b < nblend; ++b) {
@@ -5978,11 +6169,13 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
                     { const int use_classify = (0 != force_classify)
                         ? 1 : ((0 != force_interp) ? 0 : rcl->mode[j]);
                       if (0 != use_classify) {
+                        internal_libxs_predict_view_t focus;
                         double rc_conf = 0;
                         refined[j] = internal_libxs_predict_classify(
                           model, rc, rcl, mc, rnorm, j, n,
                           rcl->ndistinct[j], extrapolate, -1, &rc_conf, NULL,
-                          internal_libxs_predict_central(model, j), view,
+                          internal_libxs_predict_central(model, j),
+                          internal_libxs_predict_oview(model, j, view, &focus),
                           model->has_missing, qhash);
                         rconf[j] = rc_conf;
                       }
@@ -6181,6 +6374,7 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_scratch(libxs_lock_t* lock,
         view.w = model->bank_w[b];
         view.s = model->nseries;
         view.full = model->bank_w[0];
+        view.fac = NULL;
         internal_libxs_predict_eval_ex(lock, model, inputs, outputs,
           (0 == b) ? info : NULL, nblend, NULL, NULL, NULL, NULL,
           (0 == b) ? NULL : &view, (0 == b) ? scratch : view_buf);
@@ -6753,6 +6947,7 @@ LIBXS_API_INLINE int internal_libxs_predict_dist(
   double candidates[LIBXS_PREDICT_KNN];
   double dists[LIBXS_PREDICT_KNN];
   double* local = scratch + stride;
+  internal_libxs_predict_view_t focus;
   double best = 0, wsum, ent = 0;
   int nfound = 0, exact = 0, settled = 0, i, e;
   int result = EXIT_SUCCESS;
@@ -6760,7 +6955,8 @@ LIBXS_API_INLINE int internal_libxs_predict_dist(
   const int outside = nvoc - ns;
   internal_libxs_predict_evidence(cl,
     model->ncoord, norm_inputs, out_j, nouts, extrapolate, -1, NULL,
-    NULL, -1, candidates, dists, &nfound, &exact, &settled, &best, NULL,
+    NULL, -1, candidates, dists, &nfound, &exact, &settled, &best,
+    internal_libxs_predict_oview(model, j, NULL, &focus),
     model->has_missing, NULL, NULL, NULL, NULL, 0);
   for (i = 0; i < ns; ++i) local[i] = 0;
   for (i = 0; i < nfound; ++i) {
@@ -6845,6 +7041,7 @@ LIBXS_API_INLINE int internal_libxs_predict_point(
   double dists[LIBXS_PREDICT_KNN];
   double local[LIBXS_PREDICT_KNN];
   int index[LIBXS_PREDICT_KNN];
+  internal_libxs_predict_view_t focus;
   double best = 0, wsum = 0, a = 0, b = 0, esc_sum = 0, mass, novel;
   int nfound = 0, exact = 0, settled = 0, nlocal = 0, i, e;
   int result = EXIT_SUCCESS;
@@ -6855,7 +7052,8 @@ LIBXS_API_INLINE int internal_libxs_predict_point(
   const int si = internal_libxs_predict_support_index(sv, ns, v);
   internal_libxs_predict_evidence(cl,
     model->ncoord, norm_inputs, out_j, nouts, extrapolate, -1, NULL,
-    NULL, -1, candidates, dists, &nfound, &exact, &settled, &best, NULL,
+    NULL, -1, candidates, dists, &nfound, &exact, &settled, &best,
+    internal_libxs_predict_oview(model, j, NULL, &focus),
     model->has_missing, NULL, NULL, NULL, NULL, 0);
   /* Accumulate evidence per DISTINCT support entry, as the dense path does by
    * indexing into local[]; a value can be returned by several neighbors. */
@@ -7202,20 +7400,27 @@ LIBXS_API_INLINE void internal_libxs_predict_kapply(libxs_predict_t* model)
 
 
 /**
- * The representative of each output's depth group: the first output that reads
- * the neighbourhood to the same depth. The depth depends on the cluster and the
- * output and not on the entry held out, so the grouping is settled once per
- * cluster and every entry of it reuses it.
+ * The representative of each output's scan group: the first output that reads
+ * the neighbourhood to the same depth and through the same focus. Both depend
+ * on the cluster and the output and not on the entry held out, so the grouping
+ * is settled once per cluster and every entry of it reuses it.
  */
 LIBXS_API_INLINE void internal_libxs_predict_loo_groups(
-  const internal_libxs_predict_cluster_t* cl, int n, int* rep)
+  const libxs_predict_t* model, const internal_libxs_predict_cluster_t* cl,
+  int n, int* rep)
 {
+  const unsigned char* const focus = (NULL != model->focus_fac)
+    ? model->focus_mask : NULL;
   int j, jj;
   for (j = 0; j < n; ++j) {
     const int depth = internal_libxs_predict_depth(cl, j);
     rep[j] = j;
     for (jj = 0; jj < j && rep[j] == j; ++jj) {
-      if (internal_libxs_predict_depth(cl, jj) == depth) rep[j] = rep[jj];
+      if (internal_libxs_predict_depth(cl, jj) == depth
+        && (NULL == focus || focus[jj] == focus[j]))
+      {
+        rep[j] = rep[jj];
+      }
     }
   }
 }
@@ -7223,15 +7428,16 @@ LIBXS_API_INLINE void internal_libxs_predict_loo_groups(
 
 /**
  * Gather entry e's neighbourhood with e held out, reading the column of output
- * g, which represents every output of its depth. What the gather keeps depends
- * on the distances and the depth alone - the eviction never compares values -
- * so a member of the group rereading it with loo_reread gets exactly what a
- * gather of its own would have kept, in the same order. A positive depth
- * replaces the group's own, for a scan that serves several counts at once.
+ * g through the given view. What the gather keeps depends on the distances and
+ * the depth alone - the eviction never compares values - so an output of the
+ * same depth and view rereading it with loo_reread gets exactly what a gather of
+ * its own would have kept, in the same order. A positive depth replaces the
+ * output's own, for a scan that serves several counts at once.
  */
-LIBXS_API_INLINE void internal_libxs_predict_loo_gather_reach(
+LIBXS_API_INLINE void internal_libxs_predict_loo_scan(
   const libxs_predict_t* model, const internal_libxs_predict_cluster_t* cl,
-  int e, int g, int depth, int reach, internal_libxs_predict_scan_t* scan)
+  int e, int g, int depth, int reach, const internal_libxs_predict_view_t* view,
+  internal_libxs_predict_scan_t* scan)
 {
   const int n = model->noutputs;
   const int m = model->ncoord; /* coordinates, not inputs */
@@ -7240,9 +7446,20 @@ LIBXS_API_INLINE void internal_libxs_predict_loo_gather_reach(
   /* cl is one of model->clusters, which is what lets the scan reach beyond it */
   internal_libxs_predict_gather(model, reach, (int)(cl - model->clusters), cl,
     m, cl->kd_pts + (size_t)e * m, g, n, 0, e, NULL, NULL, -1, scan->candidates,
-    scan->dists, &scan->nfound, &scan->exact, &scan->settled, &scan->best, NULL,
+    scan->dists, &scan->nfound, &scan->exact, &scan->settled, &scan->best, view,
     model->has_missing, internal_libxs_predict_ehash(model, cl, e), scan->iw,
     scan->idx, scan->cls, &scan->exact_idx, depth);
+}
+
+
+/* the scan of output g's group (internal_libxs_predict_loo_groups), through its focus */
+LIBXS_API_INLINE void internal_libxs_predict_loo_gather_reach(
+  const libxs_predict_t* model, const internal_libxs_predict_cluster_t* cl,
+  int e, int g, int depth, int reach, internal_libxs_predict_scan_t* scan)
+{
+  internal_libxs_predict_view_t focus;
+  internal_libxs_predict_loo_scan(model, cl, e, g, depth, reach,
+    internal_libxs_predict_oview(model, g, NULL, &focus), scan);
 }
 
 
@@ -7333,7 +7550,7 @@ LIBXS_API_INLINE void internal_libxs_predict_central_task(
       if (0 != internal_libxs_predict_loo_ok(cl)) {
         const int nc = cl->nentries;
         int e, g;
-        internal_libxs_predict_loo_groups(cl, n, rep);
+        internal_libxs_predict_loo_groups(model, cl, n, rep);
         for (e = 0; e < nc; ++e) {
           for (g = 0; g < n; ++g) {
             if (rep[g] == g) {
@@ -7380,7 +7597,7 @@ LIBXS_API_INLINE void internal_libxs_predict_reach_task(
       const internal_libxs_predict_cluster_t* cl = &model->clusters[c];
       if (0 != internal_libxs_predict_loo_ok(cl) && NULL != cl->mode) {
         int e, g;
-        internal_libxs_predict_loo_groups(cl, n, rep);
+        internal_libxs_predict_loo_groups(model, cl, n, rep);
         for (e = 0; e < cl->nentries; ++e) {
           for (g = 0; g < n; ++g) {
             if (rep[g] == g) {
@@ -7449,6 +7666,395 @@ LIBXS_API_INLINE void internal_libxs_predict_reach_reduce(
 }
 
 
+/* Non-zero where a build may focus its discrete outputs: voted from flat clusters, on the inputs as pushed. */
+LIBXS_API_INLINE int internal_libxs_predict_focus_ok(const libxs_predict_t* model)
+{
+  return (0 <= model->focus && NULL == model->rf && NULL != model->clusters
+    && NULL != model->discrete && NULL != model->entries
+    && 0 >= model->nseries && NULL == model->decompose_mat
+    && 0 == (model->eval_mode & LIBXS_PREDICT_INTERPOLATE)
+    && 1 < model->ninputs && LIBXS_PREDICT_FOCUSDIMS >= model->ninputs
+    && (LIBXS_PREDICT_HKNN != model->decompose || 1 >= model->noutputs))
+    ? 1 : 0;
+}
+
+
+/**
+ * Groups the inputs a focus is chosen among: each its own up to
+ * LIBXS_PREDICT_FOCUSGROUPS, beyond that merged by the average correlation of
+ * their ranks until that many are left, so that an input and its near copies
+ * are read or left together. A group is labelled by its lowest input while
+ * merging, and the groups are numbered in that order.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_focus_groups(libxs_predict_t* model)
+{
+  const int m = model->ninputs, p = model->nentries;
+  int result = EXIT_SUCCESS, a, b;
+  if (NULL == model->focus_group) {
+    model->focus_group = (unsigned char*)malloc((size_t)m);
+  }
+  if (NULL == model->focus_group) result = EXIT_FAILURE;
+  else if (LIBXS_PREDICT_FOCUSGROUPS >= m) {
+    for (a = 0; a < m; ++a) model->focus_group[a] = (unsigned char)a;
+    model->focus_ngroups = m;
+  }
+  else {
+    const int step = LIBXS_MAX(p / LIBXS_PREDICT_FOCUSSAMPLE, 1);
+    const int ns = (p + step - 1) / step;
+    int x_pool = 0, corr_pool = 0, grp_pool = 0;
+    double* x = (double*)LIBXS_PREDICT_MALLOC(
+      (size_t)ns * m * sizeof(double), x_pool);
+    double* corr = (double*)LIBXS_PREDICT_MALLOC(
+      (size_t)m * m * sizeof(double), corr_pool);
+    int* grp = (int*)LIBXS_PREDICT_MALLOC((size_t)m * sizeof(int), grp_pool);
+    if (NULL != x && NULL != corr && NULL != grp) {
+      int s, u, v, ng = m, next = 0;
+      for (a = 0; a < m; ++a) { /* centred unit columns of ranks, an absent value at the mean */
+        const double* const knot = internal_libxs_predict_knot(model, a);
+        double mean = 0, norm = 0;
+        int cnt = 0;
+        for (s = 0; s < ns; ++s) {
+          const double val = model->entries[(size_t)s * step].inputs[a];
+          double* const xv = x + (size_t)s * m + a;
+          *xv = (NULL != knot && LIBXS_NOTNAN(val))
+            ? internal_libxs_predict_rank(knot, val) : val;
+          if (LIBXS_NOTNAN(*xv)) {
+            mean += *xv;
+            ++cnt;
+          }
+        }
+        if (0 < cnt) mean /= cnt;
+        for (s = 0; s < ns; ++s) {
+          double* const xv = x + (size_t)s * m + a;
+          *xv = LIBXS_NOTNAN(*xv) ? (*xv - mean) : 0.0;
+          norm += *xv * *xv;
+        }
+        norm = sqrt(norm);
+        for (s = 0; s < ns && 0 < norm; ++s) x[(size_t)s * m + a] /= norm;
+        grp[a] = a;
+      }
+      for (a = 0; a < m; ++a) {
+        for (b = a; b < m; ++b) {
+          double dot = 0;
+          for (s = 0; s < ns; ++s) dot += x[(size_t)s * m + a] * x[(size_t)s * m + b];
+          corr[(size_t)a * m + b] = LIBXS_FABS(dot);
+          corr[(size_t)b * m + a] = LIBXS_FABS(dot);
+        }
+      }
+      while (LIBXS_PREDICT_FOCUSGROUPS < ng) {
+        double best = -1;
+        int ga = 0, gb = 1;
+        for (a = 0; a < m; ++a) {
+          for (b = a + 1; b < m && grp[a] == a; ++b) {
+            if (grp[b] == b) {
+              double sum = 0;
+              int cnt = 0;
+              for (u = a; u < m; ++u) {
+                for (v = b; v < m && grp[u] == a; ++v) {
+                  if (grp[v] == b) {
+                    sum += corr[(size_t)u * m + v];
+                    ++cnt;
+                  }
+                }
+              }
+              if (sum > best * cnt) {
+                best = sum / cnt;
+                ga = a;
+                gb = b;
+              }
+            }
+          }
+        }
+        for (a = 0; a < m; ++a) {
+          if (grp[a] == gb) grp[a] = ga;
+        }
+        --ng;
+      }
+      for (a = 0; a < m; ++a) {
+        if (grp[a] == a) {
+          for (b = a; b < m; ++b) {
+            if (grp[b] == a) model->focus_group[b] = (unsigned char)next;
+          }
+          ++next;
+        }
+      }
+      model->focus_ngroups = next;
+    }
+    else {
+      result = EXIT_FAILURE;
+    }
+    LIBXS_PREDICT_FREE(grp, grp_pool);
+    LIBXS_PREDICT_FREE(corr, corr_pool);
+    LIBXS_PREDICT_FREE(x, x_pool);
+  }
+  return result;
+}
+
+
+/* The factors of a set of groups: one on the coordinates of an input it reads, a tie-break on the rest. */
+LIBXS_API_INLINE void internal_libxs_predict_focus_fac(
+  const libxs_predict_t* model, unsigned int mask, double* fac)
+{
+  int i, c = 0, t;
+  for (i = 0; i < model->ninputs; ++i) {
+    const int width = internal_libxs_predict_width(model, i);
+    const double f = (0 == mask || 0 != (mask & (1u << model->focus_group[i])))
+      ? 1.0 : LIBXS_PREDICT_FOCUSEPS;
+    for (t = 0; t < width; ++t) fac[c + t] = f;
+    c += width;
+  }
+}
+
+
+/* Derives the factors from the masks: after a trial, a load, and where the coordinates were refitted. */
+LIBXS_API_INLINE int internal_libxs_predict_focus_apply(libxs_predict_t* model)
+{
+  const int n = model->noutputs;
+  int result = EXIT_SUCCESS, any = 0, j;
+  if (NULL != model->focus_mask && NULL != model->focus_group) {
+    for (j = 0; j < n; ++j) {
+      if (0 != model->focus_mask[j]) any = 1;
+    }
+  }
+  free(model->focus_fac);
+  model->focus_fac = NULL;
+  if (0 != any) {
+    model->focus_fac = (double*)malloc(
+      (size_t)n * model->ncoord * sizeof(double));
+    if (NULL == model->focus_fac) result = EXIT_FAILURE;
+    for (j = 0; j < n && EXIT_SUCCESS == result; ++j) {
+      internal_libxs_predict_focus_fac(model, model->focus_mask[j],
+        model->focus_fac + (size_t)j * model->ncoord);
+    }
+  }
+  return result;
+}
+
+
+/**
+ * Sets the focus trial up where one is due: the groups, the state per output
+ * and the tasks' partials. EXIT_SUCCESS where a first round is to run. A model
+ * the focus does not apply to is left without one, whatever an earlier build
+ * or a file gave it.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_focus_prep(libxs_predict_t* model,
+  int ntasks)
+{
+  const int n = model->noutputs;
+  int result = EXIT_FAILURE, j;
+  if (0 == internal_libxs_predict_focus_ok(model)) {
+    if (NULL != model->focus_mask) memset(model->focus_mask, 0, (size_t)n);
+    free(model->focus_fac);
+    model->focus_fac = NULL;
+  }
+  else if (0 == model->focus_done) {
+    int ndiscrete = 0;
+    for (j = 0; j < n; ++j) {
+      if (0 != model->discrete[j]) ++ndiscrete;
+    }
+    if (0 < ndiscrete
+      && EXIT_SUCCESS == internal_libxs_predict_focus_groups(model)
+      && 1 < model->focus_ngroups)
+    {
+      internal_libxs_predict_ftrial_t* const trial =
+        (internal_libxs_predict_ftrial_t*)calloc(1,
+          sizeof(internal_libxs_predict_ftrial_t)
+          + (size_t)n * 3 * sizeof(double) + (size_t)n * 3);
+      if (NULL == model->focus_mask) {
+        model->focus_mask = (unsigned char*)calloc((size_t)n, 1);
+      }
+      model->sync_partial = (double*)LIBXS_PREDICT_MALLOC((size_t)ntasks * n
+        * (LIBXS_PREDICT_FOCUSGROUPS + 1) * sizeof(double),
+        model->sync_partial_pool);
+      if (NULL != trial && NULL != model->focus_mask
+        && NULL != model->sync_partial)
+      {
+        trial->prev = (double*)(trial + 1);
+        trial->besterr = trial->prev + n;
+        trial->base = trial->besterr + n;
+        trial->cur = (unsigned char*)(trial->base + n);
+        trial->best = trial->cur + n;
+        trial->active = trial->best + n;
+        for (j = 0; j < n; ++j) {
+          trial->prev[j] = DBL_MAX;
+          trial->besterr[j] = DBL_MAX;
+          trial->base[j] = DBL_MAX;
+          trial->active[j] = (unsigned char)((0 != model->discrete[j]) ? 1 : 0);
+        }
+        trial->stride = LIBXS_MAX(model->nentries / LIBXS_PREDICT_FOCUSMAX, 1);
+        model->sync_ftrial = trial;
+        result = EXIT_SUCCESS;
+      }
+      else {
+        LIBXS_PREDICT_FREE(model->sync_partial, model->sync_partial_pool);
+        model->sync_partial = NULL;
+        free(trial);
+      }
+    }
+    /* nothing to try is an answer as well: every input is read */
+    if (EXIT_SUCCESS != result) model->focus_done = 1;
+  }
+  return result;
+}
+
+
+/**
+ * One task's share of a round of the focus trial: every stride-th member of the
+ * clusters it takes is held out and answered, for each running output, through
+ * its groups so far and one more, for every group it could add; in the first
+ * round also through all inputs. miss counts the wrong answers per output and
+ * added group, its last column being all inputs. Strided over clusters for the
+ * reason the mean/median trial is.
+ */
+LIBXS_API_INLINE void internal_libxs_predict_focus_task(
+  const libxs_predict_t* model, int tid, int ntasks, double* miss)
+{
+  const internal_libxs_predict_ftrial_t* const trial = model->sync_ftrial;
+  const int n = model->noutputs, ng = model->focus_ngroups;
+  const int width = LIBXS_PREDICT_FOCUSGROUPS + 1;
+  int fac_pool = 0, c, j;
+  double* fac = (double*)LIBXS_PREDICT_MALLOC(
+    (size_t)model->ncoord * sizeof(double), fac_pool);
+  for (j = 0; j < n * width; ++j) miss[j] = 0;
+  if (NULL != trial && NULL != fac && NULL != model->clusters) {
+    for (c = tid; c < model->nclusters; c += ntasks) {
+      const internal_libxs_predict_cluster_t* cl = &model->clusters[c];
+      if (0 != internal_libxs_predict_loo_ok(cl) && NULL != cl->mode) {
+        int e;
+        for (e = 0; e < cl->nentries; e += trial->stride) {
+          for (j = 0; j < n; ++j) {
+            if (0 != trial->active[j]
+              && LIBXS_PREDICT_MODE_DISCRETE == cl->mode[j])
+            {
+              const int actual = LIBXS_ROUNDX(int,
+                cl->raw_outputs[(size_t)e * n + j]);
+              const int central = internal_libxs_predict_central(model, j);
+              internal_libxs_predict_scan_t scan;
+              internal_libxs_predict_view_t view;
+              int g;
+              view.w = 0;
+              view.s = 0;
+              view.full = 0;
+              view.fac = fac;
+              for (g = 0; g < ng; ++g) {
+                if (0 == (trial->cur[j] & (1u << g))) {
+                  internal_libxs_predict_focus_fac(model,
+                    trial->cur[j] | (1u << g), fac);
+                  internal_libxs_predict_loo_scan(model, cl, e, j, 0,
+                    model->reach_eff, &view, &scan);
+                  if (actual != LIBXS_ROUNDX(int,
+                    internal_libxs_predict_loo_vote(cl, j, n, central, &scan)))
+                  {
+                    miss[(size_t)j * width + g] += 1;
+                  }
+                }
+              }
+              if (0 == trial->round) {
+                internal_libxs_predict_loo_scan(model, cl, e, j, 0,
+                  model->reach_eff, NULL, &scan);
+                if (actual != LIBXS_ROUNDX(int,
+                  internal_libxs_predict_loo_vote(cl, j, n, central, &scan)))
+                {
+                  miss[(size_t)j * width + LIBXS_PREDICT_FOCUSGROUPS] += 1;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  LIBXS_PREDICT_FREE(fac, fac_pool);
+}
+
+
+/**
+ * Sums a round and advances every running output by the group that missed
+ * least. An output stops once a round does not improve on the one before, or
+ * once a single group is left to add, which would be all inputs again. Non-zero
+ * while a round is due.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_focus_reduce(
+  libxs_predict_t* model, const double* miss, int ntasks)
+{
+  internal_libxs_predict_ftrial_t* const trial = model->sync_ftrial;
+  const int n = model->noutputs, ng = model->focus_ngroups;
+  const int width = LIBXS_PREDICT_FOCUSGROUPS + 1;
+  int result = 0, j, g, t;
+  for (j = 0; j < n && NULL != trial; ++j) {
+    if (0 != trial->active[j]) {
+      double err = DBL_MAX;
+      int pick = -1, count = 0;
+      for (g = 0; g < width; ++g) {
+        if (LIBXS_PREDICT_FOCUSGROUPS == g
+          || (g < ng && 0 == (trial->cur[j] & (1u << g))))
+        {
+          double sum = 0;
+          for (t = 0; t < ntasks; ++t) {
+            sum += miss[((size_t)t * n + j) * width + g];
+          }
+          if (LIBXS_PREDICT_FOCUSGROUPS == g) {
+            if (0 == trial->round) trial->base[j] = sum;
+          }
+          else if (sum < err) {
+            err = sum;
+            pick = g;
+          }
+        }
+      }
+      trial->active[j] = 0;
+      if (0 <= pick) {
+        trial->cur[j] = (unsigned char)(trial->cur[j] | (1u << pick));
+        if (err < trial->besterr[j]) {
+          trial->besterr[j] = err;
+          trial->best[j] = trial->cur[j];
+        }
+        for (g = 0; g < ng; ++g) {
+          if (0 != (trial->cur[j] & (1u << g))) ++count;
+        }
+        if (err < trial->prev[j] && count + 1 < ng) {
+          trial->active[j] = 1;
+          result = 1;
+        }
+        trial->prev[j] = err;
+      }
+    }
+  }
+  if (NULL != trial) ++trial->round;
+  return result;
+}
+
+
+/**
+ * Settles each output and ends the trial. The best set is taken where it missed
+ * fewer held-out entries than all inputs by more than twice the standard error
+ * of that difference, bounded by the root of the two counts as if no entry were
+ * missed by both. Within that bound the two are not told apart, and an output
+ * given a set there was given another on the next sample of the same table.
+ */
+LIBXS_API_INLINE void internal_libxs_predict_focus_finish(libxs_predict_t* model)
+{
+  internal_libxs_predict_ftrial_t* const trial = model->sync_ftrial;
+  const int n = model->noutputs;
+  int j;
+  for (j = 0; j < n && NULL != trial && NULL != model->focus_mask; ++j) {
+    const double base = trial->base[j], best = trial->besterr[j];
+    model->focus_mask[j] = (unsigned char)((0 != trial->best[j] && best < base
+      && 2.0 * sqrt(base + best) < base - best) ? trial->best[j] : 0);
+  }
+  if (EXIT_SUCCESS != internal_libxs_predict_focus_apply(model)
+    && NULL != model->focus_mask)
+  {
+    memset(model->focus_mask, 0, (size_t)n);
+  }
+  model->focus_done = 1;
+  LIBXS_PREDICT_FREE(model->sync_partial, model->sync_partial_pool);
+  model->sync_partial = NULL;
+  free(trial);
+  model->sync_ftrial = NULL;
+}
+
+
 /**
  * Sum the tasks' shares and settle each output. The scored count is recovered
  * here rather than carried through the partials: it is the same for every output
@@ -7511,7 +8117,7 @@ LIBXS_API_INLINE void internal_libxs_predict_rms_task(
       if (NULL != cl->out_rms && 0 != internal_libxs_predict_loo_ok(cl)) {
         const int nc = cl->nentries;
         int e, g, j;
-        internal_libxs_predict_loo_groups(cl, n, rep);
+        internal_libxs_predict_loo_groups(model, cl, n, rep);
         for (j = 0; j < n; ++j) sse[j] = 0;
         for (e = 0; e < nc; ++e) {
           for (g = 0; g < n; ++g) {
@@ -8228,6 +8834,13 @@ LIBXS_API void libxs_predict_query(
     : ((NULL != model->input_knot) ? LIBXS_PREDICT_RANK : 0);
   info->ncoord = model->ncoord;
   info->reach = model->reach_eff;
+  info->nfocus = 0;
+  if (NULL != model->focus_mask && NULL != model->focus_fac) {
+    int fj;
+    for (fj = 0; fj < model->noutputs; ++fj) {
+      if (0 != model->focus_mask[fj]) ++info->nfocus;
+    }
+  }
   { double sqsum = 0;
     int c;
     info->nscan = 0;

@@ -53,13 +53,15 @@ LIBXS_API_INLINE void internal_libxs_predict_compress(
                 ? 1 : ((0 != (model->eval_mode & LIBXS_PREDICT_INTERPOLATE))
                   ? 0 : cl->mode[j]);
             if (0 != use_classify) {
+              internal_libxs_predict_view_t focus;
               double conf = 0, var = 0;
               const double actual = cl->raw_outputs[(size_t)li * n + j];
               const double predicted = internal_libxs_predict_classify2(
                 model, -1, cl, mc, cl->kd_pts + (size_t)li * mc, j, n,
                 cl->ndistinct[j], 0, li, dropped, NULL, -1, &conf, &var,
                 0, NULL, NULL,
-                internal_libxs_predict_central(model, j), NULL,
+                internal_libxs_predict_central(model, j),
+                internal_libxs_predict_oview(model, j, NULL, &focus),
                 model->has_missing, internal_libxs_predict_ehash(model, cl, li));
               /**
                * Unanimity is required, not merely a confident majority, and that

@@ -24,16 +24,19 @@
  * neighborhood disagrees often enough for the confidence to fall under the
  * blending threshold. A fixture where nothing blends would pass every
  * assertion below without exercising anything, which is why the count of
- * blended queries is itself checked.
+ * blended queries is itself checked. The label sits on halves: a discrete one
+ * keeps the nearest cluster's vote at every count, so it would never blend.
  */
 static void fill(double input[], double* out, int i)
 {
+  int label;
   input[0] = (double)(i % 97);
   input[1] = (double)((i * 7) % 31);
   input[2] = (double)((i * 13) % 11);
   input[3] = (double)(i % 5);
-  *out = (double)(((input[0] > 48.0) ? 1 : 0) + ((input[1] > 15.0) ? 1 : 0));
-  if (0 == (i % 7)) *out = (double)((LIBXS_ROUNDX(int, *out) + 1) % NCLASS);
+  label = ((input[0] > 48.0) ? 1 : 0) + ((input[1] > 15.0) ? 1 : 0);
+  if (0 == (i % 7)) label = (label + 1) % NCLASS;
+  *out = label + 0.5;
 }
 
 

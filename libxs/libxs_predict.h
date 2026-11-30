@@ -21,6 +21,8 @@
 #define LIBXS_PREDICT_AUTO_WINDOW 0
 /** libxs_predict_set_reach: no cluster beyond the routed one (see there). */
 #define LIBXS_PREDICT_REACH_NONE (-2147483647 - 1)
+/** libxs_predict_set_focus: every output reads every input (see there). */
+#define LIBXS_PREDICT_FOCUS_NONE (-1)
 
 
 /** Prediction mode flags (ORable). */
@@ -217,6 +219,8 @@ LIBXS_EXTERN_C typedef struct libxs_predict_query_t {
    * effect, which a trial at build may have chosen; 0 for none.
    */
   int reach;
+  /** Outputs voting through a focus (see set_focus); 0 where every input is read. */
+  int nfocus;
 } libxs_predict_query_t;
 
 /** Kind of quantity libxs_predict_prob reports for an output. */
@@ -619,6 +623,45 @@ LIBXS_API void libxs_predict_set_neighbors(libxs_predict_t* model, int k);
 LIBXS_API void libxs_predict_set_reach(libxs_predict_t* model, int nclusters);
 
 /**
+ * Let a discrete output vote through the inputs it depends on (its focus)
+ * rather than through all of them. An input outside the focus keeps a small
+ * share of its distance, so it orders neighbours the focus cannot tell apart
+ * and decides nothing else.
+ *
+ * A tuned block size may follow one dimension of a shape and no other. Its
+ * nearest shapes by all dimensions then mostly differ in the one that matters,
+ * and the vote is split among their values; read through that dimension alone
+ * the neighbours are the shapes sharing it.
+ *
+ * 0 (default) lets the build decide per output by trial: members of the
+ * clusters are held out and answered through sets of inputs grown one group at
+ * a time, and a set is taken where it misses clearly fewer of them than all
+ * inputs do; otherwise the output keeps all inputs. Up to eight inputs are a
+ * group each; more are grouped by the correlation of their ranks, so that an
+ * input and its near copies are read or left together. LIBXS_PREDICT_FOCUS_NONE
+ * holds no trial. LIBXS_PREDICT_FOCUS overrides the setting at build ("none"
+ * for the latter).
+ *
+ * It applies to the outputs a flat cluster votes on and the corpus shows to be
+ * discrete: not to a series, a rotated input space (LIBXS_PREDICT_PCA,
+ * LIBXS_PREDICT_SPREAD), a forest, or the per-output clusters of
+ * LIBXS_PREDICT_HKNN with several outputs. The trial holds out a bounded number
+ * of entries, so its cost does not grow with the corpus beyond that.
+ *
+ * Measured on held-out shapes of two GPU-tuning tables, the parameters a flat
+ * model matches rose from 59.3 to 64.6% and from 42.4 to 47.3% on average: the
+ * trial gave two of them a focus on every fold and left the others alone. A
+ * seven-class label of 37 inputs went from 76.0 to 80.3% in rank coordinates
+ * and from 79.1 to 81.2% in score coordinates, where the trial about tripled
+ * the build.
+ *
+ * The focus in effect is saved and a loaded model votes through it. Setting it
+ * on a built or loaded model drops the focus at once; a trial needs a build.
+ * libxs_predict_query_t::nfocus counts the outputs that have one.
+ */
+LIBXS_API void libxs_predict_set_focus(libxs_predict_t* model, int focus);
+
+/**
  * Set the coordinate each input contributes to the neighbour distance
  * (default LIBXS_PREDICT_AUTO_COORD).
  *
@@ -913,6 +956,9 @@ LIBXS_API int libxs_predict_build_task(libxs_predict_t* model,
  *           (see libxs_predict_set_floor, which keeps queries out of this
  *           path by keeping confidence high).
  *         nblend < 0: the nearest cluster alone, never blended.
+ *         A discrete output (integral, few values) keeps the nearest cluster's
+ *         vote at every count: a blend averages the clusters' answers, and the
+ *         average of two labels is a third that no neighbour holds.
  * The lock is optional (NULL if single-threaded); concurrent eval
  * calls with distinct locks or NULL are safe on a built model.
  */

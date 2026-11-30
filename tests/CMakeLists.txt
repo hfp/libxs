@@ -25,6 +25,7 @@ set(
   predict_blend
   predict_calib
   predict_coord
+  predict_focus
   predict_hknn_load
   predict_inverse
   predict_missing
