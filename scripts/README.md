@@ -20,7 +20,7 @@
 
 **tool_analyze.sh** — Run cppcheck on `src/`.
 
-**tool_checkabi.sh** — Compare exported symbols against a reference.
+**tool_checkabi.py** — Compare exported functions against the baseline (`.abi.txt`), which also holds per-project settings (`# foreign:`, `# exclude:`, `# prefix:`).
 
 **tool_clangformat.sh** — Run `clang-format`, or a newer `clang-format-N` if one is found, with the given arguments.
 

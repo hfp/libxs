@@ -2941,7 +2941,8 @@ endif
 # the same way this Makefile.inc is shared (MAKEINC locates the origin).
 POLICIES := .editorconfig .pre-commit-config.yaml \
   .github/workflows/lint.yml scripts/tool_normalize.sh \
-  scripts/tool_checkstruct.py scripts/tool_checkenvars.sh
+  scripts/tool_checkstruct.py scripts/tool_checkenvars.sh \
+  scripts/tool_checkabi.py
 POLICYMDS := $(NULL)
 
 define POLICY_RULE
