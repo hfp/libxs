@@ -170,8 +170,6 @@ EXEMPT = (
     ("section-order", "libxstream/opencl/libxstream_cpu_begin.h"),
     ("macro-name", "samples/ozaki/ozaki.h"),
     ("macro-name", "samples/ozaki/gemm.h"),
-    ("macro-name", "samples/ozaki/ozaki1_int8.c"),
-    ("macro-name", "samples/ozaki/ozaki2_int8.c"),
     ("macro-name", "samples/ozaki/wrap3m.c"),
     ("macro-name", "samples/stencil/stencil_hostmem.h"),
     ("macro-name", "samples/stencil/stencil_cpu_instance.h"),

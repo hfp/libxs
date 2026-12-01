@@ -334,9 +334,7 @@ if(NOT APPLE)
   set(
     LIBXS_OZAKI_IMPL_SRCS
     "${PROJECT_SOURCE_DIR}/samples/ozaki/ozaki.c"
-    "${PROJECT_SOURCE_DIR}/samples/ozaki/ozaki1_int8.c"
     "${PROJECT_SOURCE_DIR}/samples/ozaki/ozaki1_test.c"
-    "${PROJECT_SOURCE_DIR}/samples/ozaki/ozaki2_int8.c"
     "${PROJECT_SOURCE_DIR}/samples/ozaki/wrap3m.c"
     "${PROJECT_SOURCE_DIR}/samples/ozaki/gemm-print.c"
   )
