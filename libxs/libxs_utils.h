@@ -141,9 +141,14 @@
 #     if !defined(LIBXS_MAX_STATIC_TARGET_ARCH)
 #       if defined(__CYGWIN__) /* Cygwin: invalid register for .seh_savexmm */
 #         define LIBXS_MAX_STATIC_TARGET_ARCH LIBXS_X86_AVX2
-          /* GCC >= 15 / Clang >= 21: target("avx10.2"), Clang 20 still spelled it avx10.2-512 */
-#       elif (defined(__GNUC__)  && LIBXS_VERSION2(15, 0) <= LIBXS_VERSION2(__GNUC__, __GNUC_MINOR__)) \
-          || (defined(__clang__) && LIBXS_VERSION2(21, 0) <= LIBXS_VERSION2(__clang_major__, __clang_minor__))
+          /**
+           * GCC >= 15 / Clang >= 21: target("avx10.2"), Clang 20 still spelled it avx10.2-512. Not where the
+           * command line enables AVX10.1 alone (-march=native on such a CPU): GCC refuses target("avx10.2")
+           * next to the -mno-avx512* that -march expands to, and the CPU has no AVX10.2 anyway.
+           */
+#       elif ((defined(__GNUC__)  && LIBXS_VERSION2(15, 0) <= LIBXS_VERSION2(__GNUC__, __GNUC_MINOR__)) \
+          || (defined(__clang__) && LIBXS_VERSION2(21, 0) <= LIBXS_VERSION2(__clang_major__, __clang_minor__))) \
+          && ((!defined(__AVX10_1__) && !defined(__AVX10_1_512__)) || defined(__AVX10_2__) || defined(__AVX10_2_512__))
 #         define LIBXS_MAX_STATIC_TARGET_ARCH LIBXS_X86_AVX10_512
           /* GCC >= 11 / Clang >= 14: target("amx-tile,amx-int8") available */
 #       elif (defined(__GNUC__)  && LIBXS_VERSION2(11, 0) <= LIBXS_VERSION2(__GNUC__, __GNUC_MINOR__)) \
