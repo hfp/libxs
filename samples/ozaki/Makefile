@@ -232,7 +232,7 @@ $(BLDDIR)/%-cc.o: $(SRCDIR)/%.c .state $(BLDDIR)/.make $(HEADERS) Makefile $(DEP
 
 ifneq (,$(XSTREAM_KERNELS))
 $(XSTREAM_KERNELS): $(wildcard $(LIBXSTREAMROOT)/src/kernels/libxstream_*.cl)
-	@$(MAKE) --no-print-directory -C $(LIBXSTREAMROOT) kernels
+	@$(FLOCK) $(LIBXSTREAMROOT) "$(MAKE) --no-print-directory kernels"
 endif
 
 $(BLDDIR)/%-d.o: $(SRCDIR)/%.c .state $(BLDDIR)/.make $(HEADERS) Makefile $(DEPDIR)/Makefile.inc
