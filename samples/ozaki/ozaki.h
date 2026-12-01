@@ -58,7 +58,7 @@
 #define zgemm_original LIBXS_CPREFIX(GEMM_REAL_TYPE, gemm_original)
 #define gemm_lock LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_lock)
 #define ozaki_verbose LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_verbose)
-#define ozaki LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki)
+#define ozaki_scheme LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_scheme)
 #define ozaki_handle LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_handle)
 #define ozaki_complex LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_complex)
 #define ozaki_n LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_n)
@@ -103,7 +103,7 @@ OZAKI_API_INTERN void gemm_oz_test_diff(GEMM_ARGDECL, libxs_matdiff_t* diff);
 #endif
 
 OZAKI_APIVAR_PUBLIC(gemm_function_t gemm_original);
-OZAKI_APIVAR_PUBLIC(int ozaki);
+OZAKI_APIVAR_PUBLIC(int ozaki_scheme);
 OZAKI_APIVAR_PUBLIC(int ozaki_complex);
 OZAKI_APIVAR_PUBLIC(int ozaki_verbose);
 OZAKI_APIVAR_PUBLIC(int ozaki_stat);
@@ -175,7 +175,7 @@ LIBXS_INLINE int gemm_dump_matrices(GEMM_ARGDECL, size_t ncomponents)
   FILE* file;
 
   gemm_mhd_settings_t settings;
-  settings.ozaki = ozaki;
+  settings.ozaki = ozaki_scheme;
   settings.ozn = ozaki_n;
   settings.ozflags = ozaki_flags; /* -1: by size (LIBXS_OZAKI_SYM_XOVER) */
   settings.oztrim = ozaki_trim;

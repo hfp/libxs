@@ -72,7 +72,7 @@
 #define gemm_original LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_original)
 #define zgemm_reference LIBXS_CPREFIX(GEMM_REAL_TYPE, gemm_reference)
 #define gemm_diff LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_diff)
-#define ozaki LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki)
+#define ozaki_scheme LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_scheme)
 #define ozaki_stat LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_stat)
 #define ozaki_verbose LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_verbose)
 #define print_gemm LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_print)
@@ -238,6 +238,6 @@ LIBXS_INLINE int gemm_mhd_write(const char* filename, const GEMM_REAL_TYPE* data
 
 OZAKI_APIVAR_PUBLIC(gemm_function_t gemm_original);
 OZAKI_APIVAR_PUBLIC(libxs_matdiff_t gemm_diff);
-OZAKI_APIVAR_PUBLIC(int ozaki);
+OZAKI_APIVAR_PUBLIC(int ozaki_scheme);
 OZAKI_APIVAR_PUBLIC(int ozaki_verbose);
 OZAKI_APIVAR_PUBLIC(int ozaki_stat);

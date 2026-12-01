@@ -15,7 +15,7 @@ OZAKI_APIVAR_PUBLIC_DEF(libxs_matdiff_t gemm_diff);
 OZAKI_APIVAR_PUBLIC_DEF(gemm_function_t gemm_original);
 OZAKI_APIVAR_PUBLIC_DEF(int ozaki_verbose);
 OZAKI_APIVAR_PUBLIC_DEF(int ozaki_stat);
-OZAKI_APIVAR_PUBLIC_DEF(int ozaki);
+OZAKI_APIVAR_PUBLIC_DEF(int ozaki_scheme);
 OZAKI_APIVAR_PUBLIC_DEF(int ozaki_complex);
 
 OZAKI_APIVAR_PRIVATE_DEF(libxs_ozaki_t* ozaki_handle);
@@ -134,17 +134,17 @@ OZAKI_API_INTERN void gemm_init(void)
       const char* const ozaki_stat_env = getenv("OZAKI_STAT");
       const char* const ozaki_verbose_env = getenv("OZAKI_VERBOSE");
       const char* const ozaki_complex_env = getenv("OZAKI_COMPLEX");
-      ozaki = (NULL == ozaki_env ? 3 /*adaptive*/ : atoi(ozaki_env));
+      ozaki_scheme = (NULL == ozaki_env ? 3 /*adaptive*/ : atoi(ozaki_env));
       /**
        * OZAKI_COMPLEX: 0=original BLAS, 1=CPU, 2=GPU,
        * 3=original ZGEMM + lock out real GEMM during ZGEMM.
        * Default: 0 if OZAKI=0, else 2 (GPU preferred, CPU fallback).
        */
-      ozaki_complex = (NULL != ozaki_complex_env ? atoi(ozaki_complex_env) : (0 != ozaki ? 2 : 0));
+      ozaki_complex = (NULL != ozaki_complex_env ? atoi(ozaki_complex_env) : (0 != ozaki_scheme ? 2 : 0));
       if (NULL != ozaki_stat_env) ozaki_stat = atoi(ozaki_stat_env);
       if (NULL != ozaki_verbose_env) ozaki_verbose = atoi(ozaki_verbose_env);
       else if (0 != ozaki_stat) ozaki_verbose = 1;
-      if (0 != ozaki) {
+      if (0 != ozaki_scheme) {
         const union {
           uint32_t raw;
           float value;
@@ -217,7 +217,7 @@ OZAKI_API_INTERN void gemm_init(void)
           ozaki_rsq = atof(ozaki_rsq_env);
         }
         memset(&config, 0, sizeof(config));
-        config.scheme = ((1 == ozaki || 2 == ozaki) ? ozaki : 0 /*adaptive*/);
+        config.scheme = ((1 == ozaki_scheme || 2 == ozaki_scheme) ? ozaki_scheme : 0 /*adaptive*/);
         config.ndecomp = LIBXS_MAX(ozaki_n, 0);
         config.triangular = (0 > ozaki_flags ? 0 : (0 != ozaki_flags ? 1 : -1));
         config.trim = ozaki_trim;
@@ -235,7 +235,7 @@ OZAKI_API_INTERN void gemm_init(void)
         if (NULL != ozaki_3m_env && '\0' != *ozaki_3m_env) config.complex3m = (0 != atoi(ozaki_3m_env) ? 1 : -1);
         config.verbosity = ozaki_verbose;
 #if defined(__LIBXSTREAM)
-        if (0 != ozaki_ocl && 0 < ozaki && 3 >= ozaki
+        if (0 != ozaki_ocl && 0 < ozaki_scheme && 3 >= ozaki_scheme
           && EXIT_SUCCESS == libxstream_ozaki_device(&config, LIBXS_DATATYPE(GEMM_REAL_TYPE), &device))
         {
           if (1 == ozaki_complex) {
@@ -294,7 +294,7 @@ OZAKI_API_INTERN LIBXS_ATTRIBUTE_WEAK void GEMM_WRAP(const char* transa, const c
       }
     }
     else {
-      if (0 != ozaki && gemm_eligible(*m, *n, *k)) run_ozaki = ozaki;
+      if (0 != ozaki_scheme && gemm_eligible(*m, *n, *k)) run_ozaki = ozaki_scheme;
       if (0 != run_ozaki) {
 #if defined(OZAKI_TESTROOT) && defined(OZAKI_TEST_N) && GEMM_IS_DOUBLE
         if (1 == run_ozaki) {
