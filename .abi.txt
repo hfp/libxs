@@ -135,6 +135,7 @@ libxs_kdtree_nearest
 libxs_kdtree_partition
 libxs_kdtree_split_median
 libxs_kdtree_split_middle
+libxs_kdtree_visit
 libxs_lcm
 libxs_lexeme_info
 libxs_lexeme_is_word_char
@@ -214,6 +215,11 @@ libxs_nranks
 libxs_offset
 libxs_otrans
 libxs_otrans_task
+libxs_ozaki_create_rt
+libxs_ozaki_gemm
+libxs_ozaki_info
+libxs_ozaki_invalidate
+libxs_ozaki_release
 libxs_pack
 libxs_pfree
 libxs_pfree_lock
