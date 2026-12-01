@@ -1342,13 +1342,15 @@ LIBXS_API_INLINE int internal_libxs_predict_flags_read(const unsigned char** src
 
 /**
  * What a loaded model derives from what its file holds, before the mean/median
- * trial that votes as the model will: the factors of a focus, the views of a
- * window bank, and the signature a blend weighs clusters by.
+ * trial that votes as the model will: the factors of a focus and their search
+ * trees, the views of a window bank, and the signature a blend weighs clusters
+ * by.
  */
 LIBXS_API_INLINE void internal_libxs_predict_derived(libxs_predict_t* model)
 {
   int c;
   internal_libxs_predict_focus_apply(model);
+  internal_libxs_predict_ftree_build(model);
   internal_libxs_predict_bank_all(model);
   for (c = 0; c < model->nclusters && NULL != model->clusters; ++c) {
     internal_libxs_predict_cluster_sig(&model->clusters[c], model->noutputs);

@@ -40,6 +40,17 @@ LIBXS_EXTERN_C typedef struct internal_libxs_kdtree_bbf_t {
   int lo, hi, depth;
 } internal_libxs_kdtree_bbf_t;
 
+/* The state of libxs_kdtree_visit: the bound is the visitor's latest answer. */
+LIBXS_EXTERN_C typedef struct internal_libxs_kdtree_walk_t {
+  const double* pts;
+  const int* idx;
+  const double* query;
+  libxs_kdtree_visit_t visit;
+  void* data;
+  double bound;
+  int ndims, stride, count;
+} internal_libxs_kdtree_walk_t;
+
 
 LIBXS_API_INLINE void internal_libxs_kdtree2d_build(
   const double* pts, int* idx, int lo, int hi, int depth)
@@ -506,7 +517,9 @@ LIBXS_API int libxs_kdtree_nearest(
  * Offer one point to the running k-best set, which is kept sorted ascending so
  * the worst member is always last and the caller receives an ordered result
  * without a second pass.  k is small in practice, so an insertion costs less
- * than maintaining a heap.
+ * than maintaining a heap. Equal distances order by index, which is what a scan
+ * in index order keeps: the tree meets points in its own order, and admitting
+ * them as met returned other points than the scan wherever distances tied.
  */
 LIBXS_API_INLINE void internal_libxs_kdtree_knn_add(
   internal_libxs_kdtree_knn_ctx_t* ctx, int pi)
@@ -518,10 +531,13 @@ LIBXS_API_INLINE void internal_libxs_kdtree_knn_add(
     d2 += d * d;
   }
   if (d2 <= ctx->max_dist2
-    && (ctx->count < ctx->k || d2 < ctx->out_dist2[ctx->count - 1]))
+    && (ctx->count < ctx->k || d2 < ctx->out_dist2[ctx->count - 1]
+      || (d2 == ctx->out_dist2[ctx->count - 1] && pi < ctx->out_idx[ctx->count - 1])))
   {
     int at = (ctx->count < ctx->k) ? ctx->count++ : (ctx->k - 1);
-    while (0 < at && ctx->out_dist2[at - 1] > d2) {
+    while (0 < at && (ctx->out_dist2[at - 1] > d2
+      || (ctx->out_dist2[at - 1] == d2 && ctx->out_idx[at - 1] > pi)))
+    {
       ctx->out_dist2[at] = ctx->out_dist2[at - 1];
       ctx->out_idx[at] = ctx->out_idx[at - 1];
       --at;
@@ -535,8 +551,10 @@ LIBXS_API_INLINE void internal_libxs_kdtree_knn_add(
 /**
  * Same traversal as internal_libxs_kdtree_find: idx[mid] is the pivot for this
  * node and the subtrees are [lo,mid) and [mid+1,hi).  The far side is entered
- * only while the k-best set is short or the split plane is nearer than its worst
- * member, which is what makes the search exact rather than approximate.
+ * only while the k-best set is short or the split plane is no farther than its
+ * worst member, which is what makes the search exact rather than approximate.
+ * A plane exactly as far is entered too: a point on it ties with the worst
+ * member and takes its place where its index is smaller.
  */
 LIBXS_API_INLINE void internal_libxs_kdtree_knn_visit(
   internal_libxs_kdtree_knn_ctx_t* ctx, int lo, int hi, int depth)
@@ -558,7 +576,7 @@ LIBXS_API_INLINE void internal_libxs_kdtree_knn_visit(
       near_lo = mid + 1; near_hi = hi; far_lo = lo; far_hi = mid;
     }
     internal_libxs_kdtree_knn_visit(ctx, near_lo, near_hi, depth + 1);
-    if (ctx->count < ctx->k || dist * dist < ctx->out_dist2[ctx->count - 1]) {
+    if (ctx->count < ctx->k || dist * dist <= ctx->out_dist2[ctx->count - 1]) {
       internal_libxs_kdtree_knn_visit(ctx, far_lo, far_hi, depth + 1);
     }
   }
@@ -640,8 +658,8 @@ LIBXS_API int libxs_kdtree_knearest_budget(
     while (0 < size && (0 >= budget || examined < budget)) {
       const internal_libxs_kdtree_bbf_t node = internal_libxs_kdtree_bbf_pop(heap, &size);
       int lo = node.lo, hi = node.hi, depth = node.depth;
-      /* the nearest subtree waiting cannot hold a nearer point: exact from here on */
-      if (node.bound > max_dist2 || (ctx.count == k && node.bound >= out_dist2[k - 1])) break;
+      /* the nearest subtree waiting holds no nearer point and no tie: exact from here on */
+      if (node.bound > max_dist2 || (ctx.count == k && node.bound > out_dist2[k - 1])) break;
       while (lo < hi && (0 >= budget || examined < budget)) { /* down the near side */
         const int mid = lo + (hi - lo) / 2, pi = idx[mid], kd = depth % ndims;
         const double dist = query[kd] - pts[(size_t)pi * stride + kd];
@@ -649,13 +667,13 @@ LIBXS_API int libxs_kdtree_knearest_budget(
         if (NULL == used || 0 == used[pi]) internal_libxs_kdtree_knn_add(&ctx, pi);
         ++examined;
         if (dist <= 0) { /* far: [mid+1,hi) */
-          if (mid + 1 < hi && far <= max_dist2 && (ctx.count < k || far < out_dist2[k - 1])) {
+          if (mid + 1 < hi && far <= max_dist2 && (ctx.count < k || far <= out_dist2[k - 1])) {
             internal_libxs_kdtree_bbf_push(heap, &size, far, mid + 1, hi, depth + 1);
           }
           hi = mid;
         }
         else { /* far: [lo,mid) */
-          if (lo < mid && far <= max_dist2 && (ctx.count < k || far < out_dist2[k - 1])) {
+          if (lo < mid && far <= max_dist2 && (ctx.count < k || far <= out_dist2[k - 1])) {
             internal_libxs_kdtree_bbf_push(heap, &size, far, lo, mid, depth + 1);
           }
           lo = mid + 1;
@@ -665,6 +683,51 @@ LIBXS_API int libxs_kdtree_knearest_budget(
     }
     internal_libxs_scratch_free(heap, pool);
     result = ctx.count;
+  }
+  return result;
+}
+
+
+/* idx[mid] is the pivot and the subtrees are [lo,mid) and [mid+1,hi), as for the searches above. */
+LIBXS_API_INLINE void internal_libxs_kdtree_walk(
+  internal_libxs_kdtree_walk_t* ctx, int lo, int hi, int depth)
+{
+  if (lo < hi && 0 <= ctx->bound) {
+    const int mid = lo + (hi - lo) / 2;
+    const int pi = ctx->idx[mid];
+    const int kd = depth % ctx->ndims;
+    const double dist = ctx->query[kd] - ctx->pts[(size_t)pi * ctx->stride + kd];
+    int near_lo, near_hi, far_lo, far_hi;
+    ctx->bound = ctx->visit(pi, ctx->bound, ctx->data);
+    ++ctx->count;
+    if (dist <= 0) {
+      near_lo = lo; near_hi = mid; far_lo = mid + 1; far_hi = hi;
+    }
+    else {
+      near_lo = mid + 1; near_hi = hi; far_lo = lo; far_hi = mid;
+    }
+    internal_libxs_kdtree_walk(ctx, near_lo, near_hi, depth + 1);
+    if (dist * dist <= ctx->bound) {
+      internal_libxs_kdtree_walk(ctx, far_lo, far_hi, depth + 1);
+    }
+  }
+}
+
+
+LIBXS_API int libxs_kdtree_visit(
+  const double* pts, const int* idx, int n, int ndims, int stride,
+  const double* query, double max_dist2, libxs_kdtree_visit_t visit, void* ctx)
+{
+  int result = 0;
+  if (NULL != pts && NULL != idx && NULL != query && NULL != visit
+    && 0 < n && 0 < ndims)
+  {
+    internal_libxs_kdtree_walk_t walk;
+    walk.pts = pts; walk.idx = idx; walk.query = query;
+    walk.visit = visit; walk.data = ctx; walk.bound = max_dist2;
+    walk.ndims = ndims; walk.stride = stride; walk.count = 0;
+    internal_libxs_kdtree_walk(&walk, 0, n, 0);
+    result = walk.count;
   }
   return result;
 }

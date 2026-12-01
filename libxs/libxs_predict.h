@@ -661,6 +661,16 @@ LIBXS_API void libxs_predict_set_neighbors(libxs_predict_t* model, int k);
  * the stored cells, chose the reach there too. Uncapped, the scan reached the
  * same answers while visiting up to 20 times the clusters.
  *
+ * An output voting through a focus (libxs_predict_set_focus) is not held to the
+ * cap: with a reach in effect, its queries read the corpus's k nearest from a
+ * search tree over the inputs of its focus. The clusters partition all inputs,
+ * so their bound rules none of them out for a distance that reads a few, and
+ * the capped scan missed the nearest: crystal 80.3% accurate at a reach of 4
+ * against 81.8% with every cluster scanned, which the tree answers in less
+ * time than the four clusters took. Neighbours at equal distance are kept by a
+ * fixed order of the stored entries. The build's leave-one-out stages, and a
+ * model whose inputs may be absent, keep the capped scan.
+ *
  * The build's leave-one-out stages gather the same way, so the setting belongs
  * before the build. The reach in effect is saved and a loaded model gathers with
  * it; a model saved without one gathers from its routed cluster. A timeseries

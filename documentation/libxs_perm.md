@@ -306,7 +306,7 @@ returning how many were written (0..k; fewer when n or max_dist2
 bounds it).
 
 The result is exact: the same k points a linear scan would pick,
-in the same order.
+in the same order, points at equal distance by ascending index.
 
 Both searches require a tree built with `config == NULL`, or with a
 config whose `split` is NULL or `libxs_kdtree_split_median` and whose
@@ -339,6 +339,32 @@ budget of 1024 was 13.6x faster than a scan at a recall of 0.95 (4096:
 3.5x, 0.99); at 28 dimensions and 100,000 points without such structure,
 4096 was 3.9x faster at 0.73 (16384: as fast as a scan, 0.91). Without a
 budget, `libxs_kdtree_knearest` is the faster exact search.
+
+```C
+typedef double (*libxs_kdtree_visit_t)(int point, double max_dist2,
+  void* ctx);
+int libxs_kdtree_visit(const double* pts, const int* idx,
+  int n, int ndims, int stride, const double* query,
+  double max_dist2, libxs_kdtree_visit_t visit, void* ctx);
+```
+
+Walk the tree toward the query, nearest side first, and call `visit`
+for the point of every node reached; returns the number of calls. A
+subtree is left out once its split plane is farther than the bound,
+which starts at max_dist2 and is from then on what the visitor returned
+last (the bound it received or a smaller one; a negative one ends the
+walk). The visitor measures the distance itself:
+
+* Returning the bound it received visits what can lie within max_dist2,
+  which makes a radius query. A point visited is not thereby inside.
+* Returning the distance of the k-th nearest point kept so far finds the
+  k nearest by the visitor's own measure, ties at that distance included.
+
+The measure may read more than the tree holds: coordinates the tree was
+not built on, weights, or points to leave out. The answer is exact as
+long as the visitor's squared distance of a point is never smaller than
+its squared difference to the query along any single coordinate of the
+tree. Same tree requirement as for `libxs_kdtree_knearest`.
 
 Convenience wrappers for 2D (interleaved x,y layout):
 

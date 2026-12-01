@@ -54,6 +54,15 @@ LIBXS_EXTERN_C typedef int (*libxs_kdtree_split_t)(
   int count, int depth, int nleaves, void* ctx);
 
 /**
+ * Visitor of libxs_kdtree_visit. Receives a point (its index in the
+ * original pts layout) and the squared distance the traversal is bounded
+ * by, and returns the bound to continue with: the one received or a
+ * smaller one; a negative one ends the traversal.
+ */
+LIBXS_EXTERN_C typedef double (*libxs_kdtree_visit_t)(
+  int point, double max_dist2, void* ctx);
+
+/**
  * A node of a tree from libxs_kdtree_partition, in preorder. A split
  * (dim >= 0) has its left child next in the array and its right child
  * at index next; entries below threshold along dim went left. A leaf
@@ -288,10 +297,10 @@ LIBXS_API int libxs_kdtree_nearest(
  * The used array (may be NULL) marks points to skip (non-zero = skip).
  *
  * The result is EXACT: the same k points a linear scan would pick, in the same
- * order. The tree only avoids visiting subtrees that cannot contain a closer
- * point, so this replaces a scan without changing what the scan would answer -
- * the distinction that matters when the neighbours feed an estimate rather than
- * only a ranking.
+ * order, points at equal distance by ascending index. The tree only avoids
+ * visiting subtrees that cannot contain a closer point, so this replaces a scan
+ * without changing what the scan would answer - the distinction that matters
+ * when the neighbours feed an estimate rather than only a ranking.
  *
  * A kd-tree stops paying as dimension rises: it beats a scan while n is large
  * against 2^ndims. Measured with k = 8, uniformly random points need n of about
@@ -318,7 +327,7 @@ LIBXS_API int libxs_kdtree_knearest(
  * searched best bin first: the waiting subtree with the smallest lower bound of
  * its distance next, until none can hold a nearer point or budget points have
  * been examined (one distance each). With budget <= 0 there is no limit and the
- * result is exact (the same distances as libxs_kdtree_knearest); with a budget
+ * result is exact (the same points as libxs_kdtree_knearest); with a budget
  * it is the k nearest among the points examined, still sorted ascending. This is
  * the search for dimensions where the exact one visits most of the tree.
  */
@@ -326,6 +335,27 @@ LIBXS_API int libxs_kdtree_knearest_budget(
   const double* pts, const int* idx, const unsigned char* used,
   int n, int ndims, int stride, const double* query, double max_dist2,
   int out_idx[], double out_dist2[], int k, int budget);
+
+/**
+ * Walk the tree toward query[0..ndims-1], nearest side first, and call visit
+ * for the point of every node reached; returns the number of calls. A subtree
+ * is left out once its split plane is farther than the bound, which starts at
+ * max_dist2 and is from then on what the visitor returned last; a subtree whose
+ * plane is exactly as far is entered. The visitor measures the distance itself
+ * and decides what a point is worth:
+ * - returning the bound it received visits what can lie within max_dist2 (a
+ *   radius query; a point visited is not thereby inside, the visitor tests it),
+ * - returning the distance of the k-th nearest point kept so far finds the k
+ *   nearest by the visitor's own measure, ties at that distance included.
+ * The measure may read more than the tree holds, for instance coordinates the
+ * tree was not built on, weights, or points to leave out. The answer is exact
+ * as long as the visitor's squared distance of a point is never smaller than
+ * its squared difference to the query along any single coordinate of the tree.
+ * Same tree requirement as for libxs_kdtree_knearest.
+ */
+LIBXS_API int libxs_kdtree_visit(
+  const double* pts, const int* idx, int n, int ndims, int stride,
+  const double* query, double max_dist2, libxs_kdtree_visit_t visit, void* ctx);
 
 /** Convenience wrappers for 2D (interleaved x,y layout). */
 LIBXS_API_INLINE void libxs_kdtree2d_build(double* pts, int* idx, int n) {

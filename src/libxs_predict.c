@@ -285,6 +285,31 @@ typedef struct internal_libxs_predict_view_t {
 } internal_libxs_predict_view_t;
 
 /**
+ * The search tree of one focus: of every stored point the coordinates the focus
+ * reads at full weight (dims), as a k-d tree, and where each point is stored.
+ * The clusters partition all inputs, so they do not bound a distance that reads
+ * few of them, and a scan capped at a few clusters missed the nearest by the
+ * focus: crystal systems 80.3% accurate against 81.8% with every cluster read.
+ */
+typedef struct internal_libxs_predict_ftree_t {
+  double* pts;
+  int *idx, *cluster, *entry, *dims;
+  int np, nd;
+  unsigned char mask;
+} internal_libxs_predict_ftree_t;
+
+/* One query of a focus tree: the k nearest by the view so far, ascending, equal distances by point. */
+typedef struct internal_libxs_predict_fquery_t {
+  const libxs_predict_t* model;
+  const internal_libxs_predict_ftree_t* tree;
+  const internal_libxs_predict_view_t* view;
+  const double* inputs;
+  double d2[LIBXS_PREDICT_KNN];
+  int point[LIBXS_PREDICT_KNN];
+  int k, count;
+} internal_libxs_predict_fquery_t;
+
+/**
  * One gathered neighbourhood, kept by index as well as by value so that every
  * output reading it to the same depth can take its own column rather than
  * gather again. The values are the column of whichever output filled it last.
@@ -638,6 +663,9 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   unsigned char* focus_group;
   unsigned char* focus_mask;
   double* focus_fac;
+  /* One search tree per distinct focus, derived from the clusters as built or loaded; NULL for none. */
+  internal_libxs_predict_ftree_t* ftree;
+  int nftree;
   /**
    * Requested coordinate (see set_coordinate), and the build's resolution of
    * it: negative until resolved, then non-zero where the score is fitted. The
@@ -820,6 +848,8 @@ LIBXS_API_INLINE int internal_libxs_predict_focus_reduce(
   libxs_predict_t* model, const double* miss, int ntasks);
 LIBXS_API_INLINE void internal_libxs_predict_focus_finish(libxs_predict_t* model);
 LIBXS_API_INLINE int internal_libxs_predict_focus_apply(libxs_predict_t* model);
+LIBXS_API_INLINE void internal_libxs_predict_ftree_free(libxs_predict_t* model);
+LIBXS_API_INLINE int internal_libxs_predict_ftree_build(libxs_predict_t* model);
 LIBXS_API_INLINE double internal_libxs_predict_scan_value(
   const libxs_predict_t* model, const internal_libxs_predict_cluster_t* cl,
   const internal_libxs_predict_scan_t* scan, int t, int n, int j);
@@ -889,6 +919,8 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_free(internal_libxs_predict_rf_t
 
 LIBXS_API_INLINE void internal_libxs_predict_free_clusters(libxs_predict_t* model)
 {
+  /* the trees address the clusters' entries */
+  internal_libxs_predict_ftree_free(model);
   if (NULL != model->clusters) {
     int c;
     for (c = 0; c < model->nclusters; ++c) {
@@ -2211,6 +2243,216 @@ LIBXS_API_INLINE int internal_libxs_predict_central(
 }
 
 
+/* Releases the search trees of the focused views. */
+LIBXS_API_INLINE void internal_libxs_predict_ftree_free(libxs_predict_t* model)
+{
+  int t;
+  for (t = 0; t < model->nftree && NULL != model->ftree; ++t) {
+    free(model->ftree[t].pts);
+    free(model->ftree[t].idx);
+    free(model->ftree[t].cluster);
+    free(model->ftree[t].entry);
+    free(model->ftree[t].dims);
+  }
+  free(model->ftree);
+  model->ftree = NULL;
+  model->nftree = 0;
+}
+
+
+/**
+ * Builds one search tree per distinct focus over the clusters as they stand:
+ * at the end of a build and after a load, never on a first query, which would
+ * make scoring write to shared state. EXIT_FAILURE leaves no tree, and the
+ * scan of the clusters answers as it does for a view without one.
+ *
+ * Equal distances order by point number, so the numbers must not follow the
+ * storage order: stored neighbours are neighbours of each other, and where a
+ * coordinate lumps inputs together the first stored agreed whatever the rest
+ * held. Stepping through the storage by a stride coprime to the count (about
+ * 0.618 of it) spreads consecutive numbers across the whole corpus.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_ftree_build(libxs_predict_t* model)
+{
+  const int n = model->noutputs, m = model->ncoord;
+  int result = EXIT_SUCCESS, np = 0, nt = 0, c, j, jj;
+  internal_libxs_predict_ftree_free(model);
+  if (NULL != model->focus_fac && NULL != model->focus_mask
+    && NULL != model->clusters && 0 == model->has_missing
+    && 0 == (model->eval_mode & LIBXS_PREDICT_TEMPORAL))
+  {
+    int usable = 1;
+    for (c = 0; c < model->nclusters; ++c) {
+      const internal_libxs_predict_cluster_t* cl = &model->clusters[c];
+      if (0 < cl->nentries && (NULL == cl->kd_pts || NULL == cl->raw_outputs)) {
+        usable = 0;
+      }
+      np += cl->nentries;
+    }
+    for (j = 0; j < n && 0 != usable; ++j) {
+      int first = (0 != model->focus_mask[j]) ? 1 : 0;
+      for (jj = 0; jj < j; ++jj) {
+        if (model->focus_mask[jj] == model->focus_mask[j]) first = 0;
+      }
+      nt += first;
+    }
+  }
+  if (0 < np && 0 < nt) {
+    uint64_t stride = (uint64_t)(0.6180339887498949 * np) | 1;
+    uint64_t a = stride, b = (uint64_t)np;
+    while (0 != b) { /* the next odd stride that shares no factor with np */
+      const uint64_t r = a % b;
+      a = b;
+      b = r;
+      if (0 == b && 1 != a) {
+        stride += 2;
+        a = stride;
+        b = (uint64_t)np;
+      }
+    }
+    model->ftree = (internal_libxs_predict_ftree_t*)calloc((size_t)nt,
+      sizeof(internal_libxs_predict_ftree_t));
+    if (NULL == model->ftree) result = EXIT_FAILURE;
+    for (j = 0; j < n && EXIT_SUCCESS == result; ++j) {
+      const double* const fac = model->focus_fac + (size_t)j * m;
+      int first = (0 != model->focus_mask[j]) ? 1 : 0, nd = 0, i;
+      for (jj = 0; jj < j; ++jj) {
+        if (model->focus_mask[jj] == model->focus_mask[j]) first = 0;
+      }
+      for (i = 0; i < m; ++i) nd += (1.0 <= fac[i]) ? 1 : 0;
+      if (0 != first && 0 < nd) {
+        internal_libxs_predict_ftree_t* const tree = &model->ftree[model->nftree++];
+        tree->mask = model->focus_mask[j];
+        tree->np = np;
+        tree->nd = nd;
+        tree->pts = (double*)malloc((size_t)np * nd * sizeof(double));
+        tree->idx = (int*)malloc((size_t)np * sizeof(int));
+        tree->cluster = (int*)malloc((size_t)np * sizeof(int));
+        tree->entry = (int*)malloc((size_t)np * sizeof(int));
+        tree->dims = (int*)malloc((size_t)nd * sizeof(int));
+        if (NULL != tree->pts && NULL != tree->idx && NULL != tree->cluster
+          && NULL != tree->entry && NULL != tree->dims)
+        {
+          uint64_t at = 0;
+          int e, t;
+          for (i = 0, t = 0; i < m; ++i) {
+            if (1.0 <= fac[i]) tree->dims[t++] = i;
+          }
+          for (c = 0; c < model->nclusters; ++c) {
+            const internal_libxs_predict_cluster_t* cl = &model->clusters[c];
+            for (e = 0; e < cl->nentries; ++e, ++at) {
+              const int point = (int)((at * stride) % (uint64_t)np);
+              tree->cluster[point] = c;
+              tree->entry[point] = e;
+              for (t = 0; t < nd; ++t) {
+                tree->pts[(size_t)point * nd + t]
+                  = cl->kd_pts[(size_t)e * m + tree->dims[t]];
+              }
+            }
+          }
+          for (i = 0; i < np; ++i) tree->idx[i] = i;
+          libxs_kdtree_build(tree->pts, tree->idx, np, nd, nd, NULL);
+        }
+        else result = EXIT_FAILURE;
+      }
+    }
+    if (EXIT_SUCCESS != result) internal_libxs_predict_ftree_free(model);
+  }
+  return result;
+}
+
+
+/* The tree of the focus output j votes through; NULL where the view is not that focus or has no tree. */
+LIBXS_API_INLINE const internal_libxs_predict_ftree_t* internal_libxs_predict_ftree_of(
+  const libxs_predict_t* model, const internal_libxs_predict_view_t* view, int j)
+{
+  const internal_libxs_predict_ftree_t* result = NULL;
+  if (NULL != view && NULL != view->fac && NULL != model->ftree
+    && NULL != model->focus_fac && NULL != model->focus_mask
+    && 0 <= j && j < model->noutputs
+    && view->fac == model->focus_fac + (size_t)j * model->ncoord)
+  {
+    int t;
+    for (t = 0; t < model->nftree && NULL == result; ++t) {
+      if (model->ftree[t].mask == model->focus_mask[j]) result = &model->ftree[t];
+    }
+  }
+  return result;
+}
+
+
+/* libxs_kdtree_visit_t: keeps the k nearest by the view, and bounds the walk by the k-th once it has them */
+LIBXS_API_INLINE double internal_libxs_predict_ftree_visit(int point,
+  double max_dist2, void* ctx)
+{
+  internal_libxs_predict_fquery_t* const q = (internal_libxs_predict_fquery_t*)ctx;
+  const internal_libxs_predict_cluster_t* const cl
+    = &q->model->clusters[q->tree->cluster[point]];
+  const int m = q->model->ncoord;
+  const double d2 = internal_libxs_predict_viewdist2(q->inputs,
+    cl->kd_pts + (size_t)q->tree->entry[point] * m, m, q->view, 0);
+  double result = max_dist2;
+  if (q->count < q->k || d2 < q->d2[q->count - 1]
+    || (d2 == q->d2[q->count - 1] && point < q->point[q->count - 1]))
+  {
+    int at = (q->count < q->k) ? q->count++ : (q->k - 1);
+    while (0 < at && (q->d2[at - 1] > d2
+      || (q->d2[at - 1] == d2 && q->point[at - 1] > point)))
+    {
+      q->d2[at] = q->d2[at - 1];
+      q->point[at] = q->point[at - 1];
+      --at;
+    }
+    q->d2[at] = d2;
+    q->point[at] = point;
+  }
+  if (q->count == q->k) result = q->d2[q->k - 1];
+  return result;
+}
+
+
+/**
+ * The corpus's k nearest by a focus, from its tree, in the form the scan of
+ * cluster c leaves them: values of output_j, distances, weights, and where
+ * each neighbour is stored (cls -1: cluster c). Returns how many, 0 where the
+ * tree could not be searched.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_ftree_gather(const libxs_predict_t* model,
+  const internal_libxs_predict_ftree_t* tree,
+  const internal_libxs_predict_view_t* view, const double* inputs, int c,
+  int output_j, int nouts, int k, double* candidates, double* dists,
+  double* iw, int* idx, int* cls)
+{
+  int result = 0, q_pool = 0, t;
+  double* const query = (double*)LIBXS_PREDICT_MALLOC(
+    (size_t)tree->nd * sizeof(double), q_pool);
+  if (NULL != query) {
+    internal_libxs_predict_fquery_t fq;
+    fq.model = model;
+    fq.tree = tree;
+    fq.view = view;
+    fq.inputs = inputs;
+    fq.k = LIBXS_MIN(k, LIBXS_PREDICT_KNN);
+    fq.count = 0;
+    for (t = 0; t < tree->nd; ++t) query[t] = inputs[tree->dims[t]];
+    libxs_kdtree_visit(tree->pts, tree->idx, tree->np, tree->nd, tree->nd,
+      query, DBL_MAX, internal_libxs_predict_ftree_visit, &fq);
+    for (t = 0; t < fq.count; ++t) {
+      const int pc = tree->cluster[fq.point[t]], pe = tree->entry[fq.point[t]];
+      const internal_libxs_predict_cluster_t* const src = &model->clusters[pc];
+      candidates[t] = src->raw_outputs[(size_t)pe * nouts + output_j];
+      dists[t] = sqrt(fq.d2[t]);
+      iw[t] = (NULL != src->eweight) ? src->eweight[pe] : 1.0;
+      idx[t] = pe;
+      cls[t] = (pc != c) ? pc : -1;
+    }
+    result = fq.count;
+  }
+  LIBXS_PREDICT_FREE(query, q_pool);
+  return result;
+}
+
+
 /**
  * The evidence of cluster c widened by a reach: the scan of c, then of further
  * clusters by the least distance any of their members can have (the centroid's
@@ -2220,6 +2462,11 @@ LIBXS_API_INLINE int internal_libxs_predict_central(
  * neighbour came from (-1: cluster c), and an exact match, settling and
  * skip_local/skip_set remain cluster c's. Without a reach, for a timeseries and
  * where c is negative (a per-output cluster), this is the scan of cl alone.
+ *
+ * A query through a focus that has a search tree takes the corpus's k nearest
+ * from the tree instead of the further clusters, whatever the cap: the bound
+ * above is of all inputs and rules out no cluster by a few of them. An entry
+ * held out keeps the scan, and so do the build's trials.
  */
 LIBXS_API_INLINE void internal_libxs_predict_gather(const libxs_predict_t* model,
   int reach_req, int c, const internal_libxs_predict_cluster_t* cl,
@@ -2231,7 +2478,7 @@ LIBXS_API_INLINE void internal_libxs_predict_gather(const libxs_predict_t* model
   const internal_libxs_predict_view_t* view, int missing, const uint64_t* qhash,
   double* out_iw, int* out_idx, int* out_cls, int* out_exact_idx, int depth)
 {
-  const int reach = (NULL != model && 0 <= c && 0 == extrapolate
+  int reach = (NULL != model && 0 <= c && 0 == extrapolate
     && 0 == (model->eval_mode & LIBXS_PREDICT_TEMPORAL))
     ? LIBXS_MIN(reach_req, model->nclusters - 1) : 0;
   double iw[LIBXS_PREDICT_KNN];
@@ -2242,6 +2489,23 @@ LIBXS_API_INLINE void internal_libxs_predict_gather(const libxs_predict_t* model
     out_exact, out_settled, out_best, view, missing, qhash, iw, idx,
     out_exact_idx, depth);
   for (t = 0; t < nfound; ++t) cls[t] = -1;
+  if (0 < reach && 0 > skip_local && NULL == skip_set && 0 == missing
+    && (NULL == po_groups || 0 > query_group))
+  {
+    const internal_libxs_predict_ftree_t* const tree
+      = internal_libxs_predict_ftree_of(model, view, output_j);
+    if (NULL != tree && 0 == *out_exact) {
+      const int ntree = internal_libxs_predict_ftree_gather(model, tree, view,
+        inputs, c, output_j, nouts, (0 < depth) ? depth
+          : internal_libxs_predict_depth(cl, output_j),
+        candidates, dists, iw, idx, cls);
+      if (0 < ntree) {
+        nfound = ntree;
+        reach = 0;
+      }
+    }
+    else if (NULL != tree) reach = 0; /* the match answers, whatever the neighbours */
+  }
   if (0 < reach) {
     const int k = (0 < depth) ? LIBXS_MIN(depth, LIBXS_PREDICT_KNN)
       : internal_libxs_predict_depth(cl, output_j);
@@ -2967,6 +3231,7 @@ LIBXS_API void libxs_predict_set_focus(libxs_predict_t* model, int focus)
     }
     free(model->focus_fac);
     model->focus_fac = NULL;
+    internal_libxs_predict_ftree_free(model);
   }
 }
 
@@ -5573,6 +5838,8 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
         internal_libxs_predict_keff_all(model);
         internal_libxs_predict_kapply(model);
       }
+      /* last, over the entries compression left: the trials above scan the clusters */
+      internal_libxs_predict_ftree_build(model);
     } /* end of the builder's tail: the assembly and the trial are the team's */
   }
   return result;
@@ -8080,6 +8347,8 @@ LIBXS_API_INLINE int internal_libxs_predict_focus_apply(libxs_predict_t* model)
   }
   free(model->focus_fac);
   model->focus_fac = NULL;
+  /* a tree belongs to the factors it was built for */
+  internal_libxs_predict_ftree_free(model);
   if (0 != any) {
     model->focus_fac = (double*)malloc(
       (size_t)n * model->ncoord * sizeof(double));
@@ -8108,6 +8377,7 @@ LIBXS_API_INLINE int internal_libxs_predict_focus_prep(libxs_predict_t* model,
     if (NULL != model->focus_mask) memset(model->focus_mask, 0, (size_t)n);
     free(model->focus_fac);
     model->focus_fac = NULL;
+    internal_libxs_predict_ftree_free(model);
   }
   else if (0 == model->focus_done) {
     int ndiscrete = 0;

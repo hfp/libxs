@@ -37,13 +37,14 @@ static void fill(double inputs[], double outputs[], int i)
 }
 
 
-static libxs_predict_t* build_model(int focus)
+static libxs_predict_t* build_model(int focus, int reach)
 {
   libxs_predict_t* result = libxs_predict_create(NINPUT, NOUTPUT);
   int i, ok = (NULL != result) ? EXIT_SUCCESS : EXIT_FAILURE;
   if (EXIT_SUCCESS == ok) {
     libxs_predict_set_decompose(result, LIBXS_PREDICT_RAW);
     libxs_predict_set_focus(result, focus);
+    libxs_predict_set_reach(result, reach);
   }
   for (i = 0; i < NENTRY && EXIT_SUCCESS == ok; ++i) {
     double inputs[NINPUT], outputs[NOUTPUT];
@@ -73,8 +74,8 @@ static int misses(const libxs_predict_t* model, int j, int nblend)
 }
 
 
-/** Off-corpus queries the two models answer or score differently. */
-static int differ(const libxs_predict_t* a, const libxs_predict_t* b)
+/** Off-corpus queries the two models answer or score differently, in output only or (negative) in any. */
+static int differ_at(const libxs_predict_t* a, const libxs_predict_t* b, int only)
 {
   int i, j, result = 0;
   for (i = 0; i < NQUERY; ++i) {
@@ -89,11 +90,21 @@ static int differ(const libxs_predict_t* a, const libxs_predict_t* b)
     memset(&info, 0, sizeof(info));
     libxs_predict_eval(NULL, b, inputs, pb, &info, 1);
     for (j = 0; j < NOUTPUT; ++j) {
-      if (pa[j] != pb[j] || NULL == info.confidence || ca[j] != info.confidence[j]) same = 0;
+      if ((0 > only || j == only)
+        && (pa[j] != pb[j] || NULL == info.confidence || ca[j] != info.confidence[j]))
+      {
+        same = 0;
+      }
     }
     if (0 == same) ++result;
   }
   return result;
+}
+
+
+static int differ(const libxs_predict_t* a, const libxs_predict_t* b)
+{
+  return differ_at(a, b, -1);
 }
 
 
@@ -118,8 +129,8 @@ static libxs_predict_t* reload(const libxs_predict_t* model)
 
 int main(void)
 {
-  libxs_predict_t* none = build_model(LIBXS_PREDICT_FOCUS_NONE);
-  libxs_predict_t* tried = build_model(0);
+  libxs_predict_t* none = build_model(LIBXS_PREDICT_FOCUS_NONE, 0);
+  libxs_predict_t* tried = build_model(0, 0);
   int result = (NULL != none && NULL != tried) ? EXIT_SUCCESS : EXIT_FAILURE;
   if (EXIT_SUCCESS == result) {
     libxs_predict_query_t qn, qt;
@@ -175,6 +186,44 @@ int main(void)
     }
     libxs_predict_destroy(n);
     libxs_predict_destroy(t);
+  }
+  /**
+   * A focused output reads the corpus's nearest whatever the reach is capped
+   * at, as its distance is not bounded by clusters of all inputs: one further
+   * cluster or all of them, the answers and their scores are the same, while
+   * the output reading all inputs depends on the cap.
+   */
+  if (EXIT_SUCCESS == result) {
+    libxs_predict_t* const one = build_model(0, 1);
+    libxs_predict_t* const all = build_model(0, NCLUSTER - 1);
+    libxs_predict_query_t qo, qa;
+    memset(&qo, 0, sizeof(qo));
+    memset(&qa, 0, sizeof(qa));
+    if (NULL != one) libxs_predict_query(one, &qo);
+    if (NULL != all) libxs_predict_query(all, &qa);
+    if (NULL == one || NULL == all || 1 != qo.nfocus || 1 != qa.nfocus) {
+      fprintf(stderr, "a model with a pinned reach failed to build or to focus\n");
+      result = EXIT_FAILURE;
+    }
+    else if (0 != differ_at(one, all, 0)) {
+      fprintf(stderr, "the cap changed %i answers of the focused output\n",
+        differ_at(one, all, 0));
+      result = EXIT_FAILURE;
+    }
+    else if (0 == differ_at(one, all, 1)) {
+      fprintf(stderr, "the cap changed nothing for the output reading all inputs\n");
+      result = EXIT_FAILURE;
+    }
+    else {
+      libxs_predict_t* const again = reload(one);
+      if (NULL == again || 0 != differ(one, again)) {
+        fprintf(stderr, "a reloaded model with a pinned reach answers differently\n");
+        result = EXIT_FAILURE;
+      }
+      libxs_predict_destroy(again);
+    }
+    libxs_predict_destroy(all);
+    libxs_predict_destroy(one);
   }
   libxs_predict_destroy(tried);
   libxs_predict_destroy(none);

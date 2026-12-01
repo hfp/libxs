@@ -19,6 +19,15 @@
 #define KNN_MAXK 32
 #define KNN_MAXD 8
 
+/* What a visitor of libxs_kdtree_visit collects: the k nearest over ndims coordinates, or all within radius2. */
+typedef struct visit_state_t {
+  const double *pts, *query;
+  int* out_idx;
+  double* out_d2;
+  double radius2;
+  int ndims, stride, k, count, calls, stop, sum;
+} visit_state_t;
+
 
 static int check_sorted_f64(const double* data, int n)
 {
@@ -204,10 +213,10 @@ static int knn_oracle(const double* pts, int n, int ndims, int stride,
 
 
 /**
- * Compare the tree against the oracle. Distances are compared rather than
- * indices, because ties at equal distance may legitimately resolve to different
- * points - with duplicate coordinates several points ARE the same answer, and
- * demanding one particular index would fail the test for a correct result.
+ * Compare the tree against the oracle, indices included: points at equal
+ * distance come by ascending index, as the scan in index order keeps them. The
+ * tree meets points in its own order, and a search admitting them as met
+ * returned other points than the scan wherever distances tied.
  */
 static int knn_check(const double* pts, int* idx, int n, int ndims,
   const double* query, double max_dist2, int k, int line)
@@ -229,6 +238,11 @@ static int knn_check(const double* pts, int* idx, int n, int ndims,
         line, i, td2[i], od2[i]);
       result = 0;
     }
+    else if (tidx[i] != oidx[i]) {
+      FPRINTF(stderr, "ERROR line #%i: knn idx[%i]=%i, oracle %i\n",
+        line, i, tidx[i], oidx[i]);
+      result = 0;
+    }
     else if (0 < i && td2[i - 1] > td2[i]) {
       FPRINTF(stderr, "ERROR line #%i: knn result not sorted\n", line);
       result = 0;
@@ -238,8 +252,8 @@ static int knn_check(const double* pts, int* idx, int n, int ndims,
 }
 
 
-/* The budgeted search: exact without a budget (or with n), else sorted true distances, each no
- * nearer than the exact one of its rank, and at least min(k, budget) of them (unbounded radius). */
+/* The budgeted search: the oracle's points without a budget (or with n), else sorted true distances,
+ * each no nearer than the exact one of its rank, and at least min(k, budget) of them (unbounded radius). */
 static int knn_check_budget(const double* pts, int* idx, int n, int ndims,
   const double* query, double max_dist2, int k, int line)
 {
@@ -263,7 +277,8 @@ static int knn_check_budget(const double* pts, int* idx, int n, int ndims,
         const double d = pts[(size_t)tidx[i] * ndims + dd] - query[dd];
         d2 += d * d;
       }
-      if (d2 != td2[i] || td2[i] < od2[i] || (0 != exact && td2[i] != od2[i])
+      if (d2 != td2[i] || td2[i] < od2[i]
+        || (0 != exact && (td2[i] != od2[i] || tidx[i] != oidx[i]))
         || (0 < i && td2[i - 1] > td2[i]))
       {
         FPRINTF(stderr, "ERROR line #%i: budget %i d2[%i]=%g, oracle %g\n", line, budget, i, td2[i], od2[i]);
@@ -284,6 +299,115 @@ static void knn_fill(double* pts, int n, int ndims, unsigned int seed, int mod)
       pts[(size_t)i * ndims + dd] = (double)((seed >> 8) % (unsigned int)mod);
     }
   }
+}
+
+
+/* libxs_kdtree_visit_t: the k nearest by a distance over state->ndims coordinates, ties by index. */
+static double visit_knn(int point, double max_dist2, void* ctx)
+{
+  visit_state_t* const state = (visit_state_t*)ctx;
+  double d2 = 0, result = max_dist2;
+  int dd;
+  for (dd = 0; dd < state->ndims; ++dd) {
+    const double d = state->pts[(size_t)point * state->stride + dd] - state->query[dd];
+    d2 += d * d;
+  }
+  ++state->calls;
+  if (d2 <= state->radius2 && (state->count < state->k || d2 < state->out_d2[state->count - 1]
+    || (d2 == state->out_d2[state->count - 1] && point < state->out_idx[state->count - 1])))
+  {
+    int at = (state->count < state->k) ? state->count++ : (state->k - 1);
+    while (0 < at && (state->out_d2[at - 1] > d2
+      || (state->out_d2[at - 1] == d2 && state->out_idx[at - 1] > point)))
+    {
+      state->out_d2[at] = state->out_d2[at - 1];
+      state->out_idx[at] = state->out_idx[at - 1];
+      --at;
+    }
+    state->out_d2[at] = d2;
+    state->out_idx[at] = point;
+  }
+  if (state->count == state->k) result = LIBXS_MIN(result, state->out_d2[state->k - 1]);
+  if (0 != state->stop) result = -1;
+  return result;
+}
+
+
+/* libxs_kdtree_visit_t: counts the points within radius2 and sums their indices; the bound stays. */
+static double visit_radius(int point, double max_dist2, void* ctx)
+{
+  visit_state_t* const state = (visit_state_t*)ctx;
+  double d2 = 0;
+  int dd;
+  for (dd = 0; dd < state->ndims; ++dd) {
+    const double d = state->pts[(size_t)point * state->stride + dd] - state->query[dd];
+    d2 += d * d;
+  }
+  ++state->calls;
+  if (d2 <= state->radius2) {
+    ++state->count;
+    state->sum += point;
+  }
+  return max_dist2;
+}
+
+
+/**
+ * The traversal with a visitor, on a tree of the leading tdims coordinates only:
+ * the k nearest over all ndims must be the oracle's, points and order, and a
+ * visitor that keeps its bound must see every point within the radius. The
+ * tree's coordinates being fewer than the measure's is the case the search by
+ * coordinates alone cannot serve.
+ */
+static int visit_check(const double* pts, int* idx, int n, int ndims, int tdims,
+  const double* query, double max_dist2, int k, int line)
+{
+  int tidx[KNN_MAXK], oidx[KNN_MAXK], i, calls, inside = 0, sum = 0, result = 1;
+  double td2[KNN_MAXK], od2[KNN_MAXK];
+  const int no = knn_oracle(pts, n, ndims, ndims, query, max_dist2, oidx, od2, k);
+  visit_state_t state;
+  state.pts = pts; state.query = query; state.out_idx = tidx; state.out_d2 = td2;
+  state.radius2 = max_dist2; state.ndims = ndims; state.stride = ndims;
+  state.k = k; state.count = 0; state.calls = 0; state.stop = 0; state.sum = 0;
+  for (i = 0; i < n; ++i) idx[i] = i;
+  libxs_kdtree_build(pts, idx, n, tdims, ndims, NULL);
+  calls = libxs_kdtree_visit(pts, idx, n, tdims, ndims, query, max_dist2, visit_knn, &state);
+  if (state.count != no || calls != state.calls || n < calls) {
+    FPRINTF(stderr, "ERROR line #%i: visit found %i, oracle %i (%i calls)\n", line, state.count, no, calls);
+    result = 0;
+  }
+  for (i = 0; i < no && 0 != result; ++i) {
+    if (td2[i] != od2[i] || tidx[i] != oidx[i]) {
+      FPRINTF(stderr, "ERROR line #%i: visit [%i]=%i at %g, oracle %i at %g\n",
+        line, i, tidx[i], td2[i], oidx[i], od2[i]);
+      result = 0;
+    }
+  }
+  for (i = 0; i < n; ++i) {
+    double d2 = 0;
+    int dd;
+    for (dd = 0; dd < ndims; ++dd) {
+      const double d = pts[(size_t)i * ndims + dd] - query[dd];
+      d2 += d * d;
+    }
+    if (d2 <= max_dist2) {
+      ++inside;
+      sum += i;
+    }
+  }
+  state.count = 0; state.calls = 0;
+  libxs_kdtree_visit(pts, idx, n, tdims, ndims, query, max_dist2, visit_radius, &state);
+  if (0 != result && (state.count != inside || state.sum != sum)) {
+    FPRINTF(stderr, "ERROR line #%i: radius visit found %i, scan %i\n", line, state.count, inside);
+    result = 0;
+  }
+  /* a negative bound ends the traversal with the call that returned it */
+  state.count = 0; state.calls = 0; state.stop = 1;
+  if (0 != result && 1 != libxs_kdtree_visit(pts, idx, n, tdims, ndims, query, max_dist2, visit_knn, &state)) {
+    FPRINTF(stderr, "ERROR line #%i: visit did not stop\n", line);
+    result = 0;
+  }
+  return result;
 }
 
 
@@ -369,6 +493,14 @@ int main(void)
             {
               exit(EXIT_FAILURE);
             }
+            /* last, as it rebuilds the tree: on all coordinates, then on the leading ones only */
+            if (!visit_check(pts, idx, n, ndims, ndims, query, 1e300, k, __LINE__)
+              || !visit_check(pts, idx, n, ndims, (ndims + 1) / 2, query, 50.0, k, __LINE__))
+            {
+              exit(EXIT_FAILURE);
+            }
+            for (dd = 0; dd < n; ++dd) idx[dd] = dd;
+            libxs_kdtree_build(pts, idx, n, ndims, ndims, NULL);
           }
         }
       }
