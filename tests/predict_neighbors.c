@@ -8,10 +8,13 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 #include <libxs/libxs_predict.h>
+#include <string.h>
 
 #define NENTRY 900
 #define NINPUT 4
 #define NOUTPUT 3
+#define NGRID 30
+#define NBLOCK 3
 
 
 /**
@@ -89,6 +92,48 @@ static libxs_predict_t* reload(const libxs_predict_t* model)
 }
 
 
+/**
+ * The count the trial selects for one label on a full grid of two inputs. A
+ * label by blocks of the grid is what its nearest cells hold and not what a
+ * wide neighbourhood averages to, so a small count wins by far more than the
+ * trial's margin; a label that says nothing about the inputs is missed alike at
+ * every count, and what the counts then differ by is noise. Returns zero if the
+ * model cannot be built.
+ */
+static int selected_count(int noise)
+{
+  libxs_predict_t* const model = libxs_predict_create(2, 1);
+  int result = 0, ok = (NULL != model) ? EXIT_SUCCESS : EXIT_FAILURE, i;
+  if (EXIT_SUCCESS == ok) {
+    libxs_predict_set_decompose(model, LIBXS_PREDICT_RAW);
+    libxs_predict_set_neighbors(model, -1);
+  }
+  for (i = 0; i < NGRID * NGRID && EXIT_SUCCESS == ok; ++i) {
+    const int x = i % NGRID, y = i / NGRID;
+    unsigned int s = (unsigned int)i + 1u;
+    double inputs[2], output;
+    /* a mixed bit: a multiplicative step alone leaves a period along the grid */
+    s ^= s >> 16; s *= 0x7feb352du;
+    s ^= s >> 15; s *= 0x846ca68bu;
+    s ^= s >> 16;
+    inputs[0] = (double)x;
+    inputs[1] = (double)y;
+    output = (0 != noise) ? (double)(s & 1u)
+      : (double)(((x / NBLOCK) + (y / NBLOCK)) & 1);
+    ok = libxs_predict_push(NULL, model, inputs, &output);
+  }
+  if (EXIT_SUCCESS == ok) ok = libxs_predict_build(model, 0, 2, 0.0);
+  if (EXIT_SUCCESS == ok) {
+    libxs_predict_query_t query;
+    memset(&query, 0, sizeof(query));
+    libxs_predict_query(model, &query);
+    result = query.neighbors;
+  }
+  libxs_predict_destroy(model);
+  return result;
+}
+
+
 int main(void)
 {
   libxs_predict_t* derived = libxs_predict_create(NINPUT, NOUTPUT);
@@ -141,6 +186,22 @@ int main(void)
       libxs_predict_destroy(huge);
     }
     else result = EXIT_FAILURE;
+  }
+  /**
+   * The trial keeps a count that wins by more than noise, and where none does
+   * it takes the widest: the least misses alone are then a pick of noise, which
+   * cost held-out accuracy on tables whose counts hardly differ.
+   */
+  if (EXIT_SUCCESS == result) {
+    const int blocks = selected_count(0), noise = selected_count(1);
+    if (0 >= blocks || 8 < blocks) {
+      fprintf(stderr, "a label by blocks selected %i neighbours\n", blocks);
+      result = EXIT_FAILURE;
+    }
+    else if (32 != noise) {
+      fprintf(stderr, "a label of noise selected %i neighbours\n", noise);
+      result = EXIT_FAILURE;
+    }
   }
   libxs_predict_destroy(selected);
   libxs_predict_destroy(pinned);

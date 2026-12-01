@@ -628,6 +628,15 @@ LIBXS_API void libxs_predict_set_decompose(libxs_predict_t* model,
  * per output does not, because the candidates form an ordered grid and a noisy
  * pick still lands near the optimum.
  *
+ * For a discrete output the trial takes the largest count the entries do not
+ * tell apart from the one with the least misses, judged by the entries the two
+ * answer differently, and no longer the least misses themselves: counts that
+ * hardly differ made that a pick of noise. The figures above predate the reach
+ * and the focus (libxs_predict_set_reach, libxs_predict_set_focus); with both,
+ * eight tuned-parameter tables were 60.3% exact on held-out shapes at the
+ * derived count, 61.0% at 32 pinned, 60.2% at the least misses and 60.9% by
+ * this rule, while crystal systems kept two neighbours (81.8%).
+ *
  * The resolved counts are part of the saved model, so a loaded model votes the
  * way the built one did.
  */

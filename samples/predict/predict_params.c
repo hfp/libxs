@@ -191,6 +191,8 @@ int main(int argc, char* argv[])
           double inputs[NINPUTS], outputs[NOUTPUTS], dt_build;
           libxs_predict_set_mode(model, mode);
           libxs_predict_set_decompose(model, decompose);
+          /* the plain vote reads as many neighbours as each parameter is found to need */
+          if (LIBXS_PREDICT_RAW == decompose) libxs_predict_set_neighbors(model, -1);
           if (0.0 != smooth) libxs_predict_set_smooth(model, smooth);
           if (0.0 != consistency) libxs_predict_set_consistency(model, consistency);
           if (0 < trees) libxs_predict_set_forest(model, (int)trees, 0);
@@ -256,6 +258,7 @@ int main(int argc, char* argv[])
                 double vi[NINPUTS], vo[NOUTPUTS];
                 libxs_predict_set_mode(val_model, mode);
                 libxs_predict_set_decompose(val_model, decompose);
+                if (LIBXS_PREDICT_RAW == decompose) libxs_predict_set_neighbors(val_model, -1);
                 if (0.0 != smooth) libxs_predict_set_smooth(val_model, smooth);
                 if (0.0 != consistency) {
                   libxs_predict_set_consistency(val_model, consistency);

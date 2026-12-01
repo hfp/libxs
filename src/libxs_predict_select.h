@@ -502,6 +502,7 @@ LIBXS_API_INLINE void internal_libxs_predict_neighbors_free(
 {
   if (NULL != trial) {
     libxs_predict_destroy(trial->probe);
+    LIBXS_PREDICT_FREE(trial->pair, trial->pool[4]);
     LIBXS_PREDICT_FREE(trial->part, trial->pool[3]);
     LIBXS_PREDICT_FREE(trial->held, trial->pool[2]);
     LIBXS_PREDICT_FREE(trial->mad, trial->pool[1]);
@@ -566,8 +567,14 @@ internal_libxs_predict_neighbors_prep(libxs_predict_t* model, int ntasks)
       trial->held = (int*)LIBXS_PREDICT_MALLOC(
         (size_t)p * sizeof(int), trial->pool[2]);
     }
+    else {
+      trial->pair = (double*)LIBXS_PREDICT_MALLOC((size_t)ntasks * n
+        * LIBXS_PREDICT_NNEIGHBORS * LIBXS_PREDICT_NNEIGHBORS * sizeof(double),
+        trial->pool[4]);
+    }
     ok = (NULL != trial->kind && NULL != trial->mad && NULL != trial->part
-      && (0 == series || (NULL != trial->probe && NULL != trial->held)))
+      && ((0 == series) ? (NULL != trial->pair)
+        : (NULL != trial->probe && NULL != trial->held)))
       ? 1 : 0;
     if (0 != ok) {
       /* every entry is scored without a probe, so every entry sets the scale */
@@ -624,10 +631,14 @@ internal_libxs_predict_neighbors_prep(libxs_predict_t* model, int ntasks)
  *
  * The mean is scored and not the median, because the choice between the two is
  * made after the count and reads it. The probe made that choice for itself.
+ *
+ * pair receives, per discrete output and pair of counts, the entries the first
+ * count answers and the second misses: the totals of two counts differ by less
+ * than their own noise long before the entries they disagree on do.
  */
 LIBXS_API_INLINE void internal_libxs_predict_neighbors_loo(
   const libxs_predict_t* model, const internal_libxs_predict_ktrial_t* trial,
-  int tid, int ntasks, double* err, double* cmin, double* cmax)
+  int tid, int ntasks, double* err, double* cmin, double* cmax, double* pair)
 {
   const int n = model->noutputs;
   int c;
@@ -663,6 +674,7 @@ LIBXS_API_INLINE void internal_libxs_predict_neighbors_loo(
           const double best = (0 <= scan.exact_idx)
             ? cl->raw_outputs[(size_t)scan.exact_idx * n + j]
             : cl->raw_outputs[j];
+          int miss[LIBXS_PREDICT_NNEIGHBORS];
           for (t = 0; t < scan.nfound; ++t) {
             cand[t] = internal_libxs_predict_scan_value(model, cl, &scan,
               order[t], n, j);
@@ -678,10 +690,20 @@ LIBXS_API_INLINE void internal_libxs_predict_neighbors_loo(
             if (1e30 <= err[at]) err[at] = 0;
             if (conf < cmin[at]) cmin[at] = conf;
             if (conf > cmax[at]) cmax[at] = conf;
-            err[at] += (0 != trial->kind[j])
-              ? ((LIBXS_ROUNDX(int, pred) == LIBXS_ROUNDX(int, actual))
-                ? 0.0 : 1.0)
+            miss[ci] = (LIBXS_ROUNDX(int, pred) == LIBXS_ROUNDX(int, actual))
+              ? 0 : 1;
+            err[at] += (0 != trial->kind[j]) ? (double)miss[ci]
               : (LIBXS_FABS(pred - actual) / trial->mad[j]);
+          }
+          if (0 != trial->kind[j]) {
+            double* const pj = pair + (size_t)j
+              * LIBXS_PREDICT_NNEIGHBORS * LIBXS_PREDICT_NNEIGHBORS;
+            int cj;
+            for (ci = 0; ci < LIBXS_PREDICT_NNEIGHBORS; ++ci) {
+              for (cj = 0; cj < LIBXS_PREDICT_NNEIGHBORS && 0 == miss[ci]; ++cj) {
+                pj[ci * LIBXS_PREDICT_NNEIGHBORS + cj] += (double)miss[cj];
+              }
+            }
           }
         }
       }
@@ -776,8 +798,10 @@ LIBXS_API_INLINE void internal_libxs_predict_neighbors_task(
     cmax[k] = -1e30;
   }
   if (NULL == trial->probe) {
+    double* const pair = trial->pair + (size_t)tid * nn * LIBXS_PREDICT_NNEIGHBORS;
+    for (k = 0; k < nn * LIBXS_PREDICT_NNEIGHBORS; ++k) pair[k] = 0;
     internal_libxs_predict_neighbors_loo(model, trial, tid, ntasks,
-      err, cmin, cmax);
+      err, cmin, cmax, pair);
   }
   else {
     internal_libxs_predict_neighbors_probe(barrier, model, trial, tid, ntasks,
@@ -846,6 +870,38 @@ LIBXS_API_INLINE void internal_libxs_predict_neighbors_finish(
          */
         for (c = 1; c < LIBXS_PREDICT_NNEIGHBORS; ++c) {
           if (err[c * n + j] <= err[best * n + j]) best = c;
+        }
+        /**
+         * The least misses are a noisy pick where counts hardly differ: one
+         * GPU-tuning table of 1078 entries missed 434 at 18 neighbours and 444
+         * at 32, and across eight such tables the pick was 60.2% exact on
+         * held-out shapes where 32 pinned was 61.0%. So the largest count that
+         * is not told apart from the best one is taken, judged by the entries
+         * the two answer differently (a of them only the best gets right, b
+         * only the other): apart means a - b above twice sqrt(a + b), the
+         * margin a focus is accepted by. This is the tie above with its noise
+         * accounted for, and a wide neighbourhood is the better default for
+         * the reason a tie goes to it. It reached 60.9% on the tables, while
+         * crystal systems, where two neighbours win by far more than the
+         * margin, kept two.
+         */
+        if (NULL != trial->pair && 0 != trial->kind[j]) {
+          const int np = LIBXS_PREDICT_NNEIGHBORS;
+          int found = 0;
+          for (c = np - 1; best < c && 0 == found; --c) {
+            if (1e30 > err[c * n + j]) {
+              double a = 0, b = 0;
+              for (t = 0; t < ntasks; ++t) {
+                const double* const pj = trial->pair + ((size_t)t * n + j) * np * np;
+                a += pj[best * np + c];
+                b += pj[c * np + best];
+              }
+              if (a - b <= 2.0 * sqrt(a + b)) {
+                best = c;
+                found = 1;
+              }
+            }
+          }
         }
         model->k_sel[j] = internal_libxs_predict_neighbors_cand(best);
         /**

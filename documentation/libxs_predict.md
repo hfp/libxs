@@ -230,7 +230,7 @@ void libxs_predict_set_forest(libxs_predict_t* model,
 | Setter        | Values                                                                 |
 | ------------- | ---------------------------------------------------------------------- |
 | `set_central` | Vote of a many-valued output: 1 median, 2 mean, 0 (default) chosen per output at build; negative also prints the choice. |
-| `set_neighbors` | Neighbors the vote reads: k>0 pins it, 0 (default) derives it, k<0 selects it per output at build by trial. Persisted. |
+| `set_neighbors` | Neighbors the vote reads: k>0 pins it, 0 (default) derives it, k<0 selects it per output at build by trial (for a discrete output the largest count not told apart from the best). Persisted. |
 | `set_reach`   | Further clusters a flat vote gathers from, scanned by the nearest any member can be and stopped once none can hold one of the k nearest: n>0 at most n, n<0 decided at build by trial (with or without at most \|n\|), 0 (default) that trial at 4, `LIBXS_PREDICT_REACH_NONE` none. With a reach in effect, an output voting through a focus reads the k nearest of all clusters whatever the cap. Set before build; persisted. |
 | `set_focus`   | Inputs a discrete output votes through: 0 (default) decided per output at build by trial, `LIBXS_PREDICT_FOCUS_NONE` all inputs. An input outside the focus only breaks ties. Flat clusters only (no series, PCA/SPREAD, forest, or hKNN with several outputs). Persisted. |
 | `set_coordinate` | Coordinate an input contributes to the distance (`libxs_predict_coord_t`, default `LIBXS_PREDICT_AUTO_COORD`). |

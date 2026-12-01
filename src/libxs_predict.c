@@ -329,7 +329,9 @@ typedef struct internal_libxs_predict_scan_t {
  * The neighbour-count trial while it runs: per task the error and the
  * confidence extremes of every candidate count for every output, and for a
  * timeseries the probe fitted on the leading four fifths with the held-back
- * tail by index. Without a probe the trial scores the model itself.
+ * tail by index. Without a probe the trial scores the model itself, and then
+ * also counts per task, output and pair of counts the entries the first count
+ * answers and the second misses (pair), which is what tells two counts apart.
  */
 typedef struct internal_libxs_predict_ktrial_t {
   libxs_predict_t* probe;
@@ -337,9 +339,10 @@ typedef struct internal_libxs_predict_ktrial_t {
   double* mad;
   int* held;
   double* part;
+  double* pair;
   int nheld;
-  /* how kind, mad, held and part were allocated, in that order */
-  int pool[4];
+  /* how kind, mad, held, part and pair were allocated, in that order */
+  int pool[5];
 } internal_libxs_predict_ktrial_t;
 
 /**
