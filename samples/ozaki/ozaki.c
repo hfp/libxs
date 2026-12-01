@@ -33,6 +33,11 @@ OZAKI_APIVAR_PRIVATE_DEF(int gemm_threshold);
 #if GEMM_IS_DOUBLE /* single definition across both precision builds */
 LIBXS_TLS int gemm_nozaki;
 #endif
+#if defined(__LIBXSTREAM)
+/* GEMM of LIBXSTREAM's device, behind ozaki_device_gemm if OZAKI_COMPLEX=1 */
+static int (*ozaki_device_real)(void*, libxs_data_t, char, char, int, int, int,
+  const void*, const void*, int, const void*, int, const void*, void*, int);
+#endif
 
 
 OZAKI_API_INTERN void gemm_atexit(void);
@@ -59,13 +64,25 @@ OZAKI_API_INTERN void gemm_atexit(void)
     libxs_ozaki_release(ozaki_handle);
     ozaki_handle = NULL;
 #if defined(__LIBXSTREAM)
-    ozaki_ocl_finalize();
+    libxstream_finalize();
 #endif
     libxs_free_pool(gemm_pool);
     gemm_pool = NULL;
     libxs_finalize();
   }
 }
+
+
+#if defined(__LIBXSTREAM)
+/* OZAKI_COMPLEX=1 asks for the host's block embedding: the device declines complex GEMMs (and still runs the real one) */
+LIBXS_INLINE int ozaki_device_gemm(void* ctx, libxs_data_t datatype, char transa, char transb, int m, int n, int k,
+  const void* alpha, const void* a, int lda, const void* b, int ldb, const void* beta, void* c, int ldc)
+{
+  const int iscomplex = (LIBXS_DATATYPE_C64 == datatype || LIBXS_DATATYPE_C32 == datatype);
+  return (0 == iscomplex ? ozaki_device_real(ctx, datatype, transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc)
+                       : EXIT_FAILURE);
+}
+#endif
 
 
 OZAKI_API_INTERN void gemm_signal_handler(int sig);
@@ -142,6 +159,8 @@ OZAKI_API_INTERN void gemm_init(void)
         const char* const ozaki_groups_env = getenv("OZAKI_GROUPS");
         const char* const ozaki_tm_env = getenv("OZAKI_TM");
         const char* const ozaki_tn_env = getenv("OZAKI_TN");
+        const char* const ozaki_bf16_env = getenv("OZAKI_BF16");
+        const char* const ozaki_3m_env = getenv("OZAKI_COMPLEX_3M");
 #if defined(__LIBXSTREAM)
         const char* const ozaki_ocl_env = getenv("OZAKI_OCL");
         const int ozaki_ocl = (NULL == ozaki_ocl_env ? 0 /*default*/ : atoi(ozaki_ocl_env));
@@ -207,11 +226,19 @@ OZAKI_API_INTERN void gemm_init(void)
         }
         config.tm = (NULL != ozaki_tm_env ? atoi(ozaki_tm_env) : 0);
         config.tn = (NULL != ozaki_tn_env ? atoi(ozaki_tn_env) : 0);
+        if (NULL != ozaki_bf16_env && '\0' != *ozaki_bf16_env) {
+          config.carrier = (0 != atoi(ozaki_bf16_env) ? LIBXS_DATATYPE_BF16 : LIBXS_DATATYPE_I8);
+        }
+        if (NULL != ozaki_3m_env && '\0' != *ozaki_3m_env) config.complex3m = (0 != atoi(ozaki_3m_env) ? 1 : -1);
         config.verbosity = ozaki_verbose;
 #if defined(__LIBXSTREAM)
         if (0 != ozaki_ocl && 0 < ozaki && 3 >= ozaki
-          && EXIT_SUCCESS == ozaki_ocl_device(&config, GEMM_IS_DOUBLE, ozaki_complex, &device))
+          && EXIT_SUCCESS == libxstream_ozaki_device(&config, LIBXS_DATATYPE(GEMM_REAL_TYPE), &device))
         {
+          if (1 == ozaki_complex) {
+            ozaki_device_real = device.gemm;
+            device.gemm = ozaki_device_gemm;
+          }
           pdevice = &device;
         }
 #endif

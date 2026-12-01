@@ -13,6 +13,9 @@
 # undef __MKL
 #endif
 #include <libxs/libxs_ozaki.h>
+#if defined(__LIBXSTREAM)
+# include <libxstream/libxstream_ozaki.h>
+#endif
 #include <libxs/libxs_malloc.h>
 #include <libxs/libxs_sync.h>
 #if defined(__LIBXSMM)
@@ -78,6 +81,8 @@
 #define ozaki_post_diff LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_post_diff)
 #define ozaki_diff_exceeds LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_diff_exceeds)
 #define ozaki_diff_reference LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_diff_reference)
+#define ozaki_device_gemm LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_device_gemm)
+#define ozaki_device_real LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_device_real)
 
 
 /** Function type for complex GEMM (precision-specific). */
@@ -118,12 +123,6 @@ OZAKI_APIVAR_PRIVATE(int ozaki_exit);
 OZAKI_APIVAR_PRIVATE(int gemm_threshold);
 
 OZAKI_API_INTERN void gemm_init(void);
-
-#if defined(__LIBXSTREAM)
-/** Device by LIBXSTREAM's Ozaki (ozaki_ocl.c); complex_mode is OZAKI_COMPLEX. */
-int ozaki_ocl_device(const libxs_ozaki_config_t* config, int use_double, int complex_mode, libxs_ozaki_device_t* device);
-void ozaki_ocl_finalize(void);
-#endif
 
 
 /** Whether a GEMM has the arithmetic intensity (OZAKI_THRESHOLD) to be worth emulating. */

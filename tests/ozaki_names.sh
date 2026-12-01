@@ -49,6 +49,7 @@ code() {
       line = $0
       sub(/^[ \t]*[0-9a-f]+:[ \t]*/, "", line)
       gsub(/[0-9a-f]+ </, "<", line)
+      gsub(/-?0x[0-9a-f]+\(%rip\)/, "(%rip)", line)
       gsub(/R_[A-Z0-9_]+[ \t]+/, "", line)
       gsub(/\.(text|rodata|data|bss)[^ \t,]*/, ".SEC", line)
       gsub(/\.[0-9]+/, "", line)

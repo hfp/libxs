@@ -49,22 +49,12 @@ ifneq (0,$(LIBXSTREAM))
   # library or header-only
   ifneq (,$(XSTREAM_LIB)$(XSTREAM_SOURCE))
     IFLAGS += -I$(call quote,$(LIBXSTREAMROOT))
-    IFLAGS += -I$(call quote,$(LIBXSTREAMROOT)/samples/ozaki)
     DFLAGS += -D__LIBXSTREAM
     ifeq (,$(XSTREAM_LIB))
       DFLAGS += -DLIBXSTREAM_SOURCE
       # header-only: LIBXSTREAM's embedded kernels are generated (not tracked)
-      XSTREAM_KERNELS := $(LIBXSTREAMROOT)/src/libxstream_syrk_kernels.h
+      XSTREAM_KERNELS := $(LIBXSTREAMROOT)/src/libxstream_syrk_kernels.h $(LIBXSTREAMROOT)/src/libxstream_ozaki_kernels.h
     endif
-    OCLOBJS := $(BLDDIR)/ozaki_ocl-c.o \
-               $(BLDDIR)/ozaki_opencl-c.o \
-               $(BLDDIR)/ozaki_gemm-c.o \
-               $(BLDDIR)/ozaki_zgemm-c.o \
-               $(BLDDIR)/ozaki_wgmma-c.o \
-               $(NULL)
-    SCRDIR := $(LIBXSTREAMROOT)/scripts
-    OCLKERNELS := $(wildcard $(LIBXSTREAMROOT)/samples/ozaki/kernels/*.cl)
-    OCLGENHDR := $(LIBXSTREAMROOT)/samples/ozaki/ozaki_kernels.h
   endif
 endif
 endif
@@ -121,7 +111,7 @@ OUTNAME := $(shell basename "$(ROOTDIR)")
 HEADERS := $(wildcard $(INCDIR)/*.h) $(wildcard $(SRCDIR)/*.h) \
            $(wildcard $(DEPDIR)/libxs/*.h) \
            $(if $(HEADERONLY),$(wildcard $(DEPDIR)/src/*.h) $(wildcard $(DEPDIR)/src/*.c)) \
-           $(wildcard $(DEPDIR)/../libxstream/samples/ozaki/*.h) $(XSTREAM_KERNELS)
+           $(XSTREAM_KERNELS)
 # Driver source (compiled for each precision)
 CSOURCS := $(SRCDIR)/gemm.c
 # Driver of the library's Ozaki: _WRAP + support (compiled for each precision)
@@ -148,7 +138,7 @@ OBJECTS := $(COBJCTS_D) \
            $(COBJCTS_C) \
            $(IMPLOBJS) \
            $(ENTRYOBJS) \
-           $(OCLOBJS) \
+           \
            $(NULL)
 XFILES := $(OUTDIR)/dgemm-blas.x $(OUTDIR)/dgemm-wrap.x \
           $(OUTDIR)/sgemm-blas.x $(OUTDIR)/sgemm-wrap.x \
@@ -182,11 +172,11 @@ endif
 # Both library forms are always built:
 # - libwrap.a: static archive for --wrap linkage
 # - libwrap.so: shared library for LD_PRELOAD (resolves BLAS via dlsym)
-$(OUTDIR)/libwrap.$(SLIBEXT): $(OUTDIR)/.make $(IMPLOBJS) $(OCLOBJS)
+$(OUTDIR)/libwrap.$(SLIBEXT): $(OUTDIR)/.make $(IMPLOBJS)
 	$(MAKE_AR) $@ $(call tailwords,$^)
 
-$(OUTDIR)/libwrap.$(DLIBEXT): $(IMPLOBJS) $(ENTRYOBJS) $(OCLOBJS) $(XSTREAM_LIB) $(XSMM_LIB) $(XLIB) $(OUTDIR)/.make
-	$(LIB_SOLD) $(call solink,$@) $(IMPLOBJS) $(ENTRYOBJS) $(OCLOBJS) \
+$(OUTDIR)/libwrap.$(DLIBEXT): $(IMPLOBJS) $(ENTRYOBJS) $(XSTREAM_LIB) $(XSMM_LIB) $(XLIB) $(OUTDIR)/.make
+	$(LIB_SOLD) $(call solink,$@) $(IMPLOBJS) $(ENTRYOBJS) \
 		$(call abslib,$(XSTREAM_LIB)) $(call abslib,$(XSMM_LIB)) $(call abslib,$(XLIB)) $(WRAP_HIDE) \
 		$(call cleanld,$(BASE_LDFLAGS) $(CLDFLAGS))
 
@@ -241,33 +231,8 @@ $(BLDDIR)/%-cc.o: $(SRCDIR)/%.c .state $(BLDDIR)/.make $(HEADERS) Makefile $(DEP
 	$(CC) -DGEMM_COMPLEX -DGEMM_REAL_TYPE=float $(DFLAGS) $(IFLAGS) $(CFLAGS) $(CTARGET) -c $< -o $@
 
 ifneq (,$(XSTREAM_KERNELS))
-$(XSTREAM_KERNELS): $(LIBXSTREAMROOT)/src/kernels/libxstream_syrk.cl
+$(XSTREAM_KERNELS): $(wildcard $(LIBXSTREAMROOT)/src/kernels/libxstream_*.cl)
 	@$(MAKE) --no-print-directory -C $(LIBXSTREAMROOT) kernels
-endif
-
-ifneq (,$(OCLOBJS))
-# Generate embedded kernel header from .cl sources
-$(OCLGENHDR): $(OCLKERNELS) $(SCRDIR)/tool_opencl.sh
-	$(SCRDIR)/tool_opencl.sh -p "" $(OCLKERNELS) $@
-
-$(BLDDIR)/ozaki_ocl-c.o: $(SRCDIR)/ozaki_ocl.c .state $(BLDDIR)/.make $(HEADERS) Makefile $(DEPDIR)/Makefile.inc
-	$(CC) $(DFLAGS) $(IFLAGS) $(CFLAGS) $(CTARGET) -c $< -o $@
-
-$(BLDDIR)/ozaki_opencl-c.o: $(LIBXSTREAMROOT)/samples/ozaki/ozaki_opencl.c \
-    $(OCLGENHDR) .state $(BLDDIR)/.make $(HEADERS) Makefile $(DEPDIR)/Makefile.inc
-	$(CC) $(DFLAGS) $(IFLAGS) $(CFLAGS) $(CTARGET) -c $< -o $@
-
-$(BLDDIR)/ozaki_gemm-c.o: $(LIBXSTREAMROOT)/samples/ozaki/ozaki_gemm.c \
-    $(OCLGENHDR) .state $(BLDDIR)/.make $(HEADERS) Makefile $(DEPDIR)/Makefile.inc
-	$(CC) $(DFLAGS) $(IFLAGS) $(CFLAGS) $(CTARGET) -c $< -o $@
-
-$(BLDDIR)/ozaki_zgemm-c.o: $(LIBXSTREAMROOT)/samples/ozaki/ozaki_gemm3m.c \
-    $(OCLGENHDR) .state $(BLDDIR)/.make $(HEADERS) Makefile $(DEPDIR)/Makefile.inc
-	$(CC) $(DFLAGS) $(IFLAGS) $(CFLAGS) $(CTARGET) -c $< -o $@
-
-$(BLDDIR)/ozaki_wgmma-c.o: $(LIBXSTREAMROOT)/samples/ozaki/ozaki_wgmma.c \
-    .state $(BLDDIR)/.make $(HEADERS) Makefile $(DEPDIR)/Makefile.inc
-	$(CC) $(DFLAGS) $(IFLAGS) $(CFLAGS) $(CTARGET) -c $< -o $@
 endif
 
 $(BLDDIR)/%-d.o: $(SRCDIR)/%.c .state $(BLDDIR)/.make $(HEADERS) Makefile $(DEPDIR)/Makefile.inc
@@ -315,7 +280,6 @@ ifneq (,$(wildcard $(OUTDIR))) # still exists
 	@-rm -f $(XFILES)
 endif
 	@-rm -f $(OUTDIR)/libwrap.*
-	@-rm -f $(OCLGENHDR)
 
 .PHONY: deepclean
 deepclean: realclean
