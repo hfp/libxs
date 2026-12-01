@@ -57,6 +57,9 @@ OZAKI_API_INTERN void gemm_atexit(void)
           fprintf(stderr, " %s=%lu declined=%lu", info.device, (unsigned long)info.ndevice,
             (unsigned long)info.ndeclined);
           if (NULL != info.declined) fprintf(stderr, " (%s)", info.declined);
+          if (0 != info.nhits || 0 != info.nmisses) {
+            fprintf(stderr, " hits=%lu misses=%lu", (unsigned long)info.nhits, (unsigned long)info.nmisses);
+          }
         }
         fprintf(stderr, "\n");
       }
