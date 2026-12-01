@@ -147,7 +147,7 @@ Reports validation quality on a held-out subset.
     quantile   Prediction intervals (Q: level 0..0.5, default 0.1).
     rf         Random Forest classification.
     hknn       Hierarchical kNN (Fisher-guided partition).
-    knn        Plain kNN.
+    knn        Plain kNN, the neighbor count chosen per parameter at build by trial.
     smooth     Multi-cluster blending (A: radius, or -1 = auto; default -1).
     trees      Trees per output of a forest, named or chosen by trial (N, default 64).
     xgb        Also train XGBoost on the same split and compare.
