@@ -43,7 +43,8 @@ typedef enum libxs_data_t {
   LIBXS_DATATYPE_U16 = 9 | (2 << 4),
   LIBXS_DATATYPE_I8  = 10 | (1 << 4),
   LIBXS_DATATYPE_U8  = 11 | (1 << 4),
-  LIBXS_DATATYPE_UNKNOWN = 12
+  LIBXS_DATATYPE_BF16 = 12 | (2 << 4),
+  LIBXS_DATATYPE_UNKNOWN = 13
 } libxs_data_t;
 
 /** Initialize the library; pay for setup cost at a specific point. */
@@ -84,7 +85,7 @@ LIBXS_API int libxs_dvalue(libxs_data_t datatype, const void* value, double* dva
  && !defined(LIBXS_MHD_H) && !defined(LIBXS_MEM_H) && !defined(LIBXS_NGRAM_H) \
  && !defined(LIBXS_PACK_H) && !defined(LIBXS_PERM_H) && !defined(LIBXS_PREDICT_H) \
  && !defined(LIBXS_REG_H) && !defined(LIBXS_RNG_H)  && !defined(LIBXS_STR_H) \
- && !defined(LIBXS_SYNC_H) && !defined(LIBXS_SYRK_H) && !defined(LIBXS_TAS_H) \
+ && !defined(LIBXS_OZAKI_H) && !defined(LIBXS_SYNC_H) && !defined(LIBXS_SYRK_H) && !defined(LIBXS_TAS_H) \
  && !defined(LIBXS_TIMER_H) && !defined(LIBXS_TOKEN_H) && !defined(LIBXS_UTILS_H)
 # include "libxs_source.h"
 #endif

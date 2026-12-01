@@ -563,7 +563,7 @@ LIBXS_API void libxs_gemm_release_registry(libxs_registry_t* registry);
 
 /* header-only: include implementation (deferred from libxs_macros.h) */
 #if defined(LIBXS_SOURCE) && !defined(LIBXS_SOURCE_H) \
- && !defined(LIBXS_PREDICT_H) && !defined(LIBXS_SYRK_H) && !defined(LIBXS_TAS_H)
+ && !defined(LIBXS_OZAKI_H) && !defined(LIBXS_PREDICT_H) && !defined(LIBXS_SYRK_H) && !defined(LIBXS_TAS_H)
 # include "libxs_source.h"
 #endif
 

@@ -140,6 +140,20 @@ LIBXS_API int libxs_matdiff(libxs_matdiff_t* info,
 #       undef LIBXS_MATDIFF_TEMPLATE_ELEM_TYPE
 #       undef LIBXS_MATDIFF_TEMPLATE_TYPE2FP64
       } break;
+      case LIBXS_DATATYPE_BF16: {
+#       define LIBXS_MATDIFF_TEMPLATE_TYPE2FP64(VALUE) libxs_bf16_to_f64(VALUE)
+#       define LIBXS_MATDIFF_TEMPLATE_ELEM_TYPE libxs_bf16_t
+        if (0 == matdiff_shuffle) {
+#         include "libxs_matdiff.h"
+        }
+        else {
+#         define LIBXS_MATDIFF_SHUFFLE
+#         include "libxs_matdiff.h"
+#         undef LIBXS_MATDIFF_SHUFFLE
+        }
+#       undef LIBXS_MATDIFF_TEMPLATE_ELEM_TYPE
+#       undef LIBXS_MATDIFF_TEMPLATE_TYPE2FP64
+      } break;
       case LIBXS_DATATYPE_F64: {
 #       define LIBXS_MATDIFF_TEMPLATE_TYPE2FP64(VALUE) (VALUE)
 #       define LIBXS_MATDIFF_TEMPLATE_ELEM_TYPE double
@@ -335,9 +349,10 @@ LIBXS_API int libxs_matdiff_grade(libxs_matdiff_t* info,
   const int ldb = (NULL == ldbnd ? m : *ldbnd);
   const int cplx = (LIBXS_DATATYPE_C64 == (int)datatype || LIBXS_DATATYPE_C32 == (int)datatype);
   const int f64 = (LIBXS_DATATYPE_F64 == (int)datatype || LIBXS_DATATYPE_C64 == (int)datatype);
+  const int bf16 = (LIBXS_DATATYPE_BF16 == (int)datatype);
   if (NULL != info && NULL != ref && NULL != tst && NULL != bound
     && m <= ldr && m <= ldt && m <= ldb
-    && (0 != f64 || 0 != cplx || LIBXS_DATATYPE_F32 == (int)datatype))
+    && (0 != f64 || 0 != cplx || 0 != bf16 || LIBXS_DATATYPE_F32 == (int)datatype))
   {
     /* The other members come from the regular driver, which clears the info first. */
     result = libxs_matdiff(info, datatype, m, n, ref, tst, ldref, ldtst);
@@ -345,7 +360,7 @@ LIBXS_API int libxs_matdiff_grade(libxs_matdiff_t* info,
   else result = EXIT_FAILURE;
   if (EXIT_SUCCESS == result) {
     /* Unit roundoff is half the datatype's epsilon (IEEE-754, as assumed elsewhere here). */
-    const double unit = 0.5 * (0 != f64 ? 2.2204460492503131E-16 : 1.1920928955078125E-07);
+    const double unit = 0.5 * (0 != f64 ? 2.2204460492503131E-16 : (0 != bf16 ? 7.8125E-03 : 1.1920928955078125E-07));
     double worst = 0;
     int i, j;
     for (j = 0; j < n; ++j) {
@@ -353,9 +368,12 @@ LIBXS_API int libxs_matdiff_grade(libxs_matdiff_t* info,
         /* complex: interleaved pairs, the bound is real (of the same precision) */
         const size_t ir = (size_t)j * ldr + i, it = (size_t)j * ldt + i, ib = (size_t)j * ldb + i;
         const size_t ur = (0 != cplx ? 2 * ir : ir), ut = (0 != cplx ? 2 * it : it);
-        const double r = (0 != f64 ? ((const double*)ref)[ur] : (double)((const float*)ref)[ur]);
-        const double t = (0 != f64 ? ((const double*)tst)[ut] : (double)((const float*)tst)[ut]);
-        const double b = (0 != f64 ? ((const double*)bound)[ib] : (double)((const float*)bound)[ib]);
+        const double r = (0 != f64 ? ((const double*)ref)[ur] : (0 != bf16 ? libxs_bf16_to_f64(((const libxs_bf16_t*)ref)[ur])
+          : (double)((const float*)ref)[ur]));
+        const double t = (0 != f64 ? ((const double*)tst)[ut] : (0 != bf16 ? libxs_bf16_to_f64(((const libxs_bf16_t*)tst)[ut])
+          : (double)((const float*)tst)[ut]));
+        const double b = (0 != f64 ? ((const double*)bound)[ib] : (0 != bf16 ? libxs_bf16_to_f64(((const libxs_bf16_t*)bound)[ib])
+          : (double)((const float*)bound)[ib]));
         const double limit = unit * fabs(b);
         double delta = fabs(r - t), ratio;
         if (0 != cplx) { /* modulus of the complex difference */

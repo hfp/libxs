@@ -48,19 +48,20 @@ OpenBLAS, or set `LIBXS_VERBOSE=0` to mute the warning.
 
 ```C
 typedef enum libxs_data_t {
-  LIBXS_DATATYPE_F64 = 0 | (8 << 4),
-  LIBXS_DATATYPE_F32 = 1 | (4 << 4),
-  LIBXS_DATATYPE_C64 = 2 | (16 << 4),
-  LIBXS_DATATYPE_C32 = 3 | (8 << 4),
-  LIBXS_DATATYPE_I64 = 4 | (8 << 4),
-  LIBXS_DATATYPE_U64 = 5 | (8 << 4),
-  LIBXS_DATATYPE_I32 = 6 | (4 << 4),
-  LIBXS_DATATYPE_U32 = 7 | (4 << 4),
-  LIBXS_DATATYPE_I16 = 8 | (2 << 4),
-  LIBXS_DATATYPE_U16 = 9 | (2 << 4),
-  LIBXS_DATATYPE_I8  = 10 | (1 << 4),
-  LIBXS_DATATYPE_U8  = 11 | (1 << 4),
-  LIBXS_DATATYPE_UNKNOWN = 12
+  LIBXS_DATATYPE_F64  =  0 | (8 << 4),
+  LIBXS_DATATYPE_F32  =  1 | (4 << 4),
+  LIBXS_DATATYPE_C64  =  2 | (16 << 4),
+  LIBXS_DATATYPE_C32  =  3 | (8 << 4),
+  LIBXS_DATATYPE_I64  =  4 | (8 << 4),
+  LIBXS_DATATYPE_U64  =  5 | (8 << 4),
+  LIBXS_DATATYPE_I32  =  6 | (4 << 4),
+  LIBXS_DATATYPE_U32  =  7 | (4 << 4),
+  LIBXS_DATATYPE_I16  =  8 | (2 << 4),
+  LIBXS_DATATYPE_U16  =  9 | (2 << 4),
+  LIBXS_DATATYPE_I8   = 10 | (1 << 4),
+  LIBXS_DATATYPE_U8   = 11 | (1 << 4),
+  LIBXS_DATATYPE_BF16 = 12 | (2 << 4),
+  LIBXS_DATATYPE_UNKNOWN = 13
 } libxs_data_t;
 ```
 

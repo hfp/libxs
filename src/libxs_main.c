@@ -769,6 +769,7 @@ LIBXS_API const char* libxs_typename(libxs_data_t datatype)
     case LIBXS_DATATYPE_U16:  result = "u16"; break;
     case LIBXS_DATATYPE_I8:   result = "i8"; break;
     case LIBXS_DATATYPE_U8:   result = "u8"; break;
+    case LIBXS_DATATYPE_BF16: result = "bf16"; break;
     case LIBXS_DATATYPE_C64:  result = "c64"; break;
     case LIBXS_DATATYPE_C32:  result = "c32"; break;
     default: result = "void";
@@ -793,6 +794,11 @@ LIBXS_API int libxs_dvalue(libxs_data_t datatype, const void* value, double* dva
       case LIBXS_DATATYPE_U16: *dvalue = (double)(*(const unsigned short     *)value); break;
       case LIBXS_DATATYPE_I8:  *dvalue = (double)(*(const signed char        *)value); break;
       case LIBXS_DATATYPE_U8:  *dvalue = (double)(*(const unsigned char      *)value); break;
+      case LIBXS_DATATYPE_BF16: { /* the upper half of a float */
+        union { uint32_t u; float f; } cvt;
+        cvt.u = (uint32_t)(*(const uint16_t*)value) << 16;
+        *dvalue = (double)cvt.f;
+      } break;
       default: result = EXIT_FAILURE;
     }
   }

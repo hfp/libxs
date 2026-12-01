@@ -486,6 +486,26 @@ int main(void)
     }
   }
 
+  /* bf16 (upper half of a float): values and the grade in its unit roundoff */
+  if (EXIT_SUCCESS == result) {
+    /* 1, 2, 3 and 1, 2, 3.03125 (3 plus two units in the last place, 2^-6 each) */
+    const libxs_bf16_t href[] = { 0x3F80, 0x4000, 0x4040 }, htst[] = { 0x3F80, 0x4000, 0x4042 };
+    const libxs_bf16_t hbnd[] = { 0x3F80, 0x4000, 0x4080 }; /* 1, 2, 4 */
+    libxs_matdiff_t dh;
+    if (EXIT_SUCCESS != libxs_matdiff(&dh, LIBXS_DATATYPE_BF16, 3, 1, href, htst, NULL, NULL)
+      || 0.03125 != dh.linf_abs || 2 != dh.m)
+    {
+      result = EXIT_FAILURE;
+    }
+    /* 0.03125 / (2^-8 * 4) */
+    if (EXIT_SUCCESS == result
+      && (EXIT_SUCCESS != libxs_matdiff_grade(&dh, LIBXS_DATATYPE_BF16, 3, 1, href, htst, hbnd, NULL, NULL, NULL)
+       || 1E-12 < LIBXS_ABS(dh.grade - 2.0)))
+    {
+      result = EXIT_FAILURE;
+    }
+  }
+
   /* the grade of complex data: the modulus of the difference against a real bound */
   if (EXIT_SUCCESS == result) {
     const double unit = 0.5 * 2.2204460492503131E-16, unitf = 0.5 * 1.1920928955078125E-07;
