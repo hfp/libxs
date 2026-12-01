@@ -8,6 +8,10 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 #include "gemm.h"
+/* the driver declares the BLAS GEMMs itself, which mkl.h (libxs_gemm.h with __MKL) contradicts */
+#if defined(__MKL)
+# undef __MKL
+#endif
 #include <libxs/libxs_ozaki.h>
 #include <libxs/libxs_malloc.h>
 #include <libxs/libxs_sync.h>

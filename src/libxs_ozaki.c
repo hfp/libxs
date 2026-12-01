@@ -152,16 +152,22 @@ LIBXS_API_INLINE void internal_libxs_ozaki_xsmm(libxs_ozaki_t* ozaki, const libx
 LIBXS_API libxs_ozaki_t* libxs_ozaki_create_rt(const libxs_ozaki_config_t* config,
   const libxs_ozaki_device_t* device, const libxs_gemm_backend_t* backend)
 {
-  libxs_ozaki_t* result;
+  libxs_ozaki_t* result = NULL;
+  libxs_malloc_pool_t* pool;
   libxs_init();
-  result = (libxs_ozaki_t*)libxs_malloc(libxs_default_pool(), sizeof(libxs_ozaki_t), 0 /*auto*/);
+  /* the handle lives in its own pool: a release may follow libxs_finalize (atexit) */
+  pool = libxs_malloc_pool(NULL, NULL);
+  if (NULL != pool) {
+    result = (libxs_ozaki_t*)libxs_malloc(pool, sizeof(libxs_ozaki_t), 0 /*auto*/);
+    if (NULL == result) libxs_free_pool(pool);
+  }
   if (NULL != result) {
     const char *const env_decay = getenv("LIBXS_OZAKI_DECAY");
     const char *const env_xover = getenv("LIBXS_OZAKI_SYM_XOVER");
     memset(result, 0, sizeof(*result));
     if (NULL != config) result->config = *config;
     if (NULL != device) result->device = *device;
-    result->pool = libxs_malloc_pool(NULL, NULL);
+    result->pool = pool;
     result->decay = (NULL == env_decay ? 0 : atoi(env_decay));
     result->xover = (NULL == env_xover ? INTERNAL_OZAKI1_XOVER_DEFAULT : atoi(env_xover));
     internal_libxs_ozaki_target(result);
@@ -169,10 +175,6 @@ LIBXS_API libxs_ozaki_t* libxs_ozaki_create_rt(const libxs_ozaki_config_t* confi
     if (1 != result->config.scheme && 2 != result->config.scheme) { /* adaptive on the host */
       /* slices once AMX is active (faster), residues otherwise (faster and twice as accurate) */
       result->config.scheme = ((0 != result->decay || LIBXS_X86_AVX512_AMX <= result->tarch) ? 1 : 2);
-    }
-    if (NULL == result->pool) {
-      libxs_free(result);
-      result = NULL;
     }
   }
   if (NULL == result && NULL != device && NULL != device->release) {
@@ -240,8 +242,9 @@ LIBXS_API void libxs_ozaki_info(const libxs_ozaki_t* ozaki, libxs_ozaki_info_t* 
 LIBXS_API void libxs_ozaki_release(libxs_ozaki_t* ozaki)
 {
   if (NULL != ozaki) {
+    libxs_malloc_pool_t *const pool = ozaki->pool;
     if (NULL != ozaki->device.release) ozaki->device.release(ozaki->device.ctx);
-    libxs_free_pool(ozaki->pool);
     libxs_free(ozaki);
+    libxs_free_pool(pool);
   }
 }
