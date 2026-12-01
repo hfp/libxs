@@ -31,11 +31,13 @@
 
 #if !defined(__NO_INTRINSICS)
   /**
-   * The command line enables AVX10.1 alone (-march=native on such a CPU): GCC refuses target("avx10.2")
-   * next to the -mno-avx512* that -march expands to, hence no level above AMX (the CPU lacks AVX10.2).
+   * GCC 15 refuses target("avx10.2") next to any -mno-avx512* on the command line, which -march=native
+   * emits on a CPU without some AVX-512 feature (GCC 16 accepts it): no level above AMX with GCC 15,
+   * unless the command line enables AVX10.2 itself.
    */
-# if (defined(__AVX10_1__) || defined(__AVX10_1_512__)) && !defined(__AVX10_2__) && !defined(__AVX10_2_512__)
-#   define LIBXS_AVX10_1_ONLY
+# if defined(__GNUC__) && !defined(__clang__) && (15 == __GNUC__) \
+  && !defined(__AVX10_2__) && !defined(__AVX10_2_512__)
+#   define LIBXS_AVX10_2_NOTARGET
 # endif
   /**
    * AVX10.2 (GCC >= 15, Clang >= 21) with AMX: the hierarchy 1200 > 1110 > 1105
@@ -115,7 +117,7 @@
 # endif
 # if defined(LIBXS_STATIC_TARGET_ARCH)
 #   if defined(__TARGET_ARCH) && !defined(LIBXS_MAX_STATIC_TARGET_ARCH)
-#     if defined(LIBXS_AVX10_1_ONLY) && (LIBXS_X86_AVX512_AMX < __TARGET_ARCH)
+#     if defined(LIBXS_AVX10_2_NOTARGET) && (LIBXS_X86_AVX512_AMX < __TARGET_ARCH)
 #       define LIBXS_MAX_STATIC_TARGET_ARCH LIBXS_X86_AVX512_AMX
 #     else
 #       define LIBXS_MAX_STATIC_TARGET_ARCH __TARGET_ARCH
@@ -152,10 +154,10 @@
 #     if !defined(LIBXS_MAX_STATIC_TARGET_ARCH)
 #       if defined(__CYGWIN__) /* Cygwin: invalid register for .seh_savexmm */
 #         define LIBXS_MAX_STATIC_TARGET_ARCH LIBXS_X86_AVX2
-          /* GCC >= 15 / Clang >= 21: target("avx10.2"), Clang 20 still spelled it avx10.2-512 (see LIBXS_AVX10_1_ONLY) */
+          /* GCC >= 15 / Clang >= 21: target("avx10.2"), Clang 20 still spelled it avx10.2-512 (see LIBXS_AVX10_2_NOTARGET) */
 #       elif ((defined(__GNUC__)  && LIBXS_VERSION2(15, 0) <= LIBXS_VERSION2(__GNUC__, __GNUC_MINOR__)) \
           || (defined(__clang__) && LIBXS_VERSION2(21, 0) <= LIBXS_VERSION2(__clang_major__, __clang_minor__))) \
-          && !defined(LIBXS_AVX10_1_ONLY)
+          && !defined(LIBXS_AVX10_2_NOTARGET)
 #         define LIBXS_MAX_STATIC_TARGET_ARCH LIBXS_X86_AVX10_512
           /* GCC >= 11 / Clang >= 14: target("amx-tile,amx-int8") available */
 #       elif (defined(__GNUC__)  && LIBXS_VERSION2(11, 0) <= LIBXS_VERSION2(__GNUC__, __GNUC_MINOR__)) \
