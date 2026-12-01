@@ -8,8 +8,6 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 #include "ozaki.h"
-#include <libxs/libxs_hist.h>
-#include <libxs/libxs_sync.h>
 #include <signal.h>
 
 
@@ -19,32 +17,21 @@ OZAKI_APIVAR_PUBLIC_DEF(int ozaki_verbose);
 OZAKI_APIVAR_PUBLIC_DEF(int ozaki_stat);
 OZAKI_APIVAR_PUBLIC_DEF(int ozaki);
 OZAKI_APIVAR_PUBLIC_DEF(int ozaki_complex);
-OZAKI_APIVAR_PUBLIC_DEF(int ozaki_maxk);
 
+OZAKI_APIVAR_PRIVATE_DEF(libxs_ozaki_t* ozaki_handle);
 OZAKI_APIVAR_PRIVATE_DEF(volatile LIBXS_ATOMIC_LOCKTYPE gemm_lock);
 OZAKI_APIVAR_PRIVATE_DEF(libxs_malloc_pool_t* gemm_pool);
-OZAKI_APIVAR_PRIVATE_DEF(int ozaki_target_arch);
-OZAKI_APIVAR_PRIVATE_DEF(int ozaki_amx);
 OZAKI_APIVAR_PRIVATE_DEF(int ozaki_idx);
 OZAKI_APIVAR_PRIVATE_DEF(double ozaki_eps);
 OZAKI_APIVAR_PRIVATE_DEF(double ozaki_rsq);
+OZAKI_APIVAR_PRIVATE_DEF(int ozaki_n);
 OZAKI_APIVAR_PRIVATE_DEF(int ozaki_flags);
-OZAKI_APIVAR_PRIVATE_DEF(int ozaki_sym_xover);
 OZAKI_APIVAR_PRIVATE_DEF(int ozaki_trim);
 OZAKI_APIVAR_PRIVATE_DEF(int ozaki_dump);
 OZAKI_APIVAR_PRIVATE_DEF(int ozaki_exit);
-OZAKI_APIVAR_PRIVATE_DEF(int ozaki_n);
-OZAKI_APIVAR_PRIVATE_DEF(int ozaki_decay);
 OZAKI_APIVAR_PRIVATE_DEF(int gemm_threshold);
-#if defined(__LIBXSMM)
-OZAKI_APIVAR_PRIVATE_DEF(int ozaki_xsmm);
-#endif
 #if GEMM_IS_DOUBLE /* single definition across both precision builds */
 LIBXS_TLS int gemm_nozaki;
-LIBXS_TLS int gemm_dump_inhibit;
-#endif
-#if defined(__LIBXSTREAM)
-OZAKI_APIVAR_PRIVATE_DEF(void* ozaki_ocl_handle);
 #endif
 
 
@@ -54,12 +41,24 @@ OZAKI_API_INTERN void gemm_atexit(void)
   static volatile sig_atomic_t once = 0;
   if (0 == once) {
     once = 1;
-    if (0 != ozaki_verbose && 0 < gemm_diff.r) {
-      print_diff(stderr, NULL /*GEMM*/, ozaki_stat, &gemm_diff);
+    if (0 != ozaki_verbose) {
+      libxs_ozaki_info_t info;
+      if (0 < gemm_diff.r) print_diff(stderr, NULL /*GEMM*/, ozaki_stat, &gemm_diff);
+      libxs_ozaki_info(ozaki_handle, &info);
+      if (0 < info.ncalls) {
+        fprintf(stderr, "OZAKI " GEMM_LABEL ": scheme=%i calls=%lu complex=%lu", info.config.scheme,
+          (unsigned long)info.ncalls, (unsigned long)info.ncomplex);
+        if (NULL != info.device) {
+          fprintf(stderr, " %s=%lu declined=%lu", info.device, (unsigned long)info.ndevice,
+            (unsigned long)info.ndeclined);
+          if (NULL != info.declined) fprintf(stderr, " (%s)", info.declined);
+        }
+        fprintf(stderr, "\n");
+      }
     }
+    libxs_ozaki_release(ozaki_handle);
+    ozaki_handle = NULL;
 #if defined(__LIBXSTREAM)
-    ozaki_ocl_release(ozaki_ocl_handle);
-    ozaki_ocl_handle = NULL;
     ozaki_ocl_finalize();
 #endif
     libxs_free_pool(gemm_pool);
@@ -78,39 +77,31 @@ OZAKI_API_INTERN void gemm_signal_handler(int sig)
 }
 
 
-#if defined(__LIBXSTREAM)
 /**
- * OpenCL diff function matching the CPU _diff signature.
- * Computes GEMM result on GPU via ozaki_gemm, then optionally
- * runs reference BLAS on CPU and computes matdiff.
+ * Ozaki GEMM as the library computes it, then optionally the reference BLAS
+ * on a copy of C and the difference (diff). If the library declines (e.g.,
+ * out of memory), the original GEMM computes C.
  */
-LIBXS_INLINE void gemm_oz_ocl_diff(const char* transa, const char* transb, const GEMM_INT_TYPE* m, const GEMM_INT_TYPE* n,
-  const GEMM_INT_TYPE* k, const GEMM_REAL_TYPE* alpha, const GEMM_REAL_TYPE* a, const GEMM_INT_TYPE* lda, const GEMM_REAL_TYPE* b,
-  const GEMM_INT_TYPE* ldb, const GEMM_REAL_TYPE* beta, GEMM_REAL_TYPE* c, const GEMM_INT_TYPE* ldc, libxs_matdiff_t* diff)
+LIBXS_INLINE void gemm_oz_diff(GEMM_ARGDECL, libxs_matdiff_t* diff)
 {
   GEMM_REAL_TYPE* c_ref = NULL;
   size_t c_size = 0;
-  /* Save C for reference comparison (before OpenCL modifies it) */
-  if (NULL != diff) {
+  if (NULL != diff) { /* C before the Ozaki GEMM modifies it */
     c_size = (size_t)*ldc * (size_t)*n * sizeof(GEMM_REAL_TYPE);
     c_ref = (GEMM_REAL_TYPE*)libxs_malloc(gemm_pool, c_size, 0);
     if (NULL != c_ref) memcpy(c_ref, c, c_size);
   }
-  /**
-   * Compute result on OpenCL device. Device-side timings are collected by
-   * LIBXSTREAM per kernel (LIBXSTREAM_PROFILE), not derived here, and the host
-   * path has no separate timing of its own: measured over enough
-   * repetitions, the intercepted call and the kernel it spends its time
-   * in agree within 5%, so wall-clock is the whole story there.
-   */
-  ozaki_ocl_gemm(ozaki_ocl_handle, *transa, *transb, *m, *n, *k, (double)*alpha, a, *lda, b, *ldb, (double)*beta, c, *ldc);
-  /* Reference BLAS and diff comparison */
+  if (EXIT_SUCCESS != libxs_ozaki_gemm(ozaki_handle, LIBXS_DATATYPE(GEMM_REAL_TYPE), *transa, *transb,
+    (int)*m, (int)*n, (int)*k, alpha, a, (int)*lda, b, (int)*ldb, beta, c, (int)*ldc))
+  {
+    if (NULL != gemm_original) gemm_original(GEMM_ARGPASS);
+    else GEMM_REAL(GEMM_ARGPASS);
+  }
   if (NULL != c_ref) {
     ozaki_diff_reference(GEMM_ARGPASS, c_ref, c_size, diff);
     libxs_free(c_ref);
   }
 }
-#endif
 
 
 OZAKI_API_INTERN void gemm_init(void)
@@ -121,15 +112,9 @@ OZAKI_API_INTERN void gemm_init(void)
     if (0 == gemm_initialized) {
       const char* const ozaki_env = getenv("OZAKI");
       const char* const ozaki_stat_env = getenv("OZAKI_STAT");
-      const char* const ozaki_maxk_env = getenv("OZAKI_MAXK");
       const char* const ozaki_verbose_env = getenv("OZAKI_VERBOSE");
       const char* const ozaki_complex_env = getenv("OZAKI_COMPLEX");
       ozaki = (NULL == ozaki_env ? 3 /*adaptive*/ : atoi(ozaki_env));
-      /**
-       * OZAKI_MAXK: max K per preprocessing pass (0=no grouping).
-       * Default: K_GRP (compile-time, typically 32768).
-       */
-      ozaki_maxk = (NULL != ozaki_maxk_env ? atoi(ozaki_maxk_env) : K_GRP);
       /**
        * OZAKI_COMPLEX: 0=original BLAS, 1=CPU, 2=GPU,
        * 3=original ZGEMM + lock out real GEMM during ZGEMM.
@@ -148,24 +133,22 @@ OZAKI_API_INTERN void gemm_init(void)
         const char* const ozaki_dump_env = getenv("OZAKI_DUMP");
         const char* const ozaki_exit_env = getenv("OZAKI_EXIT");
         const char* const ozaki_flags_env = getenv("OZAKI_FLAGS");
-        const char* const ozaki_sym_xover_env = getenv("OZAKI_SYM_XOVER");
         const char* const ozaki_trim_env = getenv("OZAKI_TRIM");
-        const char* const ozaki_amx_env = getenv("OZAKI_AMX");
         const char* const ozaki_idx_env = getenv("OZAKI_IDX");
         const char* const ozaki_eps_env = getenv("OZAKI_EPS");
         const char* const ozaki_rsq_env = getenv("OZAKI_RSQ");
         const char* const ozaki_n_env = getenv("OZAKI_N");
-        const char* const ozaki_decay_env = getenv("OZAKI_DECAY");
-#if defined(__LIBXSMM)
-        const char* const ozaki_xsmm_env = getenv("OZAKI_XSMM");
-#endif
-#if defined(__LIBXSTREAM)
+        const char* const ozaki_maxk_env = getenv("OZAKI_MAXK");
         const char* const ozaki_groups_env = getenv("OZAKI_GROUPS");
-        const char* const ozaki_ocl_env = getenv("OZAKI_OCL");
         const char* const ozaki_tm_env = getenv("OZAKI_TM");
         const char* const ozaki_tn_env = getenv("OZAKI_TN");
+#if defined(__LIBXSTREAM)
+        const char* const ozaki_ocl_env = getenv("OZAKI_OCL");
         const int ozaki_ocl = (NULL == ozaki_ocl_env ? 0 /*default*/ : atoi(ozaki_ocl_env));
+        libxs_ozaki_device_t device;
 #endif
+        const libxs_ozaki_device_t* pdevice = NULL;
+        libxs_ozaki_config_t config;
         libxs_init(); /*libxs_malloc_pool()*/
         libxs_matdiff_clear(&gemm_diff);
         gemm_pool = libxs_malloc_pool(NULL, NULL);
@@ -178,7 +161,7 @@ OZAKI_API_INTERN void gemm_init(void)
 #endif
                             : atoi(threshold_env));
         /**
-         * -1 means auto: ozaki_flags_eff decides per call from the size. Only
+         * -1 means auto: the library decides per call from the size. Only
          * 0 and 3 are correct, so a bare 1 or 2 falls back to auto rather than
          * silently computing the wrong product.
          */
@@ -187,27 +170,15 @@ OZAKI_API_INTERN void gemm_init(void)
         }
         else {
           ozaki_flags = atoi(ozaki_flags_env);
-          if (0 != ozaki_flags && OZ1_DEFAULT != ozaki_flags) {
-            fprintf(stderr, "OZAKI: OZAKI_FLAGS=%i is not a correct setting (0 or %i), ignored\n",
-              ozaki_flags, OZ1_DEFAULT);
+          if (0 != ozaki_flags && 3 != ozaki_flags) {
+            fprintf(stderr, "OZAKI: OZAKI_FLAGS=%i is not a correct setting (0 or 3), ignored\n", ozaki_flags);
             ozaki_flags = -1;
           }
         }
-        ozaki_sym_xover = (NULL == ozaki_sym_xover_env ? OZ1_XOVER_DEFAULT : atoi(ozaki_sym_xover_env));
         ozaki_trim = (NULL == ozaki_trim_env ? 0 /*exact*/ : atoi(ozaki_trim_env));
+        ozaki_n = (NULL == ozaki_n_env ? 0 /*auto*/ : atoi(ozaki_n_env));
         ozaki_exit = (NULL == ozaki_exit_env ? 1 /*default*/ : atoi(ozaki_exit_env));
         ozaki_idx = (NULL == ozaki_idx_env ? 0 : atoi(ozaki_idx_env));
-        ozaki_decay = (NULL != ozaki_decay_env && 0 != *ozaki_decay_env) ? atoi(ozaki_decay_env) : 0;
-        if (0 != ozaki_decay) {
-          if (1 != ozaki && NULL == ozaki_env) ozaki = 1;
-          if (0 == ozaki_verbose && NULL == ozaki_verbose_env) ozaki_verbose = 1;
-        }
-        if (2 == ozaki || 3 == ozaki) { /* Scheme 2 (or adaptive): CRT moduli */
-          ozaki_n = LIBXS_CLMP(NULL == ozaki_n_env ? OZ2_NMODULI_DEFAULT : atoi(ozaki_n_env), 1, OZ2_NMODULI_MAX);
-        }
-        else { /* Scheme 1: mantissa slices */
-          ozaki_n = LIBXS_CLMP(NULL == ozaki_n_env ? NSLICES_DEFAULT : atoi(ozaki_n_env), 1, MAX_NSLICES);
-        }
         if (NULL == ozaki_dump_env) ozaki_dump = 0;
         else {
           if (0 == ozaki_verbose) ozaki_verbose = 1;
@@ -223,63 +194,28 @@ OZAKI_API_INTERN void gemm_init(void)
           if (0 == ozaki_verbose) ozaki_verbose = 1;
           ozaki_rsq = atof(ozaki_rsq_env);
         }
-        /* OZAKI_AMX: unset is auto (-1), where each scheme decides per call (see use_amx) */
-        ozaki_amx = (NULL == ozaki_amx_env || '\0' == *ozaki_amx_env) ? -1 : atoi(ozaki_amx_env);
-        ozaki_target_arch = libxs_cpuid(NULL);
-        if (0 != ozaki_amx) {
-          const char* reason = NULL;
-#if defined(LIBXS_INTRINSICS_AMX)
-          if (LIBXS_X86_AVX512_AMX > ozaki_target_arch) reason = "not supported by the CPU";
-          else if (EXIT_SUCCESS != libxs_cpuid_amx_enable()) {
-            ozaki_target_arch = LIBXS_MIN(ozaki_target_arch, LIBXS_X86_AVX512_AMX - 1);
-            reason = "not permitted by the OS";
-          }
-#else
-          reason = "not compiled in";
-#endif
-          /* say why an explicit request falls back: silently, VNNI was once measured as AMX */
-          if (NULL != reason && 0 < ozaki_amx) {
-            fprintf(stderr, "OZAKI: OZAKI_AMX=%i has no effect, AMX is %s\n", ozaki_amx, reason);
-          }
+        memset(&config, 0, sizeof(config));
+        config.scheme = ((1 == ozaki || 2 == ozaki) ? ozaki : 0 /*adaptive*/);
+        config.ndecomp = LIBXS_MAX(ozaki_n, 0);
+        config.triangular = (0 > ozaki_flags ? 0 : (0 != ozaki_flags ? 1 : -1));
+        config.trim = ozaki_trim;
+        config.groups = (NULL != ozaki_groups_env ? atoi(ozaki_groups_env) : 0);
+        /* OZAKI_MAXK=0 is all of K at once, where the configuration's 0 is the default */
+        if (NULL != ozaki_maxk_env) {
+          const int maxk = atoi(ozaki_maxk_env);
+          config.maxk = (0 < maxk ? maxk : -1);
         }
-        else if (LIBXS_X86_AVX512_AMX <= ozaki_target_arch) {
-          ozaki_target_arch = LIBXS_X86_AVX512_AMX - 1;
-        }
-#if defined(__LIBXSMM)
-        ozaki_xsmm = (NULL == ozaki_xsmm_env ? 1 /*default*/ : atoi(ozaki_xsmm_env));
-#endif
+        config.tm = (NULL != ozaki_tm_env ? atoi(ozaki_tm_env) : 0);
+        config.tn = (NULL != ozaki_tn_env ? atoi(ozaki_tn_env) : 0);
+        config.verbosity = ozaki_verbose;
 #if defined(__LIBXSTREAM)
-        /* initialize OpenCL Ozaki context */
-        if (0 != ozaki_ocl && (0 < ozaki && 3 >= ozaki)) {
-          const int ocl_tm = (NULL != ozaki_tm_env ? atoi(ozaki_tm_env) : 0);
-          const int ocl_tn = (NULL != ozaki_tn_env ? atoi(ozaki_tn_env) : 0);
-          const int ocl_groups = (NULL != ozaki_groups_env ? atoi(ozaki_groups_env) : 0);
-          /**
-           * An unset OZAKI passes "no request" rather than this file's CPU
-           * default: the scheme that suits the CPU is not the scheme that suits
-           * an accelerator, and the device-side knowledge lives on the other side
-           * of this call. The CPU decision below stays here; the GPU default is
-           * ozaki_init's. An explicit OZAKI still forces both.
-           *
-           * OZAKI_N and OZAKI_MAXK travel the same way, and for OZAKI_MAXK it is
-           * not cosmetic: it bounds the CRT bit budget on that side, so a CPU
-           * default imposed here would silently pick the device's modulus count.
-           */
-          ozaki_ocl_handle = ozaki_ocl_create(GEMM_IS_DOUBLE, (NULL != ozaki_env) ? ozaki : -1 /*auto*/,
-            ozaki_verbose, ocl_tm, ocl_tn, (NULL != ozaki_n_env) ? ozaki_n : 0 /*auto*/, ozaki_flags,
-            ozaki_trim, ocl_groups, (NULL != ozaki_maxk_env) ? ozaki_maxk : 0 /*auto*/);
+        if (0 != ozaki_ocl && 0 < ozaki && 3 >= ozaki
+          && EXIT_SUCCESS == ozaki_ocl_device(&config, GEMM_IS_DOUBLE, ozaki_complex, &device))
+        {
+          pdevice = &device;
         }
 #endif
-        { /* adaptive on the CPU: Scheme 1 is faster once AMX is active, Scheme 2 otherwise (and twice as accurate) */
-          int cpu = (3 == ozaki);
-#if defined(__LIBXSTREAM)
-          if (NULL != ozaki_ocl_handle) cpu = 0; /* the device resolves its own adaptive scheme */
-#endif
-          if (0 != cpu) {
-            ozaki = (LIBXS_X86_AVX512_AMX <= ozaki_target_arch ? 1 : 2);
-            if (1 == ozaki) ozaki_n = LIBXS_CLMP(NULL == ozaki_n_env ? NSLICES_DEFAULT : atoi(ozaki_n_env), 1, MAX_NSLICES);
-          }
-        }
+        ozaki_handle = libxs_ozaki_create(&config, pdevice);
         atexit(gemm_atexit);
         signal(SIGABRT, gemm_signal_handler);
         signal(SIGTERM, gemm_signal_handler);
@@ -295,7 +231,7 @@ OZAKI_API_INTERN void gemm_init(void)
 }
 
 
-/** Function gemm_oz1 is called here with the original GEMM as fallback and for comparison. */
+/** Ozaki GEMM (library) with the original GEMM as fallback and for comparison. */
 OZAKI_API_INTERN LIBXS_ATTRIBUTE_WEAK void GEMM_WRAP(const char* transa, const char* transb, const GEMM_INT_TYPE* m,
   const GEMM_INT_TYPE* n, const GEMM_INT_TYPE* k, const GEMM_REAL_TYPE* alpha, const GEMM_REAL_TYPE* a, const GEMM_INT_TYPE* lda,
   const GEMM_REAL_TYPE* b, const GEMM_INT_TYPE* ldb, const GEMM_REAL_TYPE* beta, GEMM_REAL_TYPE* c, const GEMM_INT_TYPE* ldc)
@@ -328,33 +264,16 @@ OZAKI_API_INTERN LIBXS_ATTRIBUTE_WEAK void GEMM_WRAP(const char* transa, const c
       }
     }
     else {
-      if (0 != ozaki) { /* consider threshold */
-        const size_t mk = (size_t)(*m) * (*k);
-        const size_t kn = (size_t)(*k) * (*n);
-        const size_t mn = (size_t)(*m) * (*n);
-        const size_t size = mk + kn + mn;
-        const size_t flops = (size_t)(*m) * (*n) * (*k) * 2;
-        const size_t bytes = sizeof(GEMM_REAL_TYPE) * size;
-        if ((bytes * LIBXS_MAX(gemm_threshold, 0)) <= flops) {
-          run_ozaki = ozaki;
-        }
-      }
+      if (0 != ozaki && gemm_eligible(*m, *n, *k)) run_ozaki = ozaki;
       if (0 != run_ozaki) {
-#if defined(__LIBXSTREAM)
-        if (NULL != ozaki_ocl_handle) {
-          OZAKI_GEMM_WRAPPER(gemm_oz_ocl_diff, GEMM_LABEL, 1)
+#if defined(OZAKI_TESTROOT) && defined(OZAKI_TEST_N) && GEMM_IS_DOUBLE
+        if (1 == run_ozaki) {
+          OZAKI_GEMM_WRAPPER(gemm_oz_test_diff, "OZTEST", 1)
         }
         else
 #endif
-          if (1 == run_ozaki) { /* slice-based LP-GEMM (Scheme 1, default) */
-#if defined(OZAKI_TESTROOT) && defined(OZAKI_TEST_N) && GEMM_IS_DOUBLE
-          OZAKI_GEMM_WRAPPER(gemm_oz_test_diff, "OZTEST", 1)
-#else
-          gemm_oz1(transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
-#endif
-        }
-        else { /* CRT-based LP-GEMM (Scheme 2) */
-          gemm_oz2(transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+        {
+          OZAKI_GEMM_WRAPPER(gemm_oz_diff, GEMM_LABEL, 1)
         }
       }
       else { /* only run original GEMM right away */
@@ -376,16 +295,12 @@ OZAKI_API_INTERN LIBXS_ATTRIBUTE_WEAK void GEMM_WRAP(const char* transa, const c
           }
           LIBXS_ATOMIC_RELEASE(&gemm_lock, LIBXS_ATOMIC_LOCKORDER);
         }
-#if defined(__LIBXSTREAM)
         /**
-         * Invalidate cache entries matching output C: the CPU path just wrote C,
-         * so any cached preprocessed data keyed by C's pointer is now stale
+         * Invalidate what a device retained of C: the original GEMM just wrote C,
+         * so anything preprocessed and keyed by C's pointer is now stale
          * (C's address may be reused as A or B in a subsequent GEMM call).
          */
-        if (NULL != ozaki_ocl_handle) {
-          ozaki_ocl_invalidate_cache(ozaki_ocl_handle, c, c);
-        }
-#endif
+        libxs_ozaki_invalidate(ozaki_handle, c, c);
       }
     }
   }

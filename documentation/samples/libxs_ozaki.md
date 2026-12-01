@@ -3,7 +3,10 @@
 Intercepts DGEMM, SGEMM, ZGEMM, and CGEMM at link time, replacing
 them with low-precision Ozaki schemes (mantissa slicing or CRT). Real
 GEMM calls go through the selected scheme; complex GEMM (ZGEMM/CGEMM)
-is mapped to real GEMM internally.
+is mapped to real GEMM internally. The schemes are LIBXS' Ozaki
+(`libxs/libxs_ozaki.h`, see `documentation/libxs_ozaki.md`), and this
+sample is its driver: the variables below configure it, check its
+accuracy against the original BLAS, and print its statistics.
 
 ## Build
 
@@ -19,11 +22,9 @@ leaves it out (default: `OCL=2`). BLAS is linked multi-threaded
 (`BLAS=2`) by default, or sequential (`BLAS=1`) with `make OMP=0`.
 
 `make LIBXSMM=1` puts LIBXSMM's int8 kernels ahead of the built-in
-VNNI/AMX kernels; `OZAKI_XSMM=0` returns to the built-in kernels at
-runtime. It needs a built sibling `libxsmm` directory. `make DNNL=1`
-(with `DNNLROOT` set) runs Scheme-1 int8 GEMMs through oneDNN, and
-`make TESTROOT=<path>` compiles in external test code (see
-`TESTROOT.md` in this directory).
+VNNI/AMX kernels; `LIBXS_OZAKI_XSMM=0` returns to the built-in kernels at
+runtime. It needs a built sibling `libxsmm` directory. `make TESTROOT=<path>`
+compiles in external test code (see `TESTROOT.md` in this directory).
 
 ## Link-Time Interception
 
@@ -71,11 +72,11 @@ and `cgemm-*.x` drivers call ZGEMM and CGEMM.
 | OZAKI           | 3         | 0=bypass (BLAS), 1=mantissa slicing, 2=CRT, 3=adaptive            |
 | OZAKI_COMPLEX   | (auto)    | Complex dispatch: 0=BLAS, 1=CPU, 2=GPU+fallback, 3=BLAS, with real GEMMs issued inside it kept on BLAS. Auto: 0 if OZAKI=0, else 2 |
 | OZAKI_N         | (auto)    | Slices (Sch.1: fp64=8, fp32=4) or moduli (Sch.2: fp64=16, fp32=9) |
-| OZAKI_AMX       | (auto)    | CPU: 0=VNNI, 1=AMX. Auto: AMX for Sch.1, for Sch.2 above a size threshold |
-| OZAKI_XSMM      | 1         | With `make LIBXSMM=1`: 0=built-in int8 kernels, 1=LIBXSMM         |
+| LIBXS_OZAKI_AMX | (auto)    | CPU: 0=VNNI, 1=AMX. Auto: AMX for Sch.1, for Sch.2 above a size threshold |
+| LIBXS_OZAKI_XSMM | 1        | With LIBXSMM linked: 0=built-in int8 kernels, 1=LIBXSMM           |
 
 OZAKI=3 (the default) selects the scheme automatically. On the CPU, it
-is Scheme 1 where AMX is available (unless OZAKI_AMX=0), and Scheme 2
+is Scheme 1 where AMX is available (unless LIBXS_OZAKI_AMX=0), and Scheme 2
 otherwise. On the GPU, LIBXSTREAM selects the scheme per call. An
 explicit OZAKI applies to both.
 
@@ -93,8 +94,8 @@ Keep threads bound as above; unbound threads are slower.
 
 | Variable          | Default   | Description                                                      |
 |-------------------|-----------|------------------------------------------------------------------|
-| OZAKI_FLAGS       | (auto)    | Sch.1: 3=triangular and symmetrized, 0=full S^2 square (other values are ignored). Auto: 3 below OZAKI_SYM_XOVER, else 0 |
-| OZAKI_SYM_XOVER   | 2048      | Largest of M, N, K from which auto OZAKI_FLAGS selects 0         |
+| OZAKI_FLAGS       | (auto)    | Sch.1: 3=triangular and symmetrized, 0=full S^2 square (other values are ignored). Auto: 3 below LIBXS_OZAKI_SYM_XOVER, else 0 |
+| LIBXS_OZAKI_SYM_XOVER | 2048  | Largest of M, N, K from which auto OZAKI_FLAGS selects 0         |
 | OZAKI_TRIM        | 0         | Levels to trim (0=default); positive values lose accuracy, negative values add precision |
 | OZAKI_MAXK        | 32768     | Max K per preprocessing pass (0=full K in one pass)              |
 | OZAKI_THRESHOLD   | 12        | Intensity threshold (debug build: 0). Bypass when flops/(bytes\*thr)<1. 0=always |
@@ -151,7 +152,7 @@ and 3 or more (or a negative value) prints everything.
 | EVIL         | 0         | Adversarial exponent-span test (see below)                         |
 | TAME         | 0         | Keep n mantissa bits and clear the rest (see below)                |
 | SCALE        | 0         | Multiply A and B by 2^n after generation                           |
-| OZAKI_DECAY  | 0         | Decay diagnostic + K-permutation (0-4, see below)                  |
+| LIBXS_OZAKI_DECAY | 0    | Decay diagnostic + K-permutation (0-4, see below)                  |
 | GEMM_HOSTMEM | 0         | Operands from LIBXSTREAM (page-locked) instead of `malloc`         |
 
 By default, operands are allocated with `malloc`, and no device is
@@ -210,7 +211,7 @@ set, and `GRADE=1` then also fails the run on the compensated grade
 and the timed calls. The cost is O(nNK) per replayed call on the
 host, hence a few rows suit large sizes.
 
-### Decay Diagnostic and K-Permutation (OZAKI_DECAY)
+### Decay Diagnostic and K-Permutation (LIBXS_OZAKI_DECAY)
 
 Controls K-dimension row reordering for smoothness and the
 forward-difference decay diagnostic. Values map to libxs_sort_t:
@@ -258,7 +259,7 @@ OZAKI=3 ./dgemm-wrap.x 4096                             # adaptive scheme select
 EVIL=512 ./dgemm-wrap.x 1024                            # accuracy grading (wide exponent span)
 EVIL=1 ./dgemm-wrap.x 1024                              # narrow exponent span
 EVIL=-52 ./dgemm-wrap.x 1024                            # per-element exponent span
-OZAKI_DECAY=1 OZAKI=1 ./dgemm-wrap.x 256                # decay diagnostic (no reorder)
-OZAKI_DECAY=2 OZAKI=1 ./dgemm-wrap.x 256                # sort by norm + decay diagnostic
-OZAKI_DECAY=4 OZAKI=1 ./dgemm-wrap.x 256                # greedy NN + decay diagnostic
+LIBXS_OZAKI_DECAY=1 OZAKI=1 ./dgemm-wrap.x 256                # decay diagnostic (no reorder)
+LIBXS_OZAKI_DECAY=2 OZAKI=1 ./dgemm-wrap.x 256                # sort by norm + decay diagnostic
+LIBXS_OZAKI_DECAY=4 OZAKI=1 ./dgemm-wrap.x 256                # greedy NN + decay diagnostic
 ```

@@ -62,6 +62,7 @@ nav:
   - Sync: libxs_sync.md
   - GEMM: libxs_gemm.md
   - SYRK: libxs_syrk.md
+  - Ozaki: libxs_ozaki.md
   - TAS: libxs_tas.md
   - Math: libxs_math.md
   - Hash: libxs_hash.md

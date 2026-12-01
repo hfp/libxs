@@ -277,10 +277,11 @@ OZAKI_API_INTERN void gemm_oz_test_diff(const char* transa, const char* transb,
     if (NULL != c_ref) memcpy(c_ref, c, c_size);
   }
 
-  { const int saved_verbose = ozaki_verbose;
-    ozaki_verbose = 0;
-    gemm_oz1(transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
-    ozaki_verbose = saved_verbose;
+  if (EXIT_SUCCESS != libxs_ozaki_gemm(ozaki_handle, LIBXS_DATATYPE(GEMM_REAL_TYPE), *transa, *transb,
+    (int)M, (int)N_, (int)K, alpha, a, (int)*lda, b, (int)*ldb, beta, c, (int)*ldc))
+  {
+    if (NULL != gemm_original) gemm_original(transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    else GEMM_REAL(transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
   }
 
   if (NULL != c_ref && K <= OZAKI_TEST_N) {

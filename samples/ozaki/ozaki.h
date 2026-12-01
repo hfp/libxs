@@ -8,97 +8,11 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 #include "gemm.h"
-#include <libxs/libxs_hist.h>
+#include <libxs/libxs_ozaki.h>
 #include <libxs/libxs_malloc.h>
-#include <libxs/libxs_timer.h>
 #include <libxs/libxs_sync.h>
-#include <libxs/libxs_perm.h>
-#include <libxs/libxs_mhd.h>
-#include <libxs/libxs_mem.h>
-#if defined(__DNNL)
-# include <oneapi/dnnl/dnnl.h>
-#endif
 #if defined(__LIBXSMM)
-# include <libxsmm.h>
-#endif
-
-#if GEMM_IS_DOUBLE
-# define OZ_MANT_BITS 52
-# define OZ_EXP_BIAS 1023
-#else /* single-precision */
-# define OZ_MANT_BITS 23
-# define OZ_EXP_BIAS 127
-#endif
-#define OZ_BIAS_PLUS_MANT (OZ_EXP_BIAS + OZ_MANT_BITS)
-#define OZ_EXP_MASK (2U * OZ_EXP_BIAS + 1U)
-
-#if !defined(BLOCK_M)
-# define BLOCK_M 16
-#endif
-#if !defined(BLOCK_N)
-# define BLOCK_N 16
-#endif
-#if !defined(BLOCK_K)
-# define BLOCK_K 16
-#endif
-#if !defined(K_GRP)
-# define K_GRP 32768
-#endif
-
-#if !defined(MAX_NSLICES)
-# if GEMM_IS_DOUBLE
-#   define MAX_NSLICES 16
-# else
-#   define MAX_NSLICES 8
-# endif
-#endif
-#if !defined(NSLICES_DEFAULT)
-# if GEMM_IS_DOUBLE
-#   define NSLICES_DEFAULT 8
-# else
-#   define NSLICES_DEFAULT 4
-# endif
-#endif
-
-/**
- * Runtime flag-set controlling the Ozaki scheme 1 (OZAKI_FLAGS env var).
- * Bit 0 (1): TRIANGULAR  - iterate upper triangle of slice-pair matrix
- * Bit 1 (2): SYMMETRIZE  - compute mirror D(sb,sa) for off-diagonal pairs
- *
- * Only 0 and 3 are correct. TRIANGULAR alone never visits the pairs below
- * the diagonal and drops their contribution; SYMMETRIZE alone visits every
- * pair and then adds the mirror, counting the off-diagonal ones twice. A
- * value of 1 or 2 is therefore refused rather than obeyed.
- *
- * The trim parameter (OZAKI_TRIM env var) drops the T least significant
- * diagonals: pairs with sa + sb > 2*(S-1) - T are skipped. Default 0
- * means exact (all pairs). Each dropped diagonal loses ~7 bits.
- */
-#define OZ1_TRIANGULAR 1
-#define OZ1_SYMMETRIZE 2
-#define OZ1_DEFAULT (OZ1_TRIANGULAR | OZ1_SYMMETRIZE)
-/**
- * Size at or above which OZ1_DEFAULT stops paying, so the full S^2 loop is
- * used instead. Both settings compute the same GEMMs; the triangular form
- * halves loop iterations and accumulation traffic but pairs a swapped-index
- * GEMM with each mirror, which disturbs the access pattern that tile-first
- * accumulation depends on. That trade only wins where the datapath is not
- * already compute-bound, which is small problems. Measured end-to-end, the
- * sign of the effect flips between 1024 and 2048 on every device tried, so
- * a size test needs no device knowledge. Override with OZAKI_SYM_XOVER.
- *
- * The test is strict, so this names the first size that takes the full loop:
- * 1024 still wants the triangular form on every device measured (1.02 to
- * 1.27), and 2048 is where it stops paying.
- */
-#define OZ1_XOVER_DEFAULT 2048
-
-#if GEMM_IS_DOUBLE
-# define OZ2_NMODULI_MAX 20
-# define OZ2_NMODULI_DEFAULT 16
-#else /* single-precision */
-# define OZ2_NMODULI_MAX 12
-# define OZ2_NMODULI_DEFAULT 9
+# include <libxsmm.h> /* LIBXSMM's int8 kernels (libxs_ozaki_create) */
 #endif
 
 /**
@@ -116,9 +30,6 @@
     DIFF_FN(transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc, &diff_); \
     ozaki_post_diff(GEMM_ARGPASS, LABEL, NCOMP, &diff_); \
   }
-
-/* Schedule eventually impacting run-to-run reproducible results */
-#define OZAKI_OMP_SCHEDULE schedule(static)
 
 /* Wrap/real symbol definitions for real GEMM */
 #define GEMM_WRAP LIBXS_CONCATENATE(__wrap_, GEMM)
@@ -141,11 +52,10 @@
 #define gemm_lock LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_lock)
 #define ozaki_verbose LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_verbose)
 #define ozaki LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki)
+#define ozaki_handle LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_handle)
 #define ozaki_complex LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_complex)
-#define ozaki_maxk LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_maxk)
 #define ozaki_n LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_n)
 #define ozaki_flags LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_flags)
-#define ozaki_sym_xover LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_sym_xover)
 #define ozaki_trim LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_trim)
 #define ozaki_stat LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_stat)
 #define ozaki_dump LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_dump)
@@ -153,108 +63,23 @@
 #define ozaki_idx LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_idx)
 #define ozaki_eps LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_eps)
 #define ozaki_rsq LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_rsq)
-#define ozaki_target_arch LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_tarch)
-#define ozaki_amx LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_amx)
-#define gemm_oz1 LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_oz1)
-#define gemm_oz2 LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_oz2)
-#define ozaki_decay LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_decay)
 #define gemm_init LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_init)
 #define gemm_threshold LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_threshold)
-/* gemm_dump_inhibit: not precision-prefixed (like gemm_nozaki) */
+#define gemm_eligible LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_eligible)
+#define gemm_oz_diff LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_oz_diff)
 #define gemm_dump_matrices LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_dump_mhd)
-#define gemm_complex LIBXS_CPREFIX(GEMM_REAL_TYPE, gemm_complex)
 #define gemm_signal_handler LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_signal_handler)
 #define gemm_atexit LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_atexit)
 #define gemm_pool LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_pool)
-/* helpers whose code depends on the precision, even if their signature does not */
-#define ozaki_flags_eff LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_flags_eff)
 #define ozaki_post_diff LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_post_diff)
-#define ozaki_extract_ieee LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_extract_ieee)
-#define ozaki_gemm_s8s8s32 LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_gemm_s8s8s32)
-#define ozaki_gemm_s8s8s32_fused LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_gemm_s8s8s32_fused)
-#define ozaki_gemm_s8s8s32_packed LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_gemm_s8s8s32_packed)
-#define ozaki_gemm_s8s8s32_packed_fused LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_gemm_s8s8s32_packed_fused)
 #define ozaki_diff_exceeds LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_diff_exceeds)
 #define ozaki_diff_reference LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_diff_reference)
-#if defined(__LIBXSTREAM)
-# define ozaki_ocl_handle LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_ocl_handle)
-# define gemm_oz_ocl_diff LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_oz_ocl_diff)
-#endif
-#if defined(__LIBXSMM)
-# define ozaki_xsmm LIBXS_TPREFIX(GEMM_REAL_TYPE, ozaki_xsmm)
-#endif
-
-/**
- * Scalar int8 GEMM fallback: C[M,N] += A[M,K] * B'[N,K] via per-element
- * dot product. Used for edge tiles where N < BLOCK_N (panel path not
- * applicable). Auto-vectorizable inner loop.
- */
-#define OZAKI_GEMM_INT8_BODY(ELEM_T, DOT_FN) \
-  { \
-    GEMM_INT_TYPE mi, nj, kb; \
-    LIBXS_ASSERT('N' == transa || 'n' == transa); \
-    LIBXS_ASSERT('T' == transb || 't' == transb); \
-    LIBXS_ASSERT(0 == (K % BLOCK_K)); \
-    LIBXS_UNUSED(transa); \
-    LIBXS_UNUSED(transb); \
-    LIBXS_PRAGMA_LOOP_COUNT(1, BLOCK_M, BLOCK_M) \
-    for (mi = 0; mi < M; ++mi) { \
-      int32_t* const crow = c + mi * ldc; \
-      const ELEM_T* const arow = a + mi * lda; \
-      if (0 == beta) { \
-        LIBXS_PRAGMA_LOOP_COUNT(1, BLOCK_N, BLOCK_N) \
-        for (nj = 0; nj < N; ++nj) crow[nj] = 0; \
-      } \
-      for (kb = 0; kb < K; kb += BLOCK_K) { \
-        const ELEM_T* const ak = arow + kb; \
-        LIBXS_PRAGMA_LOOP_COUNT(1, BLOCK_N, BLOCK_N) \
-        for (nj = 0; nj < N; ++nj) { \
-          crow[nj] += DOT_FN(ak, b + nj * ldb + kb); \
-        } \
-      } \
-    } \
-  }
-
-#if defined(LIBXS_INTRINSICS_AVX512) && 16 == BLOCK_N && (16 == BLOCK_K || 32 == BLOCK_K || 64 == BLOCK_K)
-# define OZAKI_GATHER_VIDX(LDB) \
-    _mm512_mullo_epi32( \
-      _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), \
-      _mm512_set1_epi32((int)(LDB)))
-
-# define OZAKI_REFORMAT_B_IMPL(VIDX, B, KB, N, BUF, KCHUNK) \
-    do { \
-      int rf_kk_; \
-      for (rf_kk_ = 0; rf_kk_ < (KCHUNK); rf_kk_ += 4) { \
-        _mm512_store_si512((__m512i*)((BUF) + (rf_kk_ >> 2) * (N)), \
-          _mm512_i32gather_epi32(VIDX, (const char*)(B) + (KB) + rf_kk_, 1)); \
-      } \
-    } while (0)
-
-# define OZAKI_REFORMAT_B_XOR_IMPL(VIDX, B, KB, N, BUF, KCHUNK) \
-    do { \
-      const __m512i rf_xor_ = _mm512_set1_epi32((int32_t)0x80808080); \
-      int rf_kk_; \
-      for (rf_kk_ = 0; rf_kk_ < (KCHUNK); rf_kk_ += 4) { \
-        _mm512_store_si512((__m512i*)((BUF) + (rf_kk_ >> 2) * (N)), \
-          _mm512_xor_si512(_mm512_i32gather_epi32(VIDX, (const char*)(B) + (KB) + rf_kk_, 1), rf_xor_)); \
-      } \
-    } while (0)
-#endif
 
 
 /** Function type for complex GEMM (precision-specific). */
 LIBXS_EXTERN_C typedef void (*zgemm_function_t)(GEMM_ARGDECL);
 
 extern LIBXS_TLS int gemm_nozaki; /* not precision-prefixed: bypass must cover all precisions */
-extern LIBXS_TLS int gemm_dump_inhibit;
-
-#if defined(__LIBXSMM)
-/** LIBXSMM int8 kernels for one K extent: full and edge row tiles, indexed by beta (0 or 1). */
-typedef struct ozaki_xsmm_t {
-  libxsmm_gemmfunction full[2], edge[2];
-  int pf; /* VNNI pack factor of the target */
-} ozaki_xsmm_t;
-#endif
 
 /** Function prototypes for wrapped / real / public GEMM and complex GEMM. */
 OZAKI_API_INTERN void GEMM_WRAP(GEMM_ARGDECL);
@@ -262,13 +87,6 @@ OZAKI_API_INTERN void GEMM_REAL(GEMM_ARGDECL);
 OZAKI_API_INTERN void ZGEMM_WRAP(GEMM_ARGDECL);
 OZAKI_API_INTERN void ZGEMM_REAL(GEMM_ARGDECL);
 OZAKI_API void ZGEMM(GEMM_ARGDECL);
-
-/** Function prototype for GEMM using low-precision (Ozaki scheme 1). */
-OZAKI_API void gemm_oz1(GEMM_ARGDECL);
-/** Function prototype for GEMM using CRT modular arithmetic (Ozaki scheme 2). */
-OZAKI_API void gemm_oz2(GEMM_ARGDECL);
-/** Complex GEMM implementation (internal). */
-OZAKI_API_INTERN void gemm_complex(GEMM_ARGDECL);
 
 #if defined(OZAKI_TESTROOT) && defined(OZAKI_TEST_N) && GEMM_IS_DOUBLE
 #define gemm_oz_test_diff LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_oz_test_diff)
@@ -278,638 +96,38 @@ OZAKI_API_INTERN void gemm_oz_test_diff(GEMM_ARGDECL, libxs_matdiff_t* diff);
 OZAKI_APIVAR_PUBLIC(gemm_function_t gemm_original);
 OZAKI_APIVAR_PUBLIC(int ozaki);
 OZAKI_APIVAR_PUBLIC(int ozaki_complex);
-OZAKI_APIVAR_PUBLIC(int ozaki_maxk);
 OZAKI_APIVAR_PUBLIC(int ozaki_verbose);
 OZAKI_APIVAR_PUBLIC(int ozaki_stat);
 
+OZAKI_APIVAR_PRIVATE(libxs_ozaki_t* ozaki_handle);
 OZAKI_APIVAR_PRIVATE(volatile LIBXS_ATOMIC_LOCKTYPE gemm_lock);
 OZAKI_APIVAR_PRIVATE(zgemm_function_t zgemm_original);
 OZAKI_APIVAR_PRIVATE(libxs_malloc_pool_t* gemm_pool);
-OZAKI_APIVAR_PRIVATE(int ozaki_target_arch);
-OZAKI_APIVAR_PRIVATE(int ozaki_amx);
 OZAKI_APIVAR_PRIVATE(int ozaki_idx);
 OZAKI_APIVAR_PRIVATE(double ozaki_eps);
 OZAKI_APIVAR_PRIVATE(double ozaki_rsq);
+OZAKI_APIVAR_PRIVATE(int ozaki_n);
 OZAKI_APIVAR_PRIVATE(int ozaki_flags);
-OZAKI_APIVAR_PRIVATE(int ozaki_sym_xover);
 OZAKI_APIVAR_PRIVATE(int ozaki_trim);
 OZAKI_APIVAR_PRIVATE(int ozaki_dump);
 OZAKI_APIVAR_PRIVATE(int ozaki_exit);
-OZAKI_APIVAR_PRIVATE(int ozaki_n);
-OZAKI_APIVAR_PRIVATE(int ozaki_decay);
 OZAKI_APIVAR_PRIVATE(int gemm_threshold);
-#if defined(__LIBXSMM)
-OZAKI_APIVAR_PRIVATE(int ozaki_xsmm);
-#endif
 
 OZAKI_API_INTERN void gemm_init(void);
 
-LIBXS_INLINE int ozaki_count_pairs(int nslices, int co, int flags)
-{
-  int sa, n = 0;
-  for (sa = 0; sa < nslices && sa <= co; ++sa) {
-    const int sb_start = (0 != (flags & OZ1_TRIANGULAR)) ? sa : 0;
-    const int sb_end = nslices < (co + 1 - sa) ? nslices : (co + 1 - sa);
-    int sb;
-    for (sb = sb_start; sb < sb_end; ++sb) {
-      ++n;
-      if (0 != (flags & OZ1_SYMMETRIZE) && sa != sb) ++n;
-    }
-  }
-  return n;
-}
-
-/**
- * Effective scheme-1 flags for one call. Decided per call and never cached:
- * a process reached through LD_PRELOAD sees a mix of sizes, so a value fixed
- * at the first call would follow whichever GEMM happened to arrive first.
- * An explicit OZAKI_FLAGS wins, which is what makes the sweep measurable.
- */
-LIBXS_INLINE int ozaki_flags_eff(GEMM_INT_TYPE m, GEMM_INT_TYPE n, GEMM_INT_TYPE k)
-{
-  int result = ozaki_flags;
-  if (0 > result) { /* auto: OZAKI_FLAGS unset */
-    const GEMM_INT_TYPE largest = LIBXS_MAX(LIBXS_MAX(m, n), k);
-    result = (largest < ozaki_sym_xover ? OZ1_DEFAULT : 0);
-  }
-  return result;
-}
-
-
-LIBXS_INLINE void ozaki_post_diff(GEMM_ARGDECL, const char* label, size_t ncomponents, libxs_matdiff_t* diff);
-
 #if defined(__LIBXSTREAM)
-/** Opaque OpenCL handle (bridge to LIBXSTREAM Ozaki). */
-OZAKI_APIVAR_PRIVATE(void* ozaki_ocl_handle);
-void* ozaki_ocl_create(int use_double, int kind, int verbosity, int tm, int tn, int ndecomp, int ozflags, int oztrim, int ozgroups,
-  int maxk);
-void ozaki_ocl_release(void* handle);
-int ozaki_ocl_gemm(void* handle, char transa, char transb, int M, int N, int K, double alpha, const void* a, int lda, const void* b,
-  int ldb, double beta, void* c, int ldc);
-int ozaki_ocl_gemm_complex(void* handle, char transa, char transb, int M, int N, int K, const double* alpha, const void* a, int lda,
-  const void* b, int ldb, const double* beta, void* c, int ldc);
-int ozaki_ocl_supports_gemm_complex(void* handle);
-void ozaki_ocl_invalidate_cache(void* handle, const void* a, const void* b);
+/** Device by LIBXSTREAM's Ozaki (ozaki_ocl.c); complex_mode is OZAKI_COMPLEX. */
+int ozaki_ocl_device(const libxs_ozaki_config_t* config, int use_double, int complex_mode, libxs_ozaki_device_t* device);
 void ozaki_ocl_finalize(void);
 #endif
 
-/* Scalar int8 dot product fallback (auto-vectorizable). */
-LIBXS_INLINE int32_t ozaki_dot_i8_sw(const int8_t a[BLOCK_K], const int8_t b[BLOCK_K])
+
+/** Whether a GEMM has the arithmetic intensity (OZAKI_THRESHOLD) to be worth emulating. */
+LIBXS_INLINE int gemm_eligible(GEMM_INT_TYPE m, GEMM_INT_TYPE n, GEMM_INT_TYPE k)
 {
-  int32_t dot = 0;
-  int kk;
-  for (kk = 0; kk < BLOCK_K; ++kk) {
-    dot += (int32_t)a[kk] * (int32_t)b[kk];
-  }
-  return dot;
-}
-
-/* Scalar u8 dot product fallback (auto-vectorizable). */
-LIBXS_INLINE int32_t ozaki_dot_u8_sw(const uint8_t a[BLOCK_K], const uint8_t b[BLOCK_K])
-{
-  int32_t dot = 0;
-  int kk;
-  for (kk = 0; kk < BLOCK_K; ++kk) {
-    dot += (int32_t)a[kk] * (int32_t)b[kk];
-  }
-  return dot;
-}
-
-
-/**
- * Panel GEMM kernels: accumulate N=16 output columns simultaneously
- * using broadcast-A + VNNI dot-product-accumulate (no horizontal
- * reduction). B is reformatted to VNNI dword packing on the fly:
- * b_vnni[K/4][16] where each int32 holds 4 consecutive K-bytes
- * from one B column. This layout matches AMX tile-B format.
- */
-#if defined(LIBXS_INTRINSICS_AVX512) && 16 == BLOCK_N && (16 == BLOCK_K || 32 == BLOCK_K || 64 == BLOCK_K)
-
-/* B (BLOCK_N columns at stride LDB) as dwords of 4 values for BLOCK_K values at KB, i.e., the VNNI panel layout */
-LIBXS_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512) void ozaki_reformat_b(const void* b, GEMM_INT_TYPE ldb, GEMM_INT_TYPE kb,
-  int32_t* buf)
-{
-  const __m512i vidx = OZAKI_GATHER_VIDX(ldb);
-  OZAKI_REFORMAT_B_IMPL(vidx, b, kb, BLOCK_N, buf, BLOCK_K);
-}
-
-/* s8*s8 panel via DPBSSD (AVX-VNNI-INT8, 512-bit EVEX). */
-# if (LIBXS_X86_AVX512_INT8 <= LIBXS_MAX_STATIC_TARGET_ARCH)
-LIBXS_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_INT8) void ozaki_panel_i8_bssd(GEMM_INT_TYPE M, GEMM_INT_TYPE N, GEMM_INT_TYPE K,
-  const int8_t* a, GEMM_INT_TYPE lda, const int32_t* b, GEMM_INT_TYPE ldb, int beta, int32_t* c, GEMM_INT_TYPE ldc)
-{
-  __m512i acc[BLOCK_M];
-  GEMM_INT_TYPE mi, kb;
-  int kk;
-  for (mi = 0; mi < M; ++mi) {
-    acc[mi] = (0 != beta) ? _mm512_loadu_si512((__m512i*)(c + mi * ldc)) : _mm512_setzero_si512();
-  }
-  for (kb = 0; kb < K; kb += BLOCK_K) {
-    for (kk = 0; kk < BLOCK_K; kk += 4) {
-      const __m512i vb = _mm512_load_si512((const __m512i*)(b + ((kb + kk) >> 2) * ldb));
-      LIBXS_PRAGMA_LOOP_COUNT(1, BLOCK_M, BLOCK_M)
-      for (mi = 0; mi < M; ++mi) {
-        const __m512i va = _mm512_set1_epi32(*(const int32_t*)(a + (long)mi * lda + kb + kk));
-        acc[mi] = _mm512_dpbssd_epi32(acc[mi], va, vb);
-      }
-    }
-  }
-  for (mi = 0; mi < M; ++mi) {
-    _mm512_storeu_si512((__m512i*)(c + mi * ldc), acc[mi]);
-  }
-}
-
-LIBXS_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_INT8) void ozaki_panel_i8_bssd_fused(GEMM_INT_TYPE M, GEMM_INT_TYPE N,
-  GEMM_INT_TYPE K, const int8_t* a1, GEMM_INT_TYPE lda1, const int32_t* b1, GEMM_INT_TYPE ldb1,
-  const int8_t* a2, GEMM_INT_TYPE lda2, const int32_t* b2, GEMM_INT_TYPE ldb2,
-  int beta, int32_t* c, GEMM_INT_TYPE ldc)
-{
-  __m512i acc[BLOCK_M];
-  GEMM_INT_TYPE mi, kb;
-  int kk;
-  for (mi = 0; mi < M; ++mi) {
-    acc[mi] = (0 != beta) ? _mm512_loadu_si512((__m512i*)(c + mi * ldc)) : _mm512_setzero_si512();
-  }
-  for (kb = 0; kb < K; kb += BLOCK_K) {
-    for (kk = 0; kk < BLOCK_K; kk += 4) {
-      const __m512i vb1 = _mm512_load_si512((const __m512i*)(b1 + ((kb + kk) >> 2) * ldb1));
-      const __m512i vb2 = _mm512_load_si512((const __m512i*)(b2 + ((kb + kk) >> 2) * ldb2));
-      LIBXS_PRAGMA_LOOP_COUNT(1, BLOCK_M, BLOCK_M)
-      for (mi = 0; mi < M; ++mi) {
-        const __m512i va1 = _mm512_set1_epi32(*(const int32_t*)(a1 + (long)mi * lda1 + kb + kk));
-        const __m512i va2 = _mm512_set1_epi32(*(const int32_t*)(a2 + (long)mi * lda2 + kb + kk));
-        acc[mi] = _mm512_dpbssd_epi32(acc[mi], va1, vb1);
-        acc[mi] = _mm512_dpbssd_epi32(acc[mi], va2, vb2);
-      }
-    }
-  }
-  for (mi = 0; mi < M; ++mi) {
-    _mm512_storeu_si512((__m512i*)(c + mi * ldc), acc[mi]);
-  }
-}
-# endif /* AVX512_INT8 panel i8 */
-
-
-/**
- * s8*s8 panel via DPBUSD with bias correction (base AVX-512 VNNI).
- * DPBUSD computes u8*s8; XOR A with 0x80 converts s8 to u8, then
- * subtract 128 * column_sum(B) to correct. Column sum is computed
- * once across all K using DPBUSD(ones, B).
- */
-LIBXS_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512) void ozaki_panel_i8_vnni(GEMM_INT_TYPE M, GEMM_INT_TYPE N, GEMM_INT_TYPE K,
-  const int8_t* a, GEMM_INT_TYPE lda, const int32_t* b, GEMM_INT_TYPE ldb, int beta, int32_t* c, GEMM_INT_TYPE ldc)
-{
-  const __m512i bias = _mm512_set1_epi32((int32_t)0x80808080);
-  const __m512i ones = _mm512_set1_epi32(0x01010101);
-  __m512i acc[BLOCK_M];
-  __m512i bsum = _mm512_setzero_si512();
-  GEMM_INT_TYPE mi, kb;
-  int kk;
-  for (mi = 0; mi < M; ++mi) {
-    acc[mi] = (0 != beta) ? _mm512_loadu_si512((__m512i*)(c + mi * ldc)) : _mm512_setzero_si512();
-  }
-  for (kb = 0; kb < K; kb += BLOCK_K) {
-    for (kk = 0; kk < BLOCK_K; kk += 4) {
-      const __m512i vb = _mm512_load_si512((const __m512i*)(b + ((kb + kk) >> 2) * ldb));
-      bsum = _mm512_dpbusd_epi32(bsum, ones, vb);
-      LIBXS_PRAGMA_LOOP_COUNT(1, BLOCK_M, BLOCK_M)
-      for (mi = 0; mi < M; ++mi) {
-        const __m512i va = _mm512_xor_si512(_mm512_set1_epi32(*(const int32_t*)(a + (long)mi * lda + kb + kk)), bias);
-        acc[mi] = _mm512_dpbusd_epi32(acc[mi], va, vb);
-      }
-    }
-  }
-  {
-    const __m512i correction = _mm512_mullo_epi32(_mm512_set1_epi32(128), bsum);
-    for (mi = 0; mi < M; ++mi) {
-      acc[mi] = _mm512_sub_epi32(acc[mi], correction);
-      _mm512_storeu_si512((__m512i*)(c + mi * ldc), acc[mi]);
-    }
-  }
-}
-
-LIBXS_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512) void ozaki_panel_i8_vnni_fused(GEMM_INT_TYPE M, GEMM_INT_TYPE N, GEMM_INT_TYPE K,
-  const int8_t* a1, GEMM_INT_TYPE lda1, const int32_t* b1, GEMM_INT_TYPE ldb1,
-  const int8_t* a2, GEMM_INT_TYPE lda2, const int32_t* b2, GEMM_INT_TYPE ldb2,
-  int beta, int32_t* c, GEMM_INT_TYPE ldc)
-{
-  const __m512i bias = _mm512_set1_epi32((int32_t)0x80808080);
-  const __m512i ones = _mm512_set1_epi32(0x01010101);
-  __m512i acc[BLOCK_M];
-  __m512i bsum1 = _mm512_setzero_si512();
-  __m512i bsum2 = _mm512_setzero_si512();
-  GEMM_INT_TYPE mi, kb;
-  int kk;
-  for (mi = 0; mi < M; ++mi) {
-    acc[mi] = (0 != beta) ? _mm512_loadu_si512((__m512i*)(c + mi * ldc)) : _mm512_setzero_si512();
-  }
-  for (kb = 0; kb < K; kb += BLOCK_K) {
-    for (kk = 0; kk < BLOCK_K; kk += 4) {
-      const __m512i vb1 = _mm512_load_si512((const __m512i*)(b1 + ((kb + kk) >> 2) * ldb1));
-      const __m512i vb2 = _mm512_load_si512((const __m512i*)(b2 + ((kb + kk) >> 2) * ldb2));
-      bsum1 = _mm512_dpbusd_epi32(bsum1, ones, vb1);
-      bsum2 = _mm512_dpbusd_epi32(bsum2, ones, vb2);
-      LIBXS_PRAGMA_LOOP_COUNT(1, BLOCK_M, BLOCK_M)
-      for (mi = 0; mi < M; ++mi) {
-        const __m512i va1 = _mm512_xor_si512(_mm512_set1_epi32(*(const int32_t*)(a1 + (long)mi * lda1 + kb + kk)), bias);
-        const __m512i va2 = _mm512_xor_si512(_mm512_set1_epi32(*(const int32_t*)(a2 + (long)mi * lda2 + kb + kk)), bias);
-        acc[mi] = _mm512_dpbusd_epi32(acc[mi], va1, vb1);
-        acc[mi] = _mm512_dpbusd_epi32(acc[mi], va2, vb2);
-      }
-    }
-  }
-  {
-    const __m512i correction = _mm512_mullo_epi32(_mm512_set1_epi32(128),
-      _mm512_add_epi32(bsum1, bsum2));
-    for (mi = 0; mi < M; ++mi) {
-      acc[mi] = _mm512_sub_epi32(acc[mi], correction);
-      _mm512_storeu_si512((__m512i*)(c + mi * ldc), acc[mi]);
-    }
-  }
-}
-
-#endif /* LIBXS_INTRINSICS_AVX512 && BLOCK_N==16 && BLOCK_K valid */
-
-
-/**
- * AMX tile GEMM kernels: compute a 16x16 output tile via TDPBSSD.
- * A is loaded as M rows x 64 K-bytes per tile operation.
- * B is pre-packed VNNI: b_tile[16][16] int32 where each int32 packs
- * 4 consecutive K-bytes from one column (same as panel B format, but
- * 64 bytes deep = one full AMX tile-B).
- * A K-tail (K % 64, a multiple of 4) uses a second, shallower tile pair.
- */
-#if defined(LIBXS_INTRINSICS_AMX) && 16 == BLOCK_M && 16 == BLOCK_N
-
-# define OZAKI_AMX_TILE_C 0
-# define OZAKI_AMX_TILE_A 1
-# define OZAKI_AMX_TILE_B 2
-# define OZAKI_AMX_TILE_AT 3
-# define OZAKI_AMX_TILE_BT 4
-
-typedef struct {
-  uint8_t data[64];
-} ozaki_amx_tilecfg_t;
-
-LIBXS_INLINE void ozaki_amx_tilecfg_init(ozaki_amx_tilecfg_t* cfg, int m_rows, int k_tail)
-{
-  memset(cfg, 0, sizeof(*cfg));
-  cfg->data[0] = 1; /* palette_id */
-  /* tile C: m_rows x 64 colsb (16 int32 columns) */
-  *(uint16_t*)(cfg->data + 16 + OZAKI_AMX_TILE_C * 2) = 64;
-  cfg->data[48 + OZAKI_AMX_TILE_C] = (uint8_t)m_rows;
-  /* tile A: m_rows x 64 K-bytes */
-  *(uint16_t*)(cfg->data + 16 + OZAKI_AMX_TILE_A * 2) = 64;
-  cfg->data[48 + OZAKI_AMX_TILE_A] = (uint8_t)m_rows;
-  /* tile B: 16 rows (64 K-bytes / 4) x 64 colsb (16 columns, 4 bytes packed) */
-  *(uint16_t*)(cfg->data + 16 + OZAKI_AMX_TILE_B * 2) = 64;
-  cfg->data[48 + OZAKI_AMX_TILE_B] = 16;
-  if (0 < k_tail) {
-    *(uint16_t*)(cfg->data + 16 + OZAKI_AMX_TILE_AT * 2) = (uint16_t)k_tail;
-    cfg->data[48 + OZAKI_AMX_TILE_AT] = (uint8_t)m_rows;
-    *(uint16_t*)(cfg->data + 16 + OZAKI_AMX_TILE_BT * 2) = 64;
-    cfg->data[48 + OZAKI_AMX_TILE_BT] = (uint8_t)(k_tail / 4);
-  }
-}
-
-
-/** Tile config of the i8 panels: BLOCK_M rows and a K-tail pair of k_tail bytes, loaded once per thread. */
-LIBXS_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_AMX) void ozaki_amx_configure(int k_tail)
-{
-  ozaki_amx_tilecfg_t cfg;
-  ozaki_amx_tilecfg_init(&cfg, BLOCK_M, k_tail);
-  _tile_loadconfig(&cfg);
-}
-
-
-LIBXS_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_AMX) void ozaki_amx_release(void)
-{
-  _tile_release();
-}
-
-
-/** AMX s8*s8 panel via TDPBSSD: both operands signed, no bias correction; needs ozaki_amx_configure(K % 64). */
-LIBXS_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_AMX) void ozaki_panel_i8_amx(GEMM_INT_TYPE M, GEMM_INT_TYPE N, GEMM_INT_TYPE K,
-  const int8_t* a, GEMM_INT_TYPE lda, const int32_t* b, GEMM_INT_TYPE ldb, int beta, int32_t* c, GEMM_INT_TYPE ldc)
-{
-  const GEMM_INT_TYPE kfull = K & ~(GEMM_INT_TYPE)63;
-  const int b_stride = (int)ldb * (int)sizeof(int32_t);
-  const int c_stride = (int)ldc * (int)sizeof(int32_t);
-  GEMM_INT_TYPE kb;
-  LIBXS_ASSERT(BLOCK_M == M && N == BLOCK_N && 0 == (K % 4));
-  LIBXS_UNUSED(M);
-  LIBXS_UNUSED(N);
-
-  if (0 == beta) _tile_zero(OZAKI_AMX_TILE_C);
-  else _tile_loadd(OZAKI_AMX_TILE_C, c, c_stride);
-  for (kb = 0; kb < kfull; kb += 64) {
-    _tile_loadd(OZAKI_AMX_TILE_A, a + kb, (int)lda);
-    _tile_loadd(OZAKI_AMX_TILE_B, b + (kb / 4) * ldb, b_stride);
-    _tile_dpbssd(OZAKI_AMX_TILE_C, OZAKI_AMX_TILE_A, OZAKI_AMX_TILE_B);
-  }
-  if (kfull < K) {
-    _tile_loadd(OZAKI_AMX_TILE_AT, a + kfull, (int)lda);
-    _tile_loadd(OZAKI_AMX_TILE_BT, b + (kfull / 4) * ldb, b_stride);
-    _tile_dpbssd(OZAKI_AMX_TILE_C, OZAKI_AMX_TILE_AT, OZAKI_AMX_TILE_BT);
-  }
-  _tile_stored(OZAKI_AMX_TILE_C, c, c_stride);
-}
-
-
-/** Fused AMX s8*s8 panel: C = A1*B1 + A2*B2 via TDPBSSD into one C tile; needs ozaki_amx_configure(K % 64). */
-LIBXS_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_AMX) void ozaki_panel_i8_amx_fused(GEMM_INT_TYPE M, GEMM_INT_TYPE N,
-  GEMM_INT_TYPE K, const int8_t* a1, GEMM_INT_TYPE lda1, const int32_t* b1, GEMM_INT_TYPE ldb1,
-  const int8_t* a2, GEMM_INT_TYPE lda2, const int32_t* b2, GEMM_INT_TYPE ldb2,
-  int beta, int32_t* c, GEMM_INT_TYPE ldc)
-{
-  const GEMM_INT_TYPE kfull = K & ~(GEMM_INT_TYPE)63;
-  const int b1_stride = (int)ldb1 * (int)sizeof(int32_t);
-  const int b2_stride = (int)ldb2 * (int)sizeof(int32_t);
-  const int c_stride = (int)ldc * (int)sizeof(int32_t);
-  GEMM_INT_TYPE kb;
-  LIBXS_ASSERT(BLOCK_M == M && N == BLOCK_N && 0 == (K % 4));
-  LIBXS_UNUSED(M);
-  LIBXS_UNUSED(N);
-
-  if (0 == beta) _tile_zero(OZAKI_AMX_TILE_C);
-  else _tile_loadd(OZAKI_AMX_TILE_C, c, c_stride);
-  for (kb = 0; kb < kfull; kb += 64) {
-    _tile_loadd(OZAKI_AMX_TILE_A, a1 + kb, (int)lda1);
-    _tile_loadd(OZAKI_AMX_TILE_B, b1 + (kb / 4) * ldb1, b1_stride);
-    _tile_dpbssd(OZAKI_AMX_TILE_C, OZAKI_AMX_TILE_A, OZAKI_AMX_TILE_B);
-    _tile_loadd(OZAKI_AMX_TILE_A, a2 + kb, (int)lda2);
-    _tile_loadd(OZAKI_AMX_TILE_B, b2 + (kb / 4) * ldb2, b2_stride);
-    _tile_dpbssd(OZAKI_AMX_TILE_C, OZAKI_AMX_TILE_A, OZAKI_AMX_TILE_B);
-  }
-  if (kfull < K) {
-    _tile_loadd(OZAKI_AMX_TILE_AT, a1 + kfull, (int)lda1);
-    _tile_loadd(OZAKI_AMX_TILE_BT, b1 + (kfull / 4) * ldb1, b1_stride);
-    _tile_dpbssd(OZAKI_AMX_TILE_C, OZAKI_AMX_TILE_AT, OZAKI_AMX_TILE_BT);
-    _tile_loadd(OZAKI_AMX_TILE_AT, a2 + kfull, (int)lda2);
-    _tile_loadd(OZAKI_AMX_TILE_BT, b2 + (kfull / 4) * ldb2, b2_stride);
-    _tile_dpbssd(OZAKI_AMX_TILE_C, OZAKI_AMX_TILE_AT, OZAKI_AMX_TILE_BT);
-  }
-  _tile_stored(OZAKI_AMX_TILE_C, c, c_stride);
-}
-
-#endif /* LIBXS_INTRINSICS_AMX && BLOCK_M==16 && BLOCK_N==16 */
-
-
-/**
- * Dispatch helper: select BSSD (native int8) vs VNNI (base AVX-512).
- * Arguments are statement blocks (may contain do{}while(0) macros).
- */
-#if (LIBXS_X86_AVX512_INT8 <= LIBXS_STATIC_TARGET_ARCH) || (LIBXS_X86_AVX512_INT8 <= LIBXS_MAX_STATIC_TARGET_ARCH)
-# define OZAKI_DISPATCH_I8(BSSD_CALL, VNNI_CALL) \
-    if (LIBXS_X86_AVX512_INT8 <= ozaki_target_arch) { BSSD_CALL; } else { VNNI_CALL; }
-#else
-# define OZAKI_DISPATCH_I8(BSSD_CALL, VNNI_CALL) { VNNI_CALL; }
-#endif
-
-/* Non-zero if the 512-bit VNNI panels may execute (compile-time true if implied by the baseline). */
-#if (LIBXS_X86_AVX512 <= LIBXS_STATIC_TARGET_ARCH)
-# define OZAKI_VNNI512 1
-#else
-# define OZAKI_VNNI512 (LIBXS_X86_AVX512 <= ozaki_target_arch)
-#endif
-
-#if defined(__LIBXSMM)
-/**
- * LIBXSMM is column-major and sees a tile as C'[BLOCK_N,n] = B'*A': our B is its A operand,
- * which int8 accepts only in VNNI layout (no TRANS_A form), and our A is its B operand as-is.
- */
-LIBXS_INLINE libxsmm_gemmfunction ozaki_xsmm_dispatch(libxsmm_datatype dtype, GEMM_INT_TYPE n, GEMM_INT_TYPE k,
-  GEMM_INT_TYPE lda, libxsmm_bitfield flags)
-{
-  const libxsmm_gemm_shape shape = libxsmm_create_gemm_shape(BLOCK_N, (libxsmm_blasint)n, (libxsmm_blasint)k,
-    BLOCK_N, (libxsmm_blasint)lda, BLOCK_N, dtype, dtype, LIBXSMM_DATATYPE_I32, LIBXSMM_DATATYPE_I32);
-  return libxsmm_dispatch_gemm(shape, LIBXSMM_GEMM_FLAG_VNNI_A | flags, LIBXSMM_GEMM_PREFETCH_NONE);
-}
-
-
-/** Kernels for M rows of A (row stride lda) and K; nbeta=2 adds the accumulating (beta=1) set. */
-LIBXS_INLINE int ozaki_xsmm_init(ozaki_xsmm_t* xsmm, libxsmm_datatype dtype, GEMM_INT_TYPE M, GEMM_INT_TYPE K,
-  GEMM_INT_TYPE lda, int nbeta)
-{
-  int result = EXIT_FAILURE, i;
-  memset(xsmm, 0, sizeof(*xsmm));
-  xsmm->pf = libxsmm_cpuid_dot_pack_factor(dtype);
-  if (0 < K && 0 < xsmm->pf && 0 == (K % xsmm->pf)) {
-    const GEMM_INT_TYPE medge = M % BLOCK_M;
-    result = EXIT_SUCCESS;
-    for (i = 0; i < nbeta && EXIT_SUCCESS == result; ++i) {
-      const libxsmm_bitfield flags = (0 == i ? LIBXSMM_GEMM_FLAG_BETA_0 : 0);
-      if (BLOCK_M <= M) {
-        xsmm->full[i] = ozaki_xsmm_dispatch(dtype, BLOCK_M, K, lda, flags);
-        if (NULL == xsmm->full[i]) result = EXIT_FAILURE;
-      }
-      if (0 != medge) {
-        xsmm->edge[i] = ozaki_xsmm_dispatch(dtype, medge, K, lda, flags);
-        if (NULL == xsmm->edge[i]) result = EXIT_FAILURE;
-      }
-    }
-  }
-  return result;
-}
-
-
-/** Pack B[jblk,K] (row stride ldb) as [K/pf][BLOCK_N][pf]; columns past jblk are zero. */
-LIBXS_INLINE void ozaki_xsmm_pack(int pf, const char* b, GEMM_INT_TYPE ldb, GEMM_INT_TYPE jblk, GEMM_INT_TYPE K,
-  char* dst)
-{
-  GEMM_INT_TYPE nj, kk;
-  if (BLOCK_N != jblk) memset(dst, 0, (size_t)K * BLOCK_N);
-  for (nj = 0; nj < jblk; ++nj) {
-    const char* const row = b + (size_t)nj * ldb;
-    for (kk = 0; kk < K; kk += pf) {
-      memcpy(dst + ((size_t)(kk / pf) * BLOCK_N + nj) * pf, row + kk, (size_t)pf);
-    }
-  }
-}
-
-
-/** C'[BLOCK_N,n] (ldc=BLOCK_N) = packed B (see ozaki_xsmm_pack) times A (K contiguous per row). */
-LIBXS_INLINE void ozaki_xsmm_call(libxsmm_gemmfunction kernel, const void* bp, const void* a, int32_t* c)
-{
-  libxsmm_gemm_param param;
-  union { const void* in; void* out; } ptr; /* matrix arguments are non-const */
-  memset(&param, 0, sizeof(param));
-  ptr.in = bp;
-  param.a.primary = ptr.out;
-  ptr.in = a;
-  param.b.primary = ptr.out;
-  param.c.primary = c;
-  kernel(&param);
-}
-#endif
-
-/* u8*u8 -> s32 GEMM (scalar: Ozaki-2 inlines its vector paths at the call site). */
-LIBXS_INLINE void ozaki_gemm_u8u8s32(char transa, char transb, GEMM_INT_TYPE M, GEMM_INT_TYPE N, GEMM_INT_TYPE K,
-  const uint8_t* a, GEMM_INT_TYPE lda, const uint8_t* b, GEMM_INT_TYPE ldb, int beta, int32_t* c, GEMM_INT_TYPE ldc)
-{
-  OZAKI_GEMM_INT8_BODY(uint8_t, ozaki_dot_u8_sw)
-}
-
-/* s8*s8 -> s32 GEMM. With __DNNL: delegates to dnnl_gemm_s8s8s32. */
-LIBXS_INLINE void ozaki_gemm_s8s8s32(char transa, char transb, GEMM_INT_TYPE M, GEMM_INT_TYPE N, GEMM_INT_TYPE K,
-  const int8_t* a, GEMM_INT_TYPE lda, const int8_t* b, GEMM_INT_TYPE ldb, int beta, int32_t* c, GEMM_INT_TYPE ldc)
-{
-#if defined(__DNNL)
-  static const int32_t zero = 0;
-  dnnl_gemm_s8s8s32(transa, transb, 'F', (dnnl_dim_t)M, (dnnl_dim_t)N, (dnnl_dim_t)K, 1.0f, a, (dnnl_dim_t)lda, 0, b,
-    (dnnl_dim_t)ldb, 0, 0 != beta ? 1.0f : 0.0f, c, (dnnl_dim_t)ldc, &zero);
-#else
-# if defined(LIBXS_INTRINSICS_AVX512) && 16 == BLOCK_N && (16 == BLOCK_K || 32 == BLOCK_K || 64 == BLOCK_K)
-  if (OZAKI_VNNI512 && N == BLOCK_N && 0 == (K % BLOCK_K)) {
-    GEMM_INT_TYPE kb;
-    for (kb = 0; kb < K; kb += BLOCK_K) {
-      LIBXS_ALIGNED(int32_t bp[(BLOCK_K / 4) * BLOCK_N], LIBXS_ALIGNMENT);
-      const int b1 = (kb == 0) ? beta : 1;
-      ozaki_reformat_b(b, ldb, kb, bp);
-      OZAKI_DISPATCH_I8(
-        ozaki_panel_i8_bssd(M, N, BLOCK_K, a + kb, lda, bp, BLOCK_N, b1, c, ldc),
-        ozaki_panel_i8_vnni(M, N, BLOCK_K, a + kb, lda, bp, BLOCK_N, b1, c, ldc))
-    }
-    return;
-  }
-# endif
-  OZAKI_GEMM_INT8_BODY(int8_t, ozaki_dot_i8_sw)
-#endif
-}
-
-/* Fused s8*s8 -> s32 GEMM: c += A1*B1 + A2*B2 in one kernel call. */
-LIBXS_INLINE void ozaki_gemm_s8s8s32_fused(GEMM_INT_TYPE M, GEMM_INT_TYPE N, GEMM_INT_TYPE K,
-  const int8_t* a1, GEMM_INT_TYPE lda1, const int8_t* b1, GEMM_INT_TYPE ldb1,
-  const int8_t* a2, GEMM_INT_TYPE lda2, const int8_t* b2, GEMM_INT_TYPE ldb2,
-  int beta, int32_t* c, GEMM_INT_TYPE ldc)
-{
-#if !defined(__DNNL)
-# if defined(LIBXS_INTRINSICS_AVX512) && 16 == BLOCK_N && (16 == BLOCK_K || 32 == BLOCK_K || 64 == BLOCK_K)
-  if (OZAKI_VNNI512 && N == BLOCK_N && 0 == (K % BLOCK_K)) {
-    GEMM_INT_TYPE kb;
-    for (kb = 0; kb < K; kb += BLOCK_K) {
-      LIBXS_ALIGNED(int32_t bp1[(BLOCK_K / 4) * BLOCK_N], LIBXS_ALIGNMENT);
-      LIBXS_ALIGNED(int32_t bp2[(BLOCK_K / 4) * BLOCK_N], LIBXS_ALIGNMENT);
-      const int bt = (kb == 0) ? beta : 1;
-      ozaki_reformat_b(b1, ldb1, kb, bp1);
-      ozaki_reformat_b(b2, ldb2, kb, bp2);
-      OZAKI_DISPATCH_I8(
-        ozaki_panel_i8_bssd_fused(M, N, BLOCK_K, a1 + kb, lda1, bp1, BLOCK_N,
-          a2 + kb, lda2, bp2, BLOCK_N, bt, c, ldc),
-        ozaki_panel_i8_vnni_fused(M, N, BLOCK_K, a1 + kb, lda1, bp1, BLOCK_N,
-          a2 + kb, lda2, bp2, BLOCK_N, bt, c, ldc))
-    }
-    return;
-  }
-# endif
-#endif
-  ozaki_gemm_s8s8s32('N', 'T', M, N, K, a1, lda1, b1, ldb1, beta, c, ldc);
-  ozaki_gemm_s8s8s32('N', 'T', M, N, K, a2, lda2, b2, ldb2, 1, c, ldc);
-}
-
-
-/* s8*s8 -> s32 GEMM with pre-packed VNNI B (ldb=BLOCK_N). */
-LIBXS_INLINE void ozaki_gemm_s8s8s32_packed(GEMM_INT_TYPE M, GEMM_INT_TYPE K,
-  const int8_t* a, GEMM_INT_TYPE lda, const int32_t* b, int32_t* c, GEMM_INT_TYPE ldc)
-{
-#if defined(LIBXS_INTRINSICS_AVX512) && 16 == BLOCK_N && (16 == BLOCK_K || 32 == BLOCK_K || 64 == BLOCK_K)
-# if defined(LIBXS_INTRINSICS_AMX) && 16 == BLOCK_M && 16 == BLOCK_N
-  /* never by the static target: AMX needs the OS permission that only a runtime request gets */
-  if (LIBXS_X86_AVX512_AMX <= ozaki_target_arch && BLOCK_M == M) { /* tiles: ozaki_amx_configure */
-    ozaki_panel_i8_amx(M, BLOCK_N, K, a, lda, b, BLOCK_N, 0, c, ldc);
-  }
-  else
-# endif
-  OZAKI_DISPATCH_I8(
-    ozaki_panel_i8_bssd(M, BLOCK_N, K, a, lda, b, BLOCK_N, 0, c, ldc),
-    ozaki_panel_i8_vnni(M, BLOCK_N, K, a, lda, b, BLOCK_N, 0, c, ldc))
-#endif
-}
-
-/* Fused s8*s8 -> s32 GEMM with pre-packed VNNI B (ldb=BLOCK_N). */
-LIBXS_INLINE void ozaki_gemm_s8s8s32_packed_fused(GEMM_INT_TYPE M, GEMM_INT_TYPE K,
-  const int8_t* a1, GEMM_INT_TYPE lda1, const int32_t* b1,
-  const int8_t* a2, GEMM_INT_TYPE lda2, const int32_t* b2,
-  int32_t* c, GEMM_INT_TYPE ldc)
-{
-#if defined(LIBXS_INTRINSICS_AVX512) && 16 == BLOCK_N && (16 == BLOCK_K || 32 == BLOCK_K || 64 == BLOCK_K)
-# if defined(LIBXS_INTRINSICS_AMX) && 16 == BLOCK_M && 16 == BLOCK_N
-  /* never by the static target: AMX needs the OS permission that only a runtime request gets */
-  if (LIBXS_X86_AVX512_AMX <= ozaki_target_arch && BLOCK_M == M) { /* tiles: ozaki_amx_configure */
-    ozaki_panel_i8_amx_fused(M, BLOCK_N, K, a1, lda1, b1, BLOCK_N, a2, lda2, b2, BLOCK_N, 0, c, ldc);
-  }
-  else
-# endif
-  OZAKI_DISPATCH_I8(
-    ozaki_panel_i8_bssd_fused(M, BLOCK_N, K, a1, lda1, b1, BLOCK_N, a2, lda2, b2, BLOCK_N, 0, c, ldc),
-    ozaki_panel_i8_vnni_fused(M, BLOCK_N, K, a1, lda1, b1, BLOCK_N, a2, lda2, b2, BLOCK_N, 0, c, ldc))
-#endif
-}
-
-
-/**
- * Extract IEEE-754 biased exponent and full mantissa (with implicit bit)
- * into uint64_t. Returns sign (+1 or -1); for zero/subnormal/NaN/Inf
- * sets exp_biased=0 and mantissa=0, returns +1.
- *
- * Special-value detection is done entirely via the raw exponent field
- * after bit-extraction, avoiding the previous float cast which was
- * incorrect for double precision (finite doubles > ~3.4e38 overflow
- * to float-Inf, producing a false positive).
- */
-LIBXS_INLINE int ozaki_extract_ieee(GEMM_REAL_TYPE value, int16_t* exp_biased, uint64_t* mantissa)
-{
-  uint64_t bits;
-  uint64_t frac;
-  uint16_t exp_raw;
-  int sign = 1;
-
-  /* Fast zero check avoids bit extraction for the common sparse case */
-  if (value == (GEMM_REAL_TYPE)0) {
-    *exp_biased = 0;
-    *mantissa = 0;
-  }
-  else {
-    sign = (value < (GEMM_REAL_TYPE)0) ? -1 : 1;
-    if (value < (GEMM_REAL_TYPE)0) value = -value;
-
-#if GEMM_IS_DOUBLE
-    {
-      union {
-        double d;
-        uint64_t u;
-      } cvt;
-      cvt.d = value;
-      bits = cvt.u;
-    }
-#else
-    {
-      union {
-        float f;
-        uint32_t u;
-      } cvt;
-      cvt.f = value;
-      bits = cvt.u;
-    }
-#endif
-    exp_raw = (uint16_t)((bits >> OZ_MANT_BITS) & OZ_EXP_MASK);
-    frac = bits & ((1ULL << OZ_MANT_BITS) - 1ULL);
-
-    /**
-     * exp_raw == 0: subnormal (treated as zero).
-     * exp_raw == OZ_EXP_MASK: Inf (frac==0) or NaN (frac!=0).
-     */
-    if (0 == exp_raw || exp_raw == (uint16_t)OZ_EXP_MASK) {
-      *exp_biased = 0;
-      *mantissa = 0;
-      if (0 != exp_raw) sign = 1; /* NaN/Inf: return 1 */
-    }
-    else {
-      *exp_biased = (int16_t)exp_raw;
-      *mantissa = (1ULL << OZ_MANT_BITS) | frac;
-    }
-  }
-  return sign;
+  const size_t size = (size_t)m * k + (size_t)k * n + (size_t)m * n;
+  const size_t flops = (size_t)m * n * k * 2;
+  return (sizeof(GEMM_REAL_TYPE) * size * LIBXS_MAX(gemm_threshold, 0)) <= flops;
 }
 
 
@@ -956,8 +174,7 @@ LIBXS_INLINE int gemm_dump_matrices(GEMM_ARGDECL, size_t ncomponents)
   gemm_mhd_settings_t settings;
   settings.ozaki = ozaki;
   settings.ozn = ozaki_n;
-  /* what this call used, not the "auto" sentinel: a dump has to reproduce */
-  settings.ozflags = ozaki_flags_eff(*m, *n, *k);
+  settings.ozflags = ozaki_flags; /* -1: by size (LIBXS_OZAKI_SYM_XOVER) */
   settings.oztrim = ozaki_trim;
   settings.ldc = *ldc;
 
@@ -1048,10 +265,7 @@ LIBXS_INLINE void ozaki_post_diff(GEMM_ARGDECL, const char* label, size_t ncompo
       (call_diff.r == ozaki_dump))
   {
     print_diff(stderr, label, 0 /*detail*/, &call_diff);
-    if (0 != gemm_dump_inhibit) {
-      gemm_dump_inhibit = 2;
-    }
-    else {
+    {
       const int result = gemm_dump_matrices(GEMM_ARGPASS, ncomponents);
       if (0 != ozaki_exit) exit(EXIT_SUCCESS == result ? EXIT_FAILURE : result);
     }

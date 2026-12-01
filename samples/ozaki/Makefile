@@ -10,7 +10,6 @@ CXXFLAGS = $(NULL)
 CFLAGS = $(NULL)
 DFLAGS = $(NULL)
 
-DNNL = 0
 LIBXSMM = 0
 OMP = 1
 OCL = 2
@@ -81,17 +80,7 @@ ifneq (,$(wildcard $(TESTROOT)/ozaki1_main_dp.c))
 endif
 endif
 
-# oneDNN (DNNL) for int8 matmul acceleration
-ifneq (0,$(DNNL))
-  DNNLROOT ?= $(shell echo "$$DNNLROOT")
-  ifneq (,$(wildcard $(DNNLROOT)/include/oneapi/dnnl/dnnl.h))
-    IFLAGS += -I$(call quote,$(DNNLROOT)/include)
-    DFLAGS += -D__DNNL
-    LDFLAGS += -Wl,--rpath=$(DNNLROOT)/lib -L$(DNNLROOT)/lib -ldnnl
-  endif
-endif
-
-# LIBXSMM int8 kernels ahead of the scalar fallback
+# LIBXSMM's int8 kernels for the library's Ozaki (libxs_ozaki_create)
 ifneq (0,$(LIBXSMM))
   LIBXSMMROOT := $(wildcard $(DEPDIR)/../libxsmm)
   XSMM_SLIB := $(call libexists,$(wildcard $(LIBXSMMROOT)/lib/libxsmm.$(SLIBEXT)))
@@ -131,14 +120,13 @@ endif
 OUTNAME := $(shell basename "$(ROOTDIR)")
 HEADERS := $(wildcard $(INCDIR)/*.h) $(wildcard $(SRCDIR)/*.h) \
            $(wildcard $(DEPDIR)/libxs/*.h) \
+           $(if $(HEADERONLY),$(wildcard $(DEPDIR)/src/*.h) $(wildcard $(DEPDIR)/src/*.c)) \
            $(wildcard $(DEPDIR)/../libxstream/samples/ozaki/*.h) $(XSTREAM_KERNELS)
 # Driver source (compiled for each precision)
 CSOURCS := $(SRCDIR)/gemm.c
-# Implementation sources: _WRAP + support (compiled for each precision)
+# Driver of the library's Ozaki: _WRAP + support (compiled for each precision)
 IMPLSRCS := $(SRCDIR)/$(OUTNAME).c \
-            $(SRCDIR)/ozaki1_int8.c \
             $(SRCDIR)/ozaki1_test.c \
-            $(SRCDIR)/ozaki2_int8.c \
             $(SRCDIR)/wrap3m.c \
             $(SRCDIR)/gemm-print.c \
             $(NULL)

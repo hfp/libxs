@@ -1,0 +1,118 @@
+/******************************************************************************
+* Copyright (c) 2009-2026 Hans Pabst                                          *
+* Copyright (c) 2009-2026 Intel Corporation                                   *
+* This file is part of the LIBXS library.                                     *
+*                                                                             *
+* For information on the license, see the LICENSE file.                       *
+* Further information: https://github.com/hfp/libxs/                          *
+* SPDX-License-Identifier: BSD-3-Clause                                       *
+******************************************************************************/
+#ifndef LIBXS_OZAKI_H
+#define LIBXS_OZAKI_H
+
+#include "libxs_gemm.h"
+
+
+/**
+ * What an emulated GEMM promises. A zero-initialized configuration means
+ * automatic throughout, and the defaults are resolved by libxs_ozaki_create.
+ * scheme: 0 adaptive, 1 slices (Ozaki-1), 2 residues (Ozaki-2, CRT).
+ * ndecomp: slices or moduli (0: by scheme and precision).
+ * triangular: pairs of slices as a triangle with mirrors (0: by size, >0: on, <0: off).
+ * trim: diagonals (Ozaki-1) or moduli (Ozaki-2) left out, negative adds them back.
+ * groups: K-grouping of Ozaki-2 on a device (0: off).
+ * maxk: K per preprocessing pass (0: default, <0: all of K).
+ * carrier: LIBXS_DATATYPE_I8 or LIBXS_DATATYPE_BF16 (0: probe).
+ * complex3m: complex 3M (0: by size, >0: on, <0: block embedding only).
+ * tm, tn: tile of a device (0: automatic).
+ * verbosity: diagnostics only, never statistics (see libxs_ozaki_info).
+ */
+typedef struct libxs_ozaki_config_t {
+  int scheme, ndecomp, triangular, trim, groups, maxk;
+  int carrier, complex3m, tm, tn;
+  int verbosity;
+} libxs_ozaki_config_t;
+
+/**
+ * What a handle did (libxs_ozaki_info). The configuration is the one given,
+ * with the scheme resolved (by the device if one is attached).
+ * ncalls: calls of libxs_ozaki_gemm, and ncomplex of them complex.
+ * ndevice: GEMMs computed by the device, ndeclined: declined and computed
+ * by the host instead (declined names the reason of the last one).
+ * nhits, nmisses: preprocessed operands reused or not (device).
+ */
+typedef struct libxs_ozaki_info_t {
+  libxs_ozaki_config_t config;
+  const char* device;
+  const char* declined;
+  size_t ncalls, ncomplex, ndevice, ndeclined, nhits, nmisses;
+} libxs_ozaki_info_t;
+
+/**
+ * Compute of GEMMs by someone else than the host, e.g., a device. gemm takes
+ * host operands and completes before it returns: EXIT_SUCCESS, or EXIT_FAILURE
+ * to decline (nothing computed), and then the host computes the GEMM. The
+ * datatype is F64, F32, C64, or C32 (alpha and beta point to two values if
+ * complex). invalidate drops what ctx retained of a and b (NULL for neither),
+ * info adds what ctx knows (device, declined, config, nhits, nmisses), and
+ * release is called by libxs_ozaki_release. Any function may be NULL but gemm.
+ */
+typedef struct libxs_ozaki_device_t {
+  int (*gemm)(void* ctx, libxs_data_t datatype, char transa, char transb, int m, int n, int k,
+    const void* alpha, const void* a, int lda, const void* b, int ldb,
+    const void* beta, void* c, int ldc);
+  void (*invalidate)(void* ctx, const void* a, const void* b);
+  void (*info)(void* ctx, libxs_ozaki_info_t* info);
+  void (*release)(void* ctx);
+  void* ctx;
+} libxs_ozaki_device_t;
+
+/** Handle of GEMMs emulated by integer products (Ozaki scheme). */
+typedef struct libxs_ozaki_t libxs_ozaki_t;
+
+/**
+ * Create a handle (runtime, explicit backend selection). The configuration may
+ * be NULL (automatic), and the device as well (host only). The handle takes
+ * the device, i.e., releases it. The backend supplies LIBXSMM's integer
+ * kernels (xgemm_dispatch), otherwise found at runtime if LIBXSMM is linked.
+ */
+LIBXS_API libxs_ozaki_t* libxs_ozaki_create_rt(const libxs_ozaki_config_t* config,
+  const libxs_ozaki_device_t* device, const libxs_gemm_backend_t* backend);
+
+/** Create a handle (see libxs_ozaki_create_rt), with the backend selected at the caller's compile time. */
+LIBXS_API_INLINE libxs_ozaki_t* libxs_ozaki_create(const libxs_ozaki_config_t* config,
+  const libxs_ozaki_device_t* device)
+{
+  libxs_gemm_backend_t be;
+  libxs_gemm_backend_init(&be);
+  return libxs_ozaki_create_rt(config, device, &be);
+}
+
+/**
+ * C := alpha*op(A)*op(B) + beta*C (column-major, host memory), op given by
+ * transa and transb ('N', 'T', or 'C' if complex), datatype F64, F32, C64, or
+ * C32 (alpha and beta point to a value of that type). The device computes it
+ * if one is attached and accepts, the host otherwise. Returns EXIT_SUCCESS, or
+ * EXIT_FAILURE if nothing was computed (e.g., datatype, m, n, or k not positive),
+ * and then the caller computes otherwise. A handle may serve concurrent calls.
+ */
+LIBXS_API int libxs_ozaki_gemm(libxs_ozaki_t* ozaki, libxs_data_t datatype, char transa, char transb,
+  int m, int n, int k, const void* alpha, const void* a, int lda, const void* b, int ldb,
+  const void* beta, void* c, int ldc);
+
+/** Matrices a and b (either may be NULL) changed since a previous call (see libxs_ozaki_device_t). */
+LIBXS_API void libxs_ozaki_invalidate(libxs_ozaki_t* ozaki, const void* a, const void* b);
+
+/** What the handle did so far (see libxs_ozaki_info_t). */
+LIBXS_API void libxs_ozaki_info(const libxs_ozaki_t* ozaki, libxs_ozaki_info_t* info);
+
+/** Release a handle and its device. Safe to call with NULL. */
+LIBXS_API void libxs_ozaki_release(libxs_ozaki_t* ozaki);
+
+/* header-only: include implementation (deferred from libxs_macros.h) */
+#if defined(LIBXS_SOURCE) && !defined(LIBXS_SOURCE_H) \
+ && !defined(LIBXS_PREDICT_H)
+# include "libxs_source.h"
+#endif
+
+#endif /*LIBXS_OZAKI_H*/

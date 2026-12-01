@@ -9,22 +9,24 @@
 ******************************************************************************/
 
 /**
- * Bridge between LIBXS Ozaki (CPU) and LIBXSTREAM Ozaki (OpenCL).
- * Compiled once (precision-independent); wraps LIBXSTREAM types
- * behind an opaque void* handle so that ozaki.c needs no OpenCL
- * or LIBXSTREAM headers.
+ * Device of LIBXS' Ozaki (libxs_ozaki_device_t) by LIBXSTREAM's Ozaki (OpenCL).
+ * Compiled once (precision-independent), so that ozaki.c needs no OpenCL or
+ * LIBXSTREAM headers.
  */
 #include "ozaki_opencl.h"
+#include <libxs/libxs_ozaki.h>
 
 
 typedef struct ozaki_ocl_handle_t {
   libxs_lock_t lock;
   ozaki_context_t ctx;
   libxstream_stream_t* stream;
+  int use_double, complex_mode;
+  const char* declined;
 } ozaki_ocl_handle_t;
 
 
-void* ozaki_ocl_create(int use_double, int kind, int verbosity, int tm, int tn, int ndecomp, int ozflags, int oztrim, int ozgroups,
+static void* ozaki_ocl_create(int use_double, int kind, int verbosity, int tm, int tn, int ndecomp, int ozflags, int oztrim, int ozgroups,
   int maxk)
 {
   ozaki_ocl_handle_t* h = NULL;
@@ -97,7 +99,7 @@ void* ozaki_ocl_create(int use_double, int kind, int verbosity, int tm, int tn, 
 }
 
 
-void ozaki_ocl_release(void* handle)
+static void ozaki_ocl_release(void* handle)
 {
   ozaki_ocl_handle_t* h = (ozaki_ocl_handle_t*)handle;
   if (NULL != h) {
@@ -108,7 +110,7 @@ void ozaki_ocl_release(void* handle)
 }
 
 
-int ozaki_ocl_gemm(void* handle, char transa, char transb, int M, int N, int K, double alpha, const void* a, int lda, const void* b,
+static int ozaki_ocl_gemm(void* handle, char transa, char transb, int M, int N, int K, double alpha, const void* a, int lda, const void* b,
   int ldb, double beta, void* c, int ldc)
 {
   int result = EXIT_FAILURE;
@@ -132,7 +134,7 @@ int ozaki_ocl_gemm(void* handle, char transa, char transb, int M, int N, int K, 
 }
 
 
-int ozaki_ocl_gemm_complex(void* handle, char transa, char transb, int M, int N, int K, const double* alpha, const void* a, int lda,
+static int ozaki_ocl_gemm_complex(void* handle, char transa, char transb, int M, int N, int K, const double* alpha, const void* a, int lda,
   const void* b, int ldb, const double* beta, void* c, int ldc)
 {
   int result = EXIT_FAILURE;
@@ -156,7 +158,7 @@ int ozaki_ocl_gemm_complex(void* handle, char transa, char transb, int M, int N,
 }
 
 
-int ozaki_ocl_supports_gemm_complex(void* handle)
+static int ozaki_ocl_supports_gemm_complex(void* handle)
 {
   const ozaki_ocl_handle_t* h = (const ozaki_ocl_handle_t*)handle;
   int result = 0;
@@ -169,7 +171,7 @@ int ozaki_ocl_supports_gemm_complex(void* handle)
 }
 
 
-void ozaki_ocl_invalidate_cache(void* handle, const void* a, const void* b)
+static void ozaki_ocl_invalidate_cache(void* handle, const void* a, const void* b)
 {
   ozaki_ocl_handle_t* h = (ozaki_ocl_handle_t*)handle;
   if (NULL != h) {
@@ -181,4 +183,98 @@ void ozaki_ocl_invalidate_cache(void* handle, const void* a, const void* b)
 void ozaki_ocl_finalize(void)
 {
   libxstream_finalize();
+}
+
+
+static int ozaki_ocl_device_gemm(void* ctx, libxs_data_t datatype, char transa, char transb, int m, int n, int k,
+  const void* alpha, const void* a, int lda, const void* b, int ldb, const void* beta, void* c, int ldc)
+{
+  ozaki_ocl_handle_t *const h = (ozaki_ocl_handle_t*)ctx;
+  int result = EXIT_FAILURE;
+  if ((LIBXS_DATATYPE_F64 == datatype && 0 != h->use_double) || (LIBXS_DATATYPE_F32 == datatype && 0 == h->use_double)) {
+    const double alpha_d = (0 != h->use_double ? *(const double*)alpha : (double)*(const float*)alpha);
+    const double beta_d = (0 != h->use_double ? *(const double*)beta : (double)*(const float*)beta);
+    result = ozaki_ocl_gemm(h, transa, transb, m, n, k, alpha_d, a, lda, b, ldb, beta_d, c, ldc);
+    if (EXIT_SUCCESS != result) h->declined = "real GEMM failed on the device";
+  }
+  else if ((LIBXS_DATATYPE_C64 == datatype && 0 != h->use_double) || (LIBXS_DATATYPE_C32 == datatype && 0 == h->use_double)) {
+    /* OZAKI_COMPLEX=1 asks for the host's block embedding (its real GEMM may still run here) */
+    if (2 <= h->complex_mode && 0 != ozaki_ocl_supports_gemm_complex(h)) {
+      double alpha_d[2], beta_d[2];
+      if (0 != h->use_double) {
+        alpha_d[0] = ((const double*)alpha)[0];
+        alpha_d[1] = ((const double*)alpha)[1];
+        beta_d[0] = ((const double*)beta)[0];
+        beta_d[1] = ((const double*)beta)[1];
+      }
+      else {
+        alpha_d[0] = ((const float*)alpha)[0];
+        alpha_d[1] = ((const float*)alpha)[1];
+        beta_d[0] = ((const float*)beta)[0];
+        beta_d[1] = ((const float*)beta)[1];
+      }
+      result = ozaki_ocl_gemm_complex(h, transa, transb, m, n, k, alpha_d, a, lda, b, ldb, beta_d, c, ldc);
+      /**
+       * Falling through to the host is correct but must not be quiet. A device
+       * path that fails every call still returns the right answer, so the only
+       * symptom is a slower one: an arena change once sent every launch back
+       * to the host for a whole campaign, and the rows it produced looked
+       * ordinary. Said once per process, since a wrapper sees every GEMM.
+       */
+      if (EXIT_SUCCESS != result) {
+        if (NULL == h->declined) {
+          fprintf(stderr, "WARN OZAKI: complex GEMM fell back to the host"
+                          " (device path failed; set LIBXSTREAM_VERBOSE to see why)\n");
+        }
+        h->declined = "complex GEMM failed on the device";
+      }
+    }
+    else if (2 <= h->complex_mode) {
+      if (NULL == h->declined) {
+        fprintf(stderr, "WARN OZAKI: OZAKI_COMPLEX=%i but the device path is unavailable,"
+                        " using the host\n", h->complex_mode);
+      }
+      h->declined = "no complex GEMM on the device";
+    }
+  }
+  return result;
+}
+
+
+static void ozaki_ocl_device_invalidate(void* ctx, const void* a, const void* b)
+{
+  ozaki_ocl_invalidate_cache(ctx, a, b);
+}
+
+
+static void ozaki_ocl_device_info(void* ctx, libxs_ozaki_info_t* info)
+{
+  const ozaki_ocl_handle_t *const h = (const ozaki_ocl_handle_t*)ctx;
+  info->device = "OpenCL";
+  info->declined = h->declined;
+}
+
+
+int ozaki_ocl_device(const libxs_ozaki_config_t* config, int use_double, int complex_mode, libxs_ozaki_device_t* device)
+{
+  int result = EXIT_FAILURE;
+  if (NULL != config && NULL != device) {
+    /* "automatic" is 0 in LIBXS' configuration, but -1 (scheme, flags) where ozaki_init asks */
+    const int kind = (0 != config->scheme ? config->scheme : -1);
+    const int ozflags = (0 < config->triangular ? 3 : (0 > config->triangular ? 0 : -1));
+    ozaki_ocl_handle_t *const h = (ozaki_ocl_handle_t*)ozaki_ocl_create(use_double, kind, config->verbosity,
+      config->tm, config->tn, config->ndecomp, ozflags, config->trim, config->groups, LIBXS_MAX(config->maxk, 0));
+    memset(device, 0, sizeof(*device));
+    if (NULL != h) {
+      h->use_double = use_double;
+      h->complex_mode = complex_mode;
+      device->gemm = ozaki_ocl_device_gemm;
+      device->invalidate = ozaki_ocl_device_invalidate;
+      device->info = ozaki_ocl_device_info;
+      device->release = ozaki_ocl_release;
+      device->ctx = h;
+      result = EXIT_SUCCESS;
+    }
+  }
+  return result;
 }

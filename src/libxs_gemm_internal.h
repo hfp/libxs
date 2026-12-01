@@ -36,6 +36,8 @@ LIBXS_APIVAR_PRIVATE(internal_libxs_blas_query_t internal_libxs_mkl_nthreads);
 LIBXS_APIVAR_PRIVATE(internal_libxs_blas_query_t internal_libxs_openblas_parallel);
 LIBXS_APIVAR_PRIVATE(internal_libxs_blas_query_t internal_libxs_openblas_nthreads);
 LIBXS_APIVAR_PRIVATE(libxs_blas_nthreads_t internal_libxs_blas_nthreads);
+/* LIBXSMM's dispatch if found at runtime (Ozaki's integer kernels) */
+LIBXS_APIVAR_PRIVATE(libxs_xgemm_dispatch_t internal_libxs_xgemm_dispatch);
 
 
 /** Built-in auto-vectorized GEMM, the last resort behind BLAS (libxs_gemm.c). */
