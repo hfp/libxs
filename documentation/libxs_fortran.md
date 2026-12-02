@@ -24,11 +24,12 @@ in `include/libxs`, next to the headers.
       USE :: LIBXS, ONLY: libxs_memcmp
 ```
 
-Module LIBXS_JIT adds GEMM, SYRK, and SYR2K dispatch with the kernel
-providers (BLAS, MKL JIT, LIBXSMM) filled in. It is not part of the
-library: the application compiles `libxs_jit.F` with its own flags and
-uses `USE LIBXS_JIT` in place of `USE LIBXS`. Without `-D__LIBXS`, it
-compiles to a BLAS-only module that needs no LIBXS library. See
+Module LIBXS_JIT adds GEMM, SYRK, and SYR2K dispatch, and Ozaki handles,
+with the kernel providers (BLAS, MKL JIT, LIBXSMM) filled in. It is not
+part of the library: the application compiles `libxs_jit.F` with its own
+flags and uses `USE LIBXS_JIT` in place of `USE LIBXS`. Without
+`-D__LIBXS`, it compiles to a BLAS-only module that needs no LIBXS
+library. See
 <a href="../libxs_gemm/#kernel-providers">Kernel Providers</a>.
 
 ```bash

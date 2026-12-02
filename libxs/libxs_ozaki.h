@@ -26,11 +26,12 @@
  * complex3m: complex 3M (0: by size, >0: on, <0: block embedding only).
  * tm, tn: tile of a device (0: automatic).
  * verbosity: diagnostics only, never statistics (see libxs_ozaki_info).
+ * device: 0 the registered device if any (libxs_ozaki_register), <0 the host only.
  */
 typedef struct libxs_ozaki_config_t {
   int scheme, ndecomp, triangular, trim, groups, maxk;
   int carrier, complex3m, tm, tn;
-  int verbosity;
+  int verbosity, device;
 } libxs_ozaki_config_t;
 
 /**
@@ -70,11 +71,22 @@ typedef struct libxs_ozaki_device_t {
 /** Handle of GEMMs emulated by integer products (Ozaki scheme). */
 typedef struct libxs_ozaki_t libxs_ozaki_t;
 
+/** Provider of a device for a configuration (see libxs_ozaki_register). */
+typedef int (*libxs_ozaki_provider_t)(const libxs_ozaki_config_t* config, libxs_ozaki_device_t* device);
+
+/**
+ * Register the provider of a device (NULL withdraws it), which libxs_ozaki_create
+ * asks for each handle created without a device, e.g., LIBXSTREAM registers its own
+ * when initialized. Unless config->device is negative or LIBXS_OZAKI_DEVICE=0, the
+ * handle then computes on that device, and on the host what the device declines.
+ */
+LIBXS_API void libxs_ozaki_register(libxs_ozaki_provider_t provider);
+
 /**
  * Create a handle (runtime, explicit backend selection). The configuration may
- * be NULL (automatic), and the device as well (host only). The handle takes
- * the device, i.e., releases it. The backend supplies LIBXSMM's integer
- * kernels (xgemm_dispatch), otherwise found at runtime if LIBXSMM is linked.
+ * be NULL (automatic), and the device as well (the registered one, or the host).
+ * The handle takes the device, i.e., releases it. The backend supplies LIBXSMM's
+ * integer kernels (xgemm_dispatch), otherwise found at runtime if LIBXSMM is linked.
  */
 LIBXS_API libxs_ozaki_t* libxs_ozaki_create_rt(const libxs_ozaki_config_t* config,
   const libxs_ozaki_device_t* device, const libxs_gemm_backend_t* backend);

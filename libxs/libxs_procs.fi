@@ -1450,6 +1450,96 @@
           END IF
         END SUBROUTINE
 
+        !> Create a handle of emulated GEMMs (see libxs_ozaki_create in
+        !> C), with automatic configuration and host compute unless given.
+        !> The handle takes the device. LIBXSMM's integer kernels come
+        !> from xgemm_dispatch, or are found at runtime if linked.
+        FUNCTION libxs_ozaki_create_base(config, device,                &
+     &  xgemm_dispatch)
+          TYPE(libxs_ozaki_config_t), INTENT(IN), OPTIONAL,             &
+     &      TARGET :: config
+          TYPE(libxs_ozaki_device_t), INTENT(IN), OPTIONAL,             &
+     &      TARGET :: device
+          TYPE(C_FUNPTR), INTENT(IN), OPTIONAL :: xgemm_dispatch
+          TYPE(C_PTR) :: libxs_ozaki_create_base
+          TYPE(libxs_gemm_backend_t) :: be
+          TYPE(C_PTR) :: pconfig, pdevice
+          CALL internal_gemm_backend(be,                                &
+     &      xgemm_dispatch=xgemm_dispatch)
+          IF (PRESENT(config)) THEN
+            pconfig = C_LOC(config)
+          ELSE; pconfig = C_NULL_PTR; END IF
+          IF (PRESENT(device)) THEN
+            pdevice = C_LOC(device)
+          ELSE; pdevice = C_NULL_PTR; END IF
+          libxs_ozaki_create_base = internal_ozaki_create(pconfig,      &
+     &      pdevice, be)
+        END FUNCTION
+
+        SUBROUTINE libxs_ozaki_dgemm(ozaki, transa, transb,             &
+     &  m, n, k, alpha, a, lda, b, ldb, beta, c, ldc, info)
+          TYPE(C_PTR), INTENT(IN), VALUE :: ozaki
+          CHARACTER(C_CHAR), INTENT(IN), VALUE :: transa, transb
+          INTEGER(C_INT), INTENT(IN) :: m, n, k, lda, ldb, ldc
+          REAL(C_DOUBLE), INTENT(IN), TARGET :: alpha, beta
+          TYPE(C_PTR), INTENT(IN), VALUE :: a, b
+          TYPE(C_PTR), VALUE :: c
+          INTEGER(C_INT), INTENT(OUT), OPTIONAL :: info
+          INTEGER(C_INT) :: status
+          status = internal_ozaki_gemm(ozaki, LIBXS_DATATYPE_F64,       &
+     &      transa, transb, m, n, k, C_LOC(alpha), a, lda, b, ldb,      &
+     &      C_LOC(beta), c, ldc)
+          IF (PRESENT(info)) info = status
+        END SUBROUTINE
+
+        SUBROUTINE libxs_ozaki_sgemm(ozaki, transa, transb,             &
+     &  m, n, k, alpha, a, lda, b, ldb, beta, c, ldc, info)
+          TYPE(C_PTR), INTENT(IN), VALUE :: ozaki
+          CHARACTER(C_CHAR), INTENT(IN), VALUE :: transa, transb
+          INTEGER(C_INT), INTENT(IN) :: m, n, k, lda, ldb, ldc
+          REAL(C_FLOAT), INTENT(IN), TARGET :: alpha, beta
+          TYPE(C_PTR), INTENT(IN), VALUE :: a, b
+          TYPE(C_PTR), VALUE :: c
+          INTEGER(C_INT), INTENT(OUT), OPTIONAL :: info
+          INTEGER(C_INT) :: status
+          status = internal_ozaki_gemm(ozaki, LIBXS_DATATYPE_F32,       &
+     &      transa, transb, m, n, k, C_LOC(alpha), a, lda, b, ldb,      &
+     &      C_LOC(beta), c, ldc)
+          IF (PRESENT(info)) info = status
+        END SUBROUTINE
+
+        SUBROUTINE libxs_ozaki_zgemm(ozaki, transa, transb,             &
+     &  m, n, k, alpha, a, lda, b, ldb, beta, c, ldc, info)
+          TYPE(C_PTR), INTENT(IN), VALUE :: ozaki
+          CHARACTER(C_CHAR), INTENT(IN), VALUE :: transa, transb
+          INTEGER(C_INT), INTENT(IN) :: m, n, k, lda, ldb, ldc
+          COMPLEX(C_DOUBLE_COMPLEX), INTENT(IN), TARGET :: alpha, beta
+          TYPE(C_PTR), INTENT(IN), VALUE :: a, b
+          TYPE(C_PTR), VALUE :: c
+          INTEGER(C_INT), INTENT(OUT), OPTIONAL :: info
+          INTEGER(C_INT) :: status
+          status = internal_ozaki_gemm(ozaki, LIBXS_DATATYPE_C64,       &
+     &      transa, transb, m, n, k, C_LOC(alpha), a, lda, b, ldb,      &
+     &      C_LOC(beta), c, ldc)
+          IF (PRESENT(info)) info = status
+        END SUBROUTINE
+
+        SUBROUTINE libxs_ozaki_cgemm(ozaki, transa, transb,             &
+     &  m, n, k, alpha, a, lda, b, ldb, beta, c, ldc, info)
+          TYPE(C_PTR), INTENT(IN), VALUE :: ozaki
+          CHARACTER(C_CHAR), INTENT(IN), VALUE :: transa, transb
+          INTEGER(C_INT), INTENT(IN) :: m, n, k, lda, ldb, ldc
+          COMPLEX(C_FLOAT_COMPLEX), INTENT(IN), TARGET :: alpha, beta
+          TYPE(C_PTR), INTENT(IN), VALUE :: a, b
+          TYPE(C_PTR), VALUE :: c
+          INTEGER(C_INT), INTENT(OUT), OPTIONAL :: info
+          INTEGER(C_INT) :: status
+          status = internal_ozaki_gemm(ozaki, LIBXS_DATATYPE_C32,       &
+     &      transa, transb, m, n, k, C_LOC(alpha), a, lda, b, ldb,      &
+     &      C_LOC(beta), c, ldc)
+          IF (PRESENT(info)) info = status
+        END SUBROUTINE
+
         !> Write an MHD file (see libxs_mhd_write).
         FUNCTION internal_mhd_write_ptr(filename, data, datatype,       &
      &  shape, extension) RESULT(status)

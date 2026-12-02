@@ -166,7 +166,7 @@ OZAKI_API_INTERN void gemm_init(void)
         const char* const ozaki_3m_env = getenv("OZAKI_COMPLEX_3M");
 #if defined(__LIBXSTREAM)
         const char* const ozaki_ocl_env = getenv("OZAKI_OCL");
-        const int ozaki_ocl = (NULL == ozaki_ocl_env ? 0 /*default*/ : atoi(ozaki_ocl_env));
+        const int ozaki_ocl = (NULL == ozaki_ocl_env ? 1 /*default*/ : atoi(ozaki_ocl_env));
         libxs_ozaki_device_t device;
 #endif
         const libxs_ozaki_device_t* pdevice = NULL;
@@ -236,7 +236,7 @@ OZAKI_API_INTERN void gemm_init(void)
         config.verbosity = ozaki_verbose;
 #if defined(__LIBXSTREAM)
         if (0 != ozaki_ocl && 0 < ozaki_scheme && 3 >= ozaki_scheme
-          && EXIT_SUCCESS == libxstream_ozaki_device(&config, LIBXS_DATATYPE(GEMM_REAL_TYPE), &device))
+          && EXIT_SUCCESS == libxstream_ozaki_device(&config, &device))
         {
           if (1 == ozaki_complex) {
             ozaki_device_real = device.gemm;
@@ -245,6 +245,8 @@ OZAKI_API_INTERN void gemm_init(void)
           pdevice = &device;
         }
 #endif
+        /* otherwise the host only, not a device registered with LIBXS (libxs_ozaki_register) */
+        if (NULL == pdevice) config.device = -1;
         ozaki_handle = libxs_ozaki_create(&config, pdevice);
         atexit(gemm_atexit);
         signal(SIGABRT, gemm_signal_handler);

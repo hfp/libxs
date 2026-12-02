@@ -11,6 +11,8 @@ set -eo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 
 export OZAKI_THRESHOLD=0
+# the host (LIBXSTREAM tests the device)
+export OZAKI_OCL=0
 
 # a prerequisite this build tree need not carry, see tests/test.sh
 skip() {

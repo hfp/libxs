@@ -248,7 +248,7 @@ GEMMs below the intensity threshold fall through to the original BLAS.
 When built with LIBXSTREAM, a GPU path is available:
 
 ```bash
-export OZAKI_OCL=1          # GPU path (default: 0, CPU only)
+export OZAKI_OCL=1          # GPU path (default: 1, 0 for CPU only)
 export OZAKI=3              # adaptive scheme (default)
 ```
 

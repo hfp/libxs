@@ -9,6 +9,7 @@
 !=======================================================================!
         USE, INTRINSIC :: ISO_C_BINDING, ONLY:                          &
      &    C_DOUBLE, C_FLOAT, C_LONG_LONG, C_INT, C_INT64_T,             &
+     &    C_DOUBLE_COMPLEX, C_FLOAT_COMPLEX,                            &
      &    C_CHAR, C_NULL_CHAR, C_INT8_T, C_SIZE_T, C_PTR, C_NULL_PTR,   &
      &    C_FUNPTR, C_NULL_FUNPTR,                                      &
      &    C_F_POINTER, C_ASSOCIATED, C_LOC, C_FUNLOC, C_SIZEOF
@@ -21,6 +22,7 @@
         PUBLIC :: LIBXS_DATATYPE_I32, LIBXS_DATATYPE_U32
         PUBLIC :: LIBXS_DATATYPE_I16, LIBXS_DATATYPE_U16
         PUBLIC :: LIBXS_DATATYPE_I8,  LIBXS_DATATYPE_U8
+        PUBLIC :: LIBXS_DATATYPE_BF16
         PUBLIC :: LIBXS_DATATYPE_UNKNOWN
         PUBLIC :: LIBXS_DATATYPE_C64, LIBXS_DATATYPE_C32
         PUBLIC :: LIBXS_TARGET_ARCH_UNKNOWN
@@ -124,6 +126,10 @@
         PUBLIC :: libxs_gemm_release_registry
         PUBLIC :: libxs_tas_t, libxs_tas, libxs_tas_task
         PUBLIC :: libxs_tas_ntasks, libxs_tas_release
+        PUBLIC :: libxs_ozaki_config_t, libxs_ozaki_info_t
+        PUBLIC :: libxs_ozaki_device_t
+        PUBLIC :: libxs_ozaki_gemm, libxs_ozaki_invalidate
+        PUBLIC :: libxs_ozaki_info, libxs_ozaki_release
 
         PUBLIC :: libxs_predict_info_t, libxs_predict_query_t
         PUBLIC :: libxs_predict_csv_t
@@ -158,6 +164,11 @@
         PUBLIC :: libxs_predict_set_target
         PUBLIC :: libxs_predict_set_decompose
         PUBLIC :: libxs_predict_set_diff
+        PUBLIC :: libxs_predict_set_coordinate
+        PUBLIC :: libxs_predict_set_reach
+        PUBLIC :: libxs_predict_set_focus
+        PUBLIC :: libxs_predict_set_series_level
+        PUBLIC :: libxs_predict_set_series_pyramid
         PUBLIC :: libxs_predict_push
         PUBLIC :: libxs_predict_push_weighted
         PUBLIC :: libxs_predict_build, libxs_predict_build_task
@@ -173,6 +184,7 @@
         PUBLIC :: libxs_strtoken
 
         PUBLIC :: C_DOUBLE, C_FLOAT, C_INT, C_LONG_LONG, C_INT64_T
+        PUBLIC :: C_DOUBLE_COMPLEX, C_FLOAT_COMPLEX
         PUBLIC :: C_CHAR, C_INT8_T, C_SIZE_T
         PUBLIC :: C_PTR, C_NULL_PTR
         PUBLIC :: C_FUNPTR, C_NULL_FUNPTR
@@ -195,7 +207,8 @@
      &    LIBXS_DATATYPE_U16     = IOR(9, ISHFT(2, 4)),                 &
      &    LIBXS_DATATYPE_I8      = IOR(10, ISHFT(1, 4)),                &
      &    LIBXS_DATATYPE_U8      = IOR(11, ISHFT(1, 4)),                &
-     &    LIBXS_DATATYPE_UNKNOWN = 12
+     &    LIBXS_DATATYPE_BF16    = IOR(12, ISHFT(2, 4)),                &
+     &    LIBXS_DATATYPE_UNKNOWN = 13
 
         !> GEMM batch flags (bitfield).
         !> LIBXS_GEMM_FLAG_OWNJIT marks the config owning the JIT handle.
@@ -471,6 +484,37 @@
           TYPE(C_PTR) :: scratch = C_NULL_PTR
         END TYPE
 
+        !> What an emulated GEMM promises (see libxs_ozaki_config_t
+        !> in C); zero means automatic throughout.
+        TYPE, BIND(C) :: libxs_ozaki_config_t
+          INTEGER(C_INT) :: scheme = 0, ndecomp = 0, triangular = 0
+          INTEGER(C_INT) :: trim = 0, groups = 0, maxk = 0
+          INTEGER(C_INT) :: carrier = 0, complex3m = 0
+          INTEGER(C_INT) :: tm = 0, tn = 0
+          INTEGER(C_INT) :: verbosity = 0, device = 0
+        END TYPE
+
+        !> What a handle did (libxs_ozaki_info). Device and declined
+        !> are NUL-terminated strings owned by the handle, or NULL.
+        TYPE, BIND(C) :: libxs_ozaki_info_t
+          TYPE(libxs_ozaki_config_t) :: config
+          TYPE(C_PTR) :: device = C_NULL_PTR
+          TYPE(C_PTR) :: declined = C_NULL_PTR
+          INTEGER(C_SIZE_T) :: ncalls = 0, ncomplex = 0
+          INTEGER(C_SIZE_T) :: ndevice = 0, ndeclined = 0
+          INTEGER(C_SIZE_T) :: nhits = 0, nmisses = 0
+        END TYPE
+
+        !> Compute of GEMMs, e.g., by a device (see libxs_ozaki_device_t
+        !> in C), provided by the implementation, e.g., LIBXSTREAM.
+        TYPE, BIND(C) :: libxs_ozaki_device_t
+          TYPE(C_FUNPTR) :: gemm = C_NULL_FUNPTR
+          TYPE(C_FUNPTR) :: invalidate = C_NULL_FUNPTR
+          TYPE(C_FUNPTR) :: info = C_NULL_FUNPTR
+          TYPE(C_FUNPTR) :: release = C_NULL_FUNPTR
+          TYPE(C_PTR)    :: ctx = C_NULL_PTR
+        END TYPE
+
         !> Prediction result with confidence and error estimates.
         TYPE, BIND(C) :: libxs_predict_info_t
           TYPE(C_PTR) :: values = C_NULL_PTR
@@ -506,6 +550,9 @@
           INTEGER(C_INT) :: coordinate = 0
           INTEGER(C_INT) :: ncoord = 0
           INTEGER(C_INT) :: reach = 0
+          INTEGER(C_INT) :: nfocus = 0
+          INTEGER(C_INT) :: series_level = 0
+          INTEGER(C_INT) :: series_pyramid = 0
         END TYPE
 
         !> Options of libxs_predict_load_csv_opts. A string is C_LOC
@@ -534,6 +581,16 @@
         INTERFACE libxs_tas
           MODULE PROCEDURE libxs_tas_plan
           MODULE PROCEDURE libxs_tas_direct
+        END INTERFACE
+
+        !> Emulated GEMM (see libxs_ozaki_gemm in C), with the datatype
+        !> given by the kind of alpha and beta. Info is nonzero if
+        !> nothing was computed, and the caller computes otherwise.
+        INTERFACE libxs_ozaki_gemm
+          MODULE PROCEDURE libxs_ozaki_dgemm
+          MODULE PROCEDURE libxs_ozaki_sgemm
+          MODULE PROCEDURE libxs_ozaki_zgemm
+          MODULE PROCEDURE libxs_ozaki_cgemm
         END INTERFACE
 
         INTERFACE
@@ -1207,6 +1264,50 @@
             TYPE(libxs_tas_t), INTENT(INOUT) :: plan
           END SUBROUTINE
 
+          ! internal (use libxs_ozaki_create)
+          FUNCTION internal_ozaki_create(config, device, backend)       &
+     &    BIND(C, NAME="libxs_ozaki_create_rt")
+            IMPORT :: libxs_gemm_backend_t, C_PTR
+            TYPE(C_PTR), INTENT(IN), VALUE :: config, device
+            TYPE(libxs_gemm_backend_t), INTENT(IN) :: backend
+            TYPE(C_PTR) :: internal_ozaki_create
+          END FUNCTION
+
+          ! internal (use libxs_ozaki_gemm)
+          FUNCTION internal_ozaki_gemm(ozaki, datatype,                 &
+     &    transa, transb, m, n, k, alpha, a, lda, b, ldb,               &
+     &    beta, c, ldc) BIND(C, NAME="libxs_ozaki_gemm")
+            IMPORT :: C_PTR, C_INT, C_CHAR
+            TYPE(C_PTR), INTENT(IN), VALUE :: ozaki
+            INTEGER(C_INT), INTENT(IN), VALUE :: datatype
+            CHARACTER(C_CHAR), INTENT(IN), VALUE :: transa, transb
+            INTEGER(C_INT), INTENT(IN), VALUE ::                        &
+     &        m, n, k, lda, ldb, ldc
+            TYPE(C_PTR), INTENT(IN), VALUE :: alpha, a, b, beta
+            TYPE(C_PTR), VALUE :: c
+            INTEGER(C_INT) :: internal_ozaki_gemm
+          END FUNCTION
+
+          !> Matrices a and b (either may be C_NULL_PTR) changed
+          !> since a previous call.
+          SUBROUTINE libxs_ozaki_invalidate(ozaki, a, b) BIND(C)
+            IMPORT :: C_PTR
+            TYPE(C_PTR), INTENT(IN), VALUE :: ozaki, a, b
+          END SUBROUTINE
+
+          !> What the handle did so far.
+          SUBROUTINE libxs_ozaki_info(ozaki, info) BIND(C)
+            IMPORT :: libxs_ozaki_info_t, C_PTR
+            TYPE(C_PTR), INTENT(IN), VALUE :: ozaki
+            TYPE(libxs_ozaki_info_t), INTENT(OUT) :: info
+          END SUBROUTINE
+
+          !> Release a handle and its device (C_NULL_PTR is fine).
+          SUBROUTINE libxs_ozaki_release(ozaki) BIND(C)
+            IMPORT :: C_PTR
+            TYPE(C_PTR), INTENT(IN), VALUE :: ozaki
+          END SUBROUTINE
+
           !> Release all GEMM configs cached in a registry,
           !> then destroy the registry itself.
           SUBROUTINE libxs_gemm_release_registry(registry)              &
@@ -1532,6 +1633,41 @@
             INTEGER(C_INT), INTENT(IN), VALUE :: order
           END SUBROUTINE
 
+          SUBROUTINE libxs_predict_set_coordinate(model, coordinate)    &
+     &    BIND(C)
+            IMPORT :: C_PTR, C_INT
+            TYPE(C_PTR), INTENT(IN), VALUE :: model
+            INTEGER(C_INT), INTENT(IN), VALUE :: coordinate
+          END SUBROUTINE
+
+          SUBROUTINE libxs_predict_set_reach(model, nclusters)          &
+     &    BIND(C)
+            IMPORT :: C_PTR, C_INT
+            TYPE(C_PTR), INTENT(IN), VALUE :: model
+            INTEGER(C_INT), INTENT(IN), VALUE :: nclusters
+          END SUBROUTINE
+
+          SUBROUTINE libxs_predict_set_focus(model, focus)              &
+     &    BIND(C)
+            IMPORT :: C_PTR, C_INT
+            TYPE(C_PTR), INTENT(IN), VALUE :: model
+            INTEGER(C_INT), INTENT(IN), VALUE :: focus
+          END SUBROUTINE
+
+          SUBROUTINE libxs_predict_set_series_level(model, nlevel)      &
+     &    BIND(C)
+            IMPORT :: C_PTR, C_INT
+            TYPE(C_PTR), INTENT(IN), VALUE :: model
+            INTEGER(C_INT), INTENT(IN), VALUE :: nlevel
+          END SUBROUTINE
+
+          SUBROUTINE libxs_predict_set_series_pyramid(model, enable)    &
+     &    BIND(C)
+            IMPORT :: C_PTR, C_INT
+            TYPE(C_PTR), INTENT(IN), VALUE :: model
+            INTEGER(C_INT), INTENT(IN), VALUE :: enable
+          END SUBROUTINE
+
           FUNCTION libxs_predict_push(lock, model, inputs, outputs)     &
      &    BIND(C)
             IMPORT :: C_PTR, C_INT, C_DOUBLE
@@ -1564,10 +1700,9 @@
             INTEGER(C_INT) :: libxs_predict_build
           END FUNCTION
 
-          FUNCTION libxs_predict_build_task(lock, model,                &
+          FUNCTION libxs_predict_build_task(model,                      &
      &    nclusters, order, quality, tid, ntasks) BIND(C)
             IMPORT :: C_PTR, C_INT, C_DOUBLE
-            TYPE(C_PTR), INTENT(IN), VALUE :: lock
             TYPE(C_PTR), INTENT(IN), VALUE :: model
             INTEGER(C_INT), INTENT(IN), VALUE ::                        &
      &        nclusters, order, tid, ntasks

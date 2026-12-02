@@ -103,6 +103,7 @@
         PUBLIC :: libxs_gemm_backend_kind
         PUBLIC :: libxs_syrk_dispatch
         PUBLIC :: libxs_tas_dispatch
+        PUBLIC :: libxs_ozaki_create
 
         INTERFACE libxs_gemm_dispatch
           MODULE PROCEDURE libxs_gemm_dispatch_cpy_jit
@@ -126,6 +127,9 @@
         END INTERFACE
         INTERFACE libxs_tas_dispatch
           MODULE PROCEDURE libxs_tas_dispatch_jit
+        END INTERFACE
+        INTERFACE libxs_ozaki_create
+          MODULE PROCEDURE libxs_ozaki_create_jit
         END INTERFACE
 
       CONTAINS
@@ -451,6 +455,21 @@
      &      dgemm_blas=dgemm_fp,                                        &
      &      sgemm_blas=sgemm_fp,                                        &
      &      registry=registry)
+        END FUNCTION
+
+        !> Create a handle of emulated GEMMs with LIBXSMM's integer
+        !> kernels if built with LIBXSMM (see libxs_ozaki_create_base).
+        FUNCTION libxs_ozaki_create_jit(config, device)
+          TYPE(libxs_ozaki_config_t), INTENT(IN), OPTIONAL :: config
+          TYPE(libxs_ozaki_device_t), INTENT(IN), OPTIONAL :: device
+          TYPE(C_PTR) :: libxs_ozaki_create_jit
+#if defined(__LIBXSMM)
+          libxs_ozaki_create_jit = libxs_ozaki_create_base(config,      &
+     &      device, xgemm_dispatch=C_FUNLOC(libxsmm_dispatch_gemm))
+#else
+          libxs_ozaki_create_jit = libxs_ozaki_create_base(config,      &
+     &      device)
+#endif
         END FUNCTION
 #else
 ! Fallback: BLAS-only (no LIBXS library required)

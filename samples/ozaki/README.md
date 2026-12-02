@@ -112,7 +112,7 @@ selects the default) and also sizes the Scheme-2 moduli.
 
 | Variable    | Default   | Description                                                       |
 |-------------|-----------|-------------------------------------------------------------------|
-| OZAKI_OCL   | 0         | Enable OpenCL/GPU path (0=off, 1=on)                              |
+| OZAKI_OCL   | 1         | OpenCL/GPU path if compiled in (0=host only, 1=on)                |
 | OZAKI_TM    | (auto)    | GPU output tile height, only together with OZAKI_TN (not wgmma)   |
 | OZAKI_TN    | (auto)    | GPU output tile width, only together with OZAKI_TM (not wgmma)    |
 
@@ -122,8 +122,8 @@ OZAKI_SCALAR_ACC, OZAKI_CACHE, OZAKI_ARENA, and more) are
 documented in the
 [LIBXSTREAM Ozaki README](https://github.com/hfp/libxstream/blob/main/samples/ozaki/README.md).
 LIBXSTREAM reads them itself, except OZAKI_GROUPS, which this driver
-reads and passes to the GPU context; all of them take effect only with
-`OZAKI_OCL=1`.
+reads and passes to the GPU context; none of them takes effect with
+`OZAKI_OCL=0`.
 
 ### Monitoring and Diagnostics
 
@@ -137,7 +137,7 @@ reads and passes to the GPU context; all of them take effect only with
 | OZAKI_RSQ       | 0         | Dump A/B when RSQ drops below threshold (updated after dump)      |
 | OZAKI_EXIT      | 1         | Exit on accuracy violation after dump. 0=continue                 |
 
-With `OZAKI_OCL=1`, `OZAKI_VERBOSE` is also the verbosity of the GPU
+With the GPU path, `OZAKI_VERBOSE` is also the verbosity of the GPU
 path: any non-zero value prints notes and warnings about its settings,
 and 3 or more (or a negative value) prints everything.
 
@@ -156,7 +156,7 @@ and 3 or more (or a negative value) prints everything.
 | GEMM_HOSTMEM | 0         | Operands from LIBXSTREAM (page-locked) instead of `malloc`         |
 
 By default, operands are allocated with `malloc`, and no device is
-opened unless the GPU path is enabled (`OZAKI_OCL=1`). A non-zero
+opened if the GPU path is off (`OZAKI_OCL=0`). A non-zero
 `GEMM_HOSTMEM` allocates page-locked memory through LIBXSTREAM, which
 opens a device.
 
@@ -254,7 +254,7 @@ line reports the mean over the timed loop (see `NREPEAT`).
 ./dgemm-wrap.x 256                                      # adaptive scheme (default)
 OZAKI=1 ./dgemm-wrap.x 256                              # mantissa slicing
 OZAKI_TRIM=2 OZAKI=1 ./dgemm-wrap.x 256                 # trim 2 levels (less accurate)
-OZAKI_OCL=1 OZAKI=2 OZAKI_GROUPS=4 ./dgemm-wrap.x 4096  # GPU CRT with K-grouping
+OZAKI=2 OZAKI_GROUPS=4 ./dgemm-wrap.x 4096              # GPU CRT with K-grouping
 OZAKI=3 ./dgemm-wrap.x 4096                             # adaptive scheme selection
 EVIL=512 ./dgemm-wrap.x 1024                            # accuracy grading (wide exponent span)
 EVIL=1 ./dgemm-wrap.x 1024                              # narrow exponent span

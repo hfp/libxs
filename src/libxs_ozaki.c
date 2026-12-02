@@ -23,6 +23,9 @@ struct libxs_ozaki_t {
   unsigned int ncalls, ncomplex, ndevice, ndeclined;
 };
 
+/* provider of a device for handles created without one (libxs_ozaki_register) */
+LIBXS_APIVAR_DEFINE(libxs_ozaki_provider_t internal_libxs_ozaki_provider);
+
 
 #define INTERNAL_OZAKI_REAL double
 #include "libxs_ozaki_real.h"
@@ -149,6 +152,12 @@ LIBXS_API_INLINE void internal_libxs_ozaki_xsmm(libxs_ozaki_t* ozaki, const libx
 }
 
 
+LIBXS_API void libxs_ozaki_register(libxs_ozaki_provider_t provider)
+{
+  internal_libxs_ozaki_provider = provider;
+}
+
+
 LIBXS_API libxs_ozaki_t* libxs_ozaki_create_rt(const libxs_ozaki_config_t* config,
   const libxs_ozaki_device_t* device, const libxs_gemm_backend_t* backend)
 {
@@ -167,6 +176,15 @@ LIBXS_API libxs_ozaki_t* libxs_ozaki_create_rt(const libxs_ozaki_config_t* confi
     memset(result, 0, sizeof(*result));
     if (NULL != config) result->config = *config;
     if (NULL != device) result->device = *device;
+    else if (0 <= result->config.device && NULL != internal_libxs_ozaki_provider) {
+      const char *const env_device = getenv("LIBXS_OZAKI_DEVICE");
+      /* the provider sees the configuration as given (before the host resolves it) */
+      if ((NULL == env_device || 0 != atoi(env_device))
+        && EXIT_SUCCESS != internal_libxs_ozaki_provider(&result->config, &result->device))
+      {
+        memset(&result->device, 0, sizeof(result->device)); /* no device, the host computes */
+      }
+    }
     result->pool = pool;
     result->decay = (NULL == env_decay ? 0 : atoi(env_decay));
     result->xover = (NULL == env_xover ? INTERNAL_OZAKI1_XOVER_DEFAULT : atoi(env_xover));

@@ -8,7 +8,7 @@ GEMM in double or single precision (real or complex) computed from integer produ
 typedef struct libxs_ozaki_config_t {
   int scheme, ndecomp, triangular, trim, groups, maxk;
   int carrier, complex3m, tm, tn;
-  int verbosity;
+  int verbosity, device;
 } libxs_ozaki_config_t;
 
 libxs_ozaki_t* libxs_ozaki_create(const libxs_ozaki_config_t* config,
@@ -34,6 +34,7 @@ A zero-initialized configuration (or NULL) means automatic throughout:
 | complex3m  | >0: complex 3M, <0: block embedding only (device)                          | by size                      |
 | tm, tn     | Tile (device)                                                              | automatic                    |
 | verbosity  | Diagnostics (never statistics)                                             | quiet                        |
+| device     | <0: the host only (see Device)                                             | registered device, if any    |
 
 A positive trim loses accuracy (about 7 bits per diagonal of Ozaki-1). `libxs_ozaki_create` is an inline that detects LIBXSMM at the caller's compile time like [libxs_gemm_dispatch](libxs_gemm.md#dispatch), and `libxs_ozaki_create_rt` takes the backend explicitly (`xgemm_dispatch`), otherwise LIBXSMM is found at runtime if linked. The handle takes the device: `libxs_ozaki_release` releases it.
 
@@ -80,6 +81,32 @@ typedef struct libxs_ozaki_device_t {
 
 A device computes a GEMM before it returns (host operands), or declines (`EXIT_FAILURE`) and then the host computes it. Any function but `gemm` may be NULL. LIBXSTREAM provides a device for OpenCL.
 
+```C
+typedef int (*libxs_ozaki_provider_t)(const libxs_ozaki_config_t* config, libxs_ozaki_device_t* device);
+void libxs_ozaki_register(libxs_ozaki_provider_t provider);
+```
+
+A handle created without a device asks the registered provider for one (NULL withdraws it), unless its configuration says `device < 0` or `LIBXS_OZAKI_DEVICE=0`. LIBXSTREAM registers its device when initialized, hence an application which uses LIBXSTREAM computes its Ozaki GEMMs on the device, from C or Fortran, without asking for it.
+
+## Fortran
+
+```fortran
+TYPE(C_PTR) :: ozaki
+ozaki = libxs_ozaki_create([config] [, device] [, xgemm_dispatch])
+CALL libxs_ozaki_gemm(ozaki, transa, transb, m, n, k,
+     &  alpha, a, lda, b, ldb, beta, c, ldc [, info])
+CALL libxs_ozaki_info(ozaki, info)
+CALL libxs_ozaki_invalidate(ozaki, a, b)
+CALL libxs_ozaki_release(ozaki)
+```
+
+- **Datatype:** the kind of alpha and beta selects it: `REAL(C_DOUBLE)`, `REAL(C_FLOAT)`, `COMPLEX(C_DOUBLE_COMPLEX)`, or `COMPLEX(C_FLOAT_COMPLEX)`.
+- **Arguments:** a, b, and c are `C_LOC` pointers, and `libxs_ozaki_invalidate` takes `C_NULL_PTR` for a matrix that did not change. `config` is a `TYPE(libxs_ozaki_config_t)`, whose defaults mean automatic.
+- **Errors:** `info` receives the status (0: success); otherwise nothing was computed and the caller computes the GEMM. Without `info`, success is assumed: a GEMM fails only for invalid arguments or out of memory, since the host computes what a device declines.
+- **Statistics:** `device` and `declined` of `TYPE(libxs_ozaki_info_t)` are `C_PTR` to C strings.
+- **Device:** the registered device unless `config%device` is negative (see Device), or an explicit `TYPE(libxs_ozaki_device_t)` as an implementation provides it (`C_FUNPTR` and `C_PTR` members).
+- **LIBXSMM:** module LIBXS takes the OPTIONAL `xgemm_dispatch`, otherwise LIBXSMM is found at runtime if it is linked. Module LIBXS_JIT fills it in (`-D__LIBXSMM`).
+
 ## Compile-Time Tuning
 
     LIBXS_OZAKI_BLOCK_M   Rows of a tile (default: 16)
@@ -99,3 +126,5 @@ A device computes a GEMM before it returns (host operands), or declines (`EXIT_F
     LIBXS_OZAKI_DECAY=0..4   Ozaki-1: K-permutation (libxs_sort_t) and a
                              decay diagnostic on stderr (default: 0).
                              Nonzero also selects Ozaki-1 if automatic.
+    LIBXS_OZAKI_DEVICE=0     The host only, i.e., no registered device
+                             (default: the registered device, if any).

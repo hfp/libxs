@@ -215,11 +215,17 @@ libxs_nranks
 libxs_offset
 libxs_otrans
 libxs_otrans_task
+libxs_ozaki_cgemm
+libxs_ozaki_create_base
 libxs_ozaki_create_rt
+libxs_ozaki_dgemm
 libxs_ozaki_gemm
 libxs_ozaki_info
 libxs_ozaki_invalidate
+libxs_ozaki_register
 libxs_ozaki_release
+libxs_ozaki_sgemm
+libxs_ozaki_zgemm
 libxs_pack
 libxs_pfree
 libxs_pfree_lock

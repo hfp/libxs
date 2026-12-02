@@ -14,6 +14,7 @@
         PUBLIC :: libxs_gemm_backend_kind
         PUBLIC :: libxs_syrk_dispatch
         PUBLIC :: libxs_tas_dispatch
+        PUBLIC :: libxs_ozaki_create
         INTERFACE libxs_gemm_dispatch
           MODULE PROCEDURE libxs_gemm_dispatch_base
           MODULE PROCEDURE libxs_gemm_dispatch_ptr_base
@@ -36,6 +37,9 @@
         END INTERFACE
         INTERFACE libxs_tas_dispatch
           MODULE PROCEDURE libxs_tas_dispatch_base
+        END INTERFACE
+        INTERFACE libxs_ozaki_create
+          MODULE PROCEDURE libxs_ozaki_create_base
         END INTERFACE
       CONTAINS
         INCLUDE 'libxs_procs.fi'
