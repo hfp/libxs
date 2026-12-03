@@ -55,7 +55,9 @@ libxs_fprint_partial_f64
 libxs_fprint_partial_i32
 libxs_fprint_partial_i8
 libxs_fprint_ptr
+libxs_fprint_quad
 libxs_fprint_raw
+libxs_fprint_zdiff
 libxs_free
 libxs_free_pool
 libxs_gcd

@@ -634,5 +634,131 @@ int main(void)
     }
   }
 
+  /* quad: norms and means as integrals converge at second order (exp: all derivatives alike) */
+  { const double exact_l2 = sqrt(0.5 * (exp(2.0) - 1)), exact_mean = exp(1.0) - 1;
+    double f[129], el2[2][5], emean[2][5], l2, mean;
+    const int sizes[] = {65, 129};
+    libxs_fprint_t fp;
+    int s, i, k;
+    for (s = 0; s < 2; ++s) {
+      const size_t shape = (size_t)sizes[s];
+      for (i = 0; i < sizes[s]; ++i) f[i] = exp((double)i / (sizes[s] - 1));
+      if (EXIT_SUCCESS != libxs_fprint(&fp, LIBXS_DATATYPE_F64, f, 1, &shape, NULL, 4, 0, 0, 0)) {
+        FPRINTF(stderr, "ERROR line #%i: quad fprint failed\n", __LINE__);
+        exit(EXIT_FAILURE);
+      }
+      for (k = 0; k <= 4; ++k) {
+        if (EXIT_SUCCESS != libxs_fprint_quad(&fp, k, &l2, &mean)) {
+          FPRINTF(stderr, "ERROR line #%i: quad order %i failed\n", __LINE__, k);
+          exit(EXIT_FAILURE);
+        }
+        el2[s][k] = fabs(l2 - exact_l2);
+        emean[s][k] = fabs(mean - exact_mean);
+        if (1 == k && (1E-12 < fabs(l2 - fp.l2[1]) || 1E-12 < emean[s][1])) {
+          FPRINTF(stderr, "ERROR line #%i: quad order 1 l2=%.17g mean=%.17g\n", __LINE__, l2, mean);
+          exit(EXIT_FAILURE);
+        }
+        if (1 != k && el2[s][k] >= fabs(fp.l2[k] - exact_l2)) {
+          FPRINTF(stderr, "ERROR line #%i: quad order %i not closer than l2\n", __LINE__, k);
+          exit(EXIT_FAILURE);
+        }
+      }
+    }
+    for (k = 0; k <= 4; ++k) {
+      if (el2[0][k] < 3 * el2[1][k] || (1 != k && emean[0][k] < 3 * emean[1][k])) {
+        FPRINTF(stderr, "ERROR line #%i: quad order %i: l2 %.3g -> %.3g, mean %.3g -> %.3g\n",
+          __LINE__, k, el2[0][k], el2[1][k], emean[0][k], emean[1][k]);
+        exit(EXIT_FAILURE);
+      }
+    }
+    if (EXIT_SUCCESS == libxs_fprint_quad(&fp, 5, &l2, &mean)) {
+      FPRINTF(stderr, "ERROR line #%i: quad beyond the held order\n", __LINE__);
+      exit(EXIT_FAILURE);
+    }
+  }
+
+  /* quad: two streamed chunks match the batch */
+  { double f[64], bl2, bmean, sl2, smean;
+    const size_t shape = 64;
+    libxs_fprint_t batch, stream;
+    int i, k;
+    for (i = 0; i < 64; ++i) f[i] = cos(2.5 * i / 63.0) + 0.25 * i / 63.0;
+    memset(&stream, 0, sizeof(stream));
+    if (EXIT_SUCCESS != libxs_fprint(&batch, LIBXS_DATATYPE_F64, f, 1, &shape, NULL, 3, 0, 0, 0)
+      || EXIT_SUCCESS != libxs_fprint_partial(&stream, LIBXS_DATATYPE_F64, f, 23, 3)
+      || EXIT_SUCCESS != libxs_fprint_partial(&stream, LIBXS_DATATYPE_F64, f + 23, 41, 3))
+    {
+      FPRINTF(stderr, "ERROR line #%i: quad partial failed\n", __LINE__);
+      exit(EXIT_FAILURE);
+    }
+    for (k = 0; k <= 3; ++k) {
+      if (EXIT_SUCCESS != libxs_fprint_quad(&batch, k, &bl2, &bmean)
+        || EXIT_SUCCESS != libxs_fprint_quad(&stream, k, &sl2, &smean)
+        || 1E-9 * (1 + bl2) < fabs(bl2 - sl2) || 1E-9 * (1 + fabs(bmean)) < fabs(bmean - smean))
+      {
+        FPRINTF(stderr, "ERROR line #%i: quad order %i batch %.17g %.17g stream %.17g %.17g\n",
+          __LINE__, k, bl2, bmean, sl2, smean);
+        exit(EXIT_FAILURE);
+      }
+    }
+  }
+
+  /* quad per axis: norm over all lines of exp(x) * (1 + y) along x */
+  { double f[33 * 17], l2;
+    const size_t shape[] = {33, 17};
+    const double exact = sqrt(0.5 * (exp(2.0) - 1) * 7.0 / 3.0);
+    libxs_fprint_t fp;
+    int i, j, k;
+    for (j = 0; j < 17; ++j) {
+      for (i = 0; i < 33; ++i) f[i + 33 * j] = exp(i / 32.0) * (1 + j / 16.0);
+    }
+    if (EXIT_SUCCESS != libxs_fprint(&fp, LIBXS_DATATYPE_F64, f, 2, shape, NULL, 2, 0, 0,
+      LIBXS_FPRINT_PERAXIS))
+    {
+      FPRINTF(stderr, "ERROR line #%i: quad per-axis fprint failed\n", __LINE__);
+      exit(EXIT_FAILURE);
+    }
+    for (k = 0; k <= 2; ++k) {
+      if (EXIT_SUCCESS != libxs_fprint_quad(&fp, k, &l2, NULL) || 1E-2 * exact < fabs(l2 - exact)) {
+        FPRINTF(stderr, "ERROR line #%i: quad per-axis order %i: %.17g vs %.17g\n",
+          __LINE__, k, l2, exact);
+        exit(EXIT_FAILURE);
+      }
+    }
+  }
+
+  /* zdiff: one smooth function at two resolutions agrees, a bump does not */
+  { double f[257], g[65], z_same, z_self, z_bump, z_back;
+    const size_t nf = 257, ng = 65, nshort = 2;
+    libxs_fprint_t ff, fg, fb, fs;
+    int i;
+    for (i = 0; i < 257; ++i) f[i] = exp(1.3 * i / 256.0) * sin(3.0 * i / 256.0 + 1);
+    for (i = 0; i < 65; ++i) g[i] = exp(1.3 * i / 64.0) * sin(3.0 * i / 64.0 + 1);
+    if (EXIT_SUCCESS != libxs_fprint(&ff, LIBXS_DATATYPE_F64, f, 1, &nf, NULL, 4, 0, 0, 0)
+      || EXIT_SUCCESS != libxs_fprint(&fg, LIBXS_DATATYPE_F64, g, 1, &ng, NULL, 4, 0, 0, 0)
+      || EXIT_SUCCESS != libxs_fprint(&fs, LIBXS_DATATYPE_F64, g, 1, &nshort, NULL, 4, 0, 0, 0))
+    {
+      FPRINTF(stderr, "ERROR line #%i: zdiff fprint failed\n", __LINE__);
+      exit(EXIT_FAILURE);
+    }
+    g[20] += 1E-2;
+    if (EXIT_SUCCESS != libxs_fprint(&fb, LIBXS_DATATYPE_F64, g, 1, &ng, NULL, 4, 0, 0, 0)) {
+      FPRINTF(stderr, "ERROR line #%i: zdiff fprint failed\n", __LINE__);
+      exit(EXIT_FAILURE);
+    }
+    z_same = libxs_fprint_zdiff(&fg, &ff);
+    z_back = libxs_fprint_zdiff(&ff, &fg);
+    z_self = libxs_fprint_zdiff(&ff, &ff);
+    z_bump = libxs_fprint_zdiff(&fb, &ff);
+    FPRINTF(stderr, "zdiff: same=%.3g self=%.3g bump=%.3g\n", z_same, z_self, z_bump);
+    if (0 != z_self || z_same != z_back || 0 > z_same || 2 < z_same || 10 * (z_same + 1) > z_bump
+      || 0 <= libxs_fprint_zdiff(&fs, &ff))
+    {
+      FPRINTF(stderr, "ERROR line #%i: zdiff same=%.17g back=%.17g self=%.17g bump=%.17g\n",
+        __LINE__, z_same, z_back, z_self, z_bump);
+      exit(EXIT_FAILURE);
+    }
+  }
+
   return EXIT_SUCCESS;
 }

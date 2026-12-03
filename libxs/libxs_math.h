@@ -111,6 +111,8 @@ LIBXS_EXTERN_C typedef struct libxs_fprint_t {
   double acc_sum[LIBXS_FPRINT_MAXORDER + 1];
   /** Tail values at each derivative level for junction bridging. */
   double tail[LIBXS_FPRINT_MAXORDER + 1];
+  /** First difference at each derivative level (see libxs_fprint_quad). */
+  double head[LIBXS_FPRINT_MAXORDER + 1];
   /** Derivative norms of the Bernstein approximant (LIBXS_FPRINT_WITH_BERNSTEIN). */
   double bernstein[LIBXS_FPRINT_MAXORDER + 1];
   /** Derivative orders used and original data length. */
@@ -299,6 +301,33 @@ LIBXS_API int libxs_fprint_join(libxs_fprint_t* output,
 LIBXS_API double libxs_fprint_diff(
   const libxs_fprint_t* a, const libxs_fprint_t* b,
   const double weights[]);
+
+/**
+ * L2 norm and signed mean of order k as integrals over the unit interval:
+ * the first and the last difference weigh (k+1)/2 instead of one, which is
+ * the trapezoid rule at order zero and leaves order one as it is. Either
+ * output may be NULL. The stored l2 and mean are sums over the n-k
+ * differences and cover a length of 1-(k-1)/(n-1).
+ * Per-axis fingerprints yield the norm over all lines and the mean of
+ * all lines (trapezoid weights across the lines).
+ * Returns EXIT_FAILURE if the order is not held.
+ */
+LIBXS_API int libxs_fprint_quad(const libxs_fprint_t* info, int k,
+  double* l2, double* mean);
+
+/**
+ * Distance in units of the resolution error: root mean square over the
+ * orders k = 0..min(a->order, b->order)-2 of the differences of the
+ * libxs_fprint_quad norms and means, each divided by
+ *   e_k = (ha^2 + hb^2)/12 * (n_{k+1}^2 / n_k + (1 + k/2) * n_{k+2}),
+ * with h = 1/(n-1) and the norms n of the smoother fingerprint (the
+ * smaller of the two at orders k+1 and k+2, the larger at order k).
+ * Values of order one mean agreement within the resolution error of
+ * samples of one smooth function. Returns a negative value if fewer than
+ * three orders are held.
+ */
+LIBXS_API double libxs_fprint_zdiff(
+  const libxs_fprint_t* a, const libxs_fprint_t* b);
 
 /**
  * Recover unnormalized (raw) value from a fingerprint norm at order k.

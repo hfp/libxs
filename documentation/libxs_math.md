@@ -161,7 +161,8 @@ order 1 slope, order 2 curvature, and so on.
 Uses: compare datasets across resolutions or shapes (`libxs_fprint_diff`),
 judge smoothness and compressibility (`libxs_fprint_decay`), discover the
 element type of opaque data (`LIBXS_DATATYPE_UNKNOWN`), fingerprint streams
-or merge partial results (`libxs_fprint_partial`, `libxs_fprint_join`), rate
+or merge partial results (`libxs_fprint_partial`, `libxs_fprint_join`),
+compare within the resolution error (`libxs_fprint_zdiff`), rate
 roughness against a smooth reference (`libxs_fprint_bernstein`), and measure
 an exact distance between two sample sets (`libxs_fprint_bernstein_diff`).
 
@@ -177,6 +178,7 @@ typedef struct libxs_fprint_t {
   double acc_abs[LIBXS_FPRINT_MAXORDER + 1];
   double acc_sum[LIBXS_FPRINT_MAXORDER + 1];
   double tail[LIBXS_FPRINT_MAXORDER + 1];
+  double head[LIBXS_FPRINT_MAXORDER + 1];
   double bernstein[LIBXS_FPRINT_MAXORDER + 1];
   int order, n;
   int nk[LIBXS_FPRINT_MAXORDER + 1];
@@ -323,6 +325,37 @@ If weights is NULL, default weights w(k) = 1/k! are used. Where both
 fingerprints hold Bernstein norms, w(k) \* (a->bernstein[k] -
 b->bernstein[k])^2 is added for those orders; streamed and joined
 fingerprints hold none.
+
+```C
+int libxs_fprint_quad(const libxs_fprint_t* info, int k,
+  double* l2, double* mean);
+```
+
+L2 norm and signed mean of order k as integrals over the unit interval.
+The first and the last difference weigh (k+1)/2 instead of one, which is
+the trapezoid rule at order zero and leaves order one as it is; both values
+converge at second order for smooth data. Either output may be NULL.
+The stored l2 and mean are plain sums over the n-k differences. For a
+per-axis fingerprint, the result is the norm over all lines and the mean
+of all lines. Returns EXIT_FAILURE if the order is not held.
+
+```C
+double libxs_fprint_zdiff(
+  const libxs_fprint_t* a, const libxs_fprint_t* b);
+```
+
+Distance in units of the resolution error. For the orders
+k = 0..min(a->order, b->order)-2, the differences of the libxs_fprint_quad
+norms and means are divided by
+
+```text
+e(k) = (ha^2 + hb^2)/12 * (n(k+1)^2 / n(k) + (1 + k/2) * n(k+2))
+```
+
+with h = 1/(n-1) and the norms n taken from the smoother of the two
+fingerprints, and combined as a root mean square. Samples of one smooth
+function at two resolutions yield values of order one. Returns a negative
+value if fewer than three orders are held.
 
 ```C
 #define LIBXS_FPRINT_BANDED 1024

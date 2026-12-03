@@ -38,6 +38,7 @@ LIBXS_API_INTERN void internal_libxs_fprint_core(
     info->acc_sum[0] = macc;
     info->nk[0] = n;
     info->tail[0] = cur[n > 0 ? n - 1 : 0];
+    info->head[0] = cur[0];
   }
   for (k = 1; k <= kmax; ++k) {
     const int nk = n - k;
@@ -58,6 +59,7 @@ LIBXS_API_INTERN void internal_libxs_fprint_core(
     info->acc_sum[k] = macc;
     info->nk[k] = nk;
     info->tail[k] = cur[nk > 0 ? nk - 1 : 0];
+    info->head[k] = cur[0];
     scale = pow(invh, k);
     info->l2[k] = sqrt(l2acc * h) * scale;
     info->l1[k] = l1acc * h * scale;
@@ -229,14 +231,20 @@ LIBXS_API int libxs_fprint(libxs_fprint_t* info,
       { /* Iterate over all positions in the non-axis grid. */
         size_t gi;
         int first = 1;
+        double qsq[LIBXS_FPRINT_MAXORDER + 1], qsum[LIBXS_FPRINT_MAXORDER + 1];
+        double wsum = 0;
+        memset(qsq, 0, sizeof(qsq));
+        memset(qsum, 0, sizeof(qsum));
         for (gi = 0; gi < ngrid && EXIT_SUCCESS == result; ++gi) {
           /* Compute byte offset for grid position gi (mixed-radix). */
           size_t offset = 0, rem = gi;
+          double wline = 1; /* trapezoid weight of this line */
           for (d = ndims - 1; d >= 0; --d) {
             size_t sd, coord;
             if (d == axis) continue;
             coord = rem % shape[d];
             rem /= shape[d];
+            if (1 < shape[d] && (0 == coord || shape[d] - 1 == coord)) wline *= 0.5;
             if (NULL != stride) sd = stride[d];
             else { int dd; sd = 1; for (dd = 0; dd < d; ++dd) sd *= shape[dd]; }
             offset += coord * sd * typesize;
@@ -247,6 +255,12 @@ LIBXS_API int libxs_fprint(libxs_fprint_t* info,
               1, &n_axis, &s_axis, order, 0, smooth, flags & ~LIBXS_FPRINT_PERAXIS);
             if (EXIT_SUCCESS == result) {
               int k;
+              for (k = 0; k <= fp1.order; ++k) {
+                const double e = 0.5 * (k - 1), a = fp1.head[k], b = fp1.tail[k];
+                qsq[k] += wline * (fp1.acc_sq[k] + e * (a * a + b * b));
+                qsum[k] += wline * (fp1.acc_sum[k] + e * (a + b));
+              }
+              wsum += wline;
               if (0 != first) { *info = fp1; first = 0; }
               else {
                 for (k = 0; k <= fp1.order; ++k) {
@@ -264,6 +278,14 @@ LIBXS_API int libxs_fprint(libxs_fprint_t* info,
         if (EXIT_SUCCESS == result && 1 < ngrid) {
           int k;
           for (k = 0; k <= info->order; ++k) info->mean[k] /= (double)ngrid;
+        }
+        if (EXIT_SUCCESS == result && 0 < wsum) { /* end terms are folded into the sums */
+          int k;
+          for (k = 0; k <= info->order; ++k) {
+            info->acc_sq[k] = qsq[k] / wsum;
+            info->acc_sum[k] = qsum[k] / wsum;
+            info->head[k] = info->tail[k] = 0;
+          }
         }
       }
     }
@@ -401,6 +423,65 @@ LIBXS_API double libxs_fprint_diff(
     libxs_neumaier_sum(wk * (dl2 * dl2 + dm * dm + db * db), &acc, &comp);
   }
   return sqrt(acc);
+}
+
+
+LIBXS_API int libxs_fprint_quad(const libxs_fprint_t* info, int k,
+  double* l2, double* mean)
+{
+  int result = EXIT_FAILURE;
+  if (NULL != info && 0 <= k && k <= info->order && k <= LIBXS_FPRINT_MAXORDER
+    && 0 < info->nk[k] && 1 < info->n)
+  {
+    const double h = 1.0 / (info->n - 1), e = 0.5 * (k - 1);
+    const double scale = (0 < k ? pow((double)(info->n - 1), k) : 1.0);
+    const double a = info->head[k], b = info->tail[k];
+    if (NULL != l2) {
+      const double sq = h * (info->acc_sq[k] + e * (a * a + b * b));
+      *l2 = (0 < sq ? sqrt(sq) : 0) * scale;
+    }
+    if (NULL != mean) *mean = h * (info->acc_sum[k] + e * (a + b)) * scale;
+    result = EXIT_SUCCESS;
+  }
+  return result;
+}
+
+
+LIBXS_API double libxs_fprint_zdiff(
+  const libxs_fprint_t* a, const libxs_fprint_t* b)
+{
+  double result = -1, acc = 0, comp = 0;
+  double na[LIBXS_FPRINT_MAXORDER + 1], nb[LIBXS_FPRINT_MAXORDER + 1];
+  double ma[LIBXS_FPRINT_MAXORDER + 1], mb[LIBXS_FPRINT_MAXORDER + 1];
+  int kmax, k, nz = 0, unbounded = 0, held = 1;
+  LIBXS_ASSERT(NULL != a && NULL != b);
+  kmax = LIBXS_MIN(a->order, b->order);
+  for (k = 0; k <= kmax && 0 != held; ++k) {
+    if (EXIT_SUCCESS != libxs_fprint_quad(a, k, na + k, ma + k)
+      || EXIT_SUCCESS != libxs_fprint_quad(b, k, nb + k, mb + k))
+    {
+      held = 0;
+    }
+  }
+  if (2 <= kmax && 0 != held) {
+    const double ha = 1.0 / (a->n - 1), hb = 1.0 / (b->n - 1);
+    const double hh = (ha * ha + hb * hb) / 12;
+    for (k = 0; k + 2 <= kmax; ++k) {
+      const double n0 = LIBXS_MAX(na[k], nb[k]);
+      const double n1 = LIBXS_MIN(na[k + 1], nb[k + 1]);
+      const double n2 = LIBXS_MIN(na[k + 2], nb[k + 2]);
+      const double e = hh * ((0 < n0 ? n1 * n1 / n0 : 0) + (1 + 0.5 * k) * n2);
+      const double dn = na[k] - nb[k], dm = ma[k] - mb[k];
+      if (0 < e) {
+        libxs_neumaier_sum((dn * dn + dm * dm) / (e * e), &acc, &comp);
+        nz += 2;
+      }
+      else if (0 != dn || 0 != dm) unbounded = 1;
+    }
+    if (0 != unbounded) result = DBL_MAX;
+    else result = (0 < nz ? sqrt(acc / nz) : 0);
+  }
+  return result;
 }
 
 
@@ -545,6 +626,7 @@ LIBXS_API int libxs_fprint_partial(libxs_fprint_t* info,
           else {
             nk = n;
           }
+          if (0 == info->nk[k] && 0 < nk) info->head[k] = cur[0];
           for (i = 0; i < nk; ++i) {
             const double v = cur[i];
             const double a = v < 0 ? -v : v;
@@ -603,6 +685,8 @@ LIBXS_API int libxs_fprint_join(libxs_fprint_t* output,
           output->acc_abs[k] = ab;
           output->acc_sum[k] = sm;
           output->nk[k] = nk_total;
+          output->head[k] = (0 < a->nk[k] ? a->head[k] : b->head[k]);
+          output->tail[k] = (0 < b->nk[k] ? b->tail[k] : a->tail[k]);
           if (k > 0) {
             const double sa = (a->n > 1)
               ? pow((double)(a->n - 1), k) : 1.0;

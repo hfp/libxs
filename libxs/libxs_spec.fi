@@ -66,6 +66,7 @@
         PUBLIC :: libxs_matdiff_combine
         PUBLIC :: libxs_fprint, libxs_fprint_partial
         PUBLIC :: libxs_fprint_join, libxs_fprint_diff
+        PUBLIC :: libxs_fprint_quad, libxs_fprint_zdiff
         PUBLIC :: libxs_fprint_bernstein
         PUBLIC :: libxs_fprint_bernstein_diff
         PUBLIC :: libxs_registry_create
@@ -386,6 +387,7 @@
           REAL(C_DOUBLE) :: acc_abs(LIBXS_FPRINT_MAXORDER + 1) = 0
           REAL(C_DOUBLE) :: acc_sum(LIBXS_FPRINT_MAXORDER + 1) = 0
           REAL(C_DOUBLE) :: tail(LIBXS_FPRINT_MAXORDER + 1) = 0
+          REAL(C_DOUBLE) :: head(LIBXS_FPRINT_MAXORDER + 1) = 0
           REAL(C_DOUBLE) :: bernstein(LIBXS_FPRINT_MAXORDER + 1) = 0
           INTEGER(C_INT) :: order = 0, n = 0
           INTEGER(C_INT) :: nk(LIBXS_FPRINT_MAXORDER + 1) = 0
@@ -1379,6 +1381,24 @@
             TYPE(libxs_fprint_t), INTENT(IN)  :: a, b
             TYPE(C_PTR), INTENT(IN), VALUE    :: weights
             REAL(C_DOUBLE) :: internal_fprint_diff
+          END FUNCTION
+
+          !> Norm and mean of order k as integrals over [0,1].
+          FUNCTION libxs_fprint_quad(info, k, l2, mean)                 &
+     &    BIND(C, NAME="libxs_fprint_quad")
+            IMPORT :: libxs_fprint_t, C_INT, C_DOUBLE
+            TYPE(libxs_fprint_t), INTENT(IN)  :: info
+            INTEGER(C_INT), INTENT(IN), VALUE :: k
+            REAL(C_DOUBLE), INTENT(OUT)       :: l2, mean
+            INTEGER(C_INT) :: libxs_fprint_quad
+          END FUNCTION
+
+          !> Distance in units of the resolution error.
+          FUNCTION libxs_fprint_zdiff(a, b)                             &
+     &    BIND(C, NAME="libxs_fprint_zdiff")
+            IMPORT :: libxs_fprint_t, C_DOUBLE
+            TYPE(libxs_fprint_t), INTENT(IN)  :: a, b
+            REAL(C_DOUBLE) :: libxs_fprint_zdiff
           END FUNCTION
 
           FUNCTION internal_fprint_bernstein(norms,                     &
