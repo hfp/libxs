@@ -135,11 +135,7 @@ OZAKI_API_INTERN void gemm_init(void)
       const char* const ozaki_verbose_env = getenv("OZAKI_VERBOSE");
       const char* const ozaki_complex_env = getenv("OZAKI_COMPLEX");
       ozaki_scheme = (NULL == ozaki_env ? 3 /*adaptive*/ : atoi(ozaki_env));
-      /**
-       * OZAKI_COMPLEX: 0=original BLAS, 1=CPU, 2=GPU,
-       * 3=original ZGEMM + lock out real GEMM during ZGEMM.
-       * Default: 0 if OZAKI=0, else 2 (GPU preferred, CPU fallback).
-       */
+      /* OZAKI_COMPLEX (see ZGEMM_WRAP) follows OZAKI: 0 if OZAKI=0, else 2 */
       ozaki_complex = (NULL != ozaki_complex_env ? atoi(ozaki_complex_env) : (0 != ozaki_scheme ? 2 : 0));
       if (NULL != ozaki_stat_env) ozaki_stat = atoi(ozaki_stat_env);
       if (NULL != ozaki_verbose_env) ozaki_verbose = atoi(ozaki_verbose_env);

@@ -75,8 +75,8 @@ int main(int argc, char* argv[])
    * GRADE applies the componentwise criterion of the graded BLAS accuracy tests,
    * |fl(AB) - AB| <= f(n) * u * (|alpha||A||B| + |beta||C|), with f(n) linear in n.
    * It answers a different question than CHECK: CHECK compares one scalar against a
-   * fixed threshold (1e-10 for double), which is four to six orders looser than what
-   * these schemes deliver and therefore passes results that are lossy but not broken.
+   * fixed threshold (1e-10 for double), loose enough to pass results that are lossy but
+   * not broken.
    * The bound here scales with the data, so it needs no per-case tuning, and rsq cannot
    * substitute for either: it is 1 - SS_res/SS_tot and saturates at 1 unless the output
    * degenerates. Costs one more reference GEMM and one m-by-n buffer.
@@ -261,12 +261,10 @@ int main(int argc, char* argv[])
 
   /**
    * Per-element exponent spread degrades componentwise accuracy steeply, and far below the
-   * significand width: measured at n=512, the grade is 233 at EVIL=-8 and 8960 at EVIL=-16,
-   * against a bound of f(n)=n. The cause is the accumulated sum of partially aligned terms
-   * rather than any single element leaving the window. Worth saying out loud because eps does
-   * not show it, being dominated by the largest entries: at EVIL=-52 eps reads 6.9e-16 while
-   * l2_rel is 3.4e-04 and the grade 4.7e+09. The exact boundary rises with n, so GRADE
-   * decides the case; this only warns that the question is live.
+   * significand width. The cause is the accumulated sum of partially aligned terms rather
+   * than any single element leaving the window. Worth saying out loud because eps does not
+   * show it, being dominated by the largest entries. The exact boundary rises with n, so
+   * GRADE decides the case; this only warns that the question is live.
    */
   if (0 != evil_perelement && 8 < evil) {
     fprintf(stderr, "WARNING: EVIL=-%i spreads exponents per element;"
@@ -582,14 +580,11 @@ int main(int argc, char* argv[])
      * f counts the summed terms, so it is K: the output width says nothing about how much
      * rounding a dot product accumulated, and the two coincide only for a square GEMM. The
      * constant matters as much as the slope here, because a decomposition rounds a
-     * size-independent number of times on top of the accumulation: measured at TRIM=0 the
-     * grade is 70 to 270 at every size (fp32 Scheme 1: 255 at K=512, 102 at K=2048, 74 at
-     * K=8192, rising as 1/sqrt(K) while K falls), so a bound of K alone leaves no margin
-     * below K=512 and would fail a correct result. Grade A constrains the growth, not the
-     * constant, so the floor carries the part that does not grow. The constant is sized for
-     * the device path: the host reconstruction grades a flat 35 to 42 at every size, while
-     * the hierarchical one on the GPU is several times that, and the smallest failure worth
-     * catching (a trimmed or broken result) has been thousands.
+     * size-independent number of times on top of the accumulation, so a bound of K alone
+     * leaves no margin at small K and would fail a correct result. Grade A constrains the
+     * growth, not the constant, so the floor carries the part that does not grow. The
+     * constant is sized for the device path, whose hierarchical reconstruction grades higher
+     * than the host's, and stays below a trimmed or broken result.
      */
     const double fn = (double)k + 1024.0;
     const int graded = (grade_max <= fn);
@@ -652,8 +647,7 @@ static void* gemm_host_malloc(size_t nbytes, int hostmem)
   }
 #else
   /* Requested but unavailable is an error, not a fallback: silently using
-   * malloc here would be recorded as page-locked when it is not, and the two
-   * differ by an order of magnitude on a PCIe part. */
+   * malloc here would be recorded as page-locked when it is not. */
   if (0 != hostmem) {
     static int reported = 0;
     if (0 == reported) {

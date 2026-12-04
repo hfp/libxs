@@ -131,8 +131,7 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki1_gemm)(const internal_libxs_ozaki_
   /**
    * The pair cutoff starts at the slices the significand needs rather than at the complete
    * product: a pair (i,j) contributes about 2^-((i+j)*w) of the result, so the rest lands
-   * below its last bit. Measured bit-identical there at every K from 512 to 8192 and on the
-   * device path alike; one level further is where it breaks. A negative trim buys the
+   * below its last bit, and one level further breaks the result. A negative trim buys the
    * remainder back, up to the complete product.
    */
   const int cutoff_full = 2 * (nslices - 1);
@@ -657,9 +656,9 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki2_gemm)(const internal_libxs_ozaki_
    * Trim counts moduli, the unit of work, and the truncation follows from what those
    * moduli carry: a product of two b-bit significands summed over K terms needs
    * 2*b + ceil(log2(K)) + 1 bits, so asking for fewer bits than the moduli hold
-   * loses accuracy at no saving. Same accounting as GPU Scheme 2 (internal_libxs_ozaki_crt_bits in
-   * LIBXSTREAM), with the pass's own K rather than a declared bound, which is
-   * tighter. A negative trim adds moduli and buys the precision back.
+   * loses accuracy at no saving. Same accounting as the device's Scheme 2
+   * (internal_libxs_ozaki_crt_bits in LIBXSTREAM), with the pass's own K rather than a
+   * declared bound, which is tighter. A negative trim adds moduli and buys the precision back.
    */
   {
     const int sig = INTERNAL_OZAKI_IS_DOUBLE ? 53 : 24;

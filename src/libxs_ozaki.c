@@ -191,7 +191,7 @@ LIBXS_API libxs_ozaki_t* libxs_ozaki_create_rt(const libxs_ozaki_config_t* confi
     internal_libxs_ozaki_target(result);
     internal_libxs_ozaki_xsmm(result, backend);
     if (1 != result->config.scheme && 2 != result->config.scheme) { /* adaptive on the host */
-      /* slices once AMX is active (faster), residues otherwise (faster and twice as accurate) */
+      /* slices once AMX is active, residues otherwise (also the more accurate scheme) */
       result->config.scheme = ((0 != result->decay || LIBXS_X86_AVX512_AMX <= result->tarch) ? 1 : 2);
     }
   }

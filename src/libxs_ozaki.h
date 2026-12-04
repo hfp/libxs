@@ -82,17 +82,11 @@
 #define INTERNAL_OZAKI1_DEFAULT (INTERNAL_OZAKI1_TRIANGULAR | INTERNAL_OZAKI1_SYMMETRIZE)
 /**
  * Size at or above which INTERNAL_OZAKI1_DEFAULT stops paying, so the full S^2 loop is
- * used instead. Both settings compute the same GEMMs; the triangular form
- * halves loop iterations and accumulation traffic but pairs a swapped-index
- * GEMM with each mirror, which disturbs the access pattern that tile-first
- * accumulation depends on. That trade only wins where the datapath is not
- * already compute-bound, which is small problems. Measured end-to-end, the
- * sign of the effect flips between 1024 and 2048 on every device tried, so
- * a size test needs no device knowledge. Override with LIBXS_OZAKI_SYM_XOVER.
- *
- * The test is strict, so this names the first size that takes the full loop:
- * 1024 still wants the triangular form on every device measured (1.02 to
- * 1.27), and 2048 is where it stops paying.
+ * used instead (the test is strict). Both settings compute the same GEMMs; the triangular
+ * form halves loop iterations and accumulation traffic but pairs a swapped-index GEMM with
+ * each mirror, which disturbs the access pattern that tile-first accumulation depends on.
+ * That trade only wins where the datapath is not already compute-bound, i.e., small
+ * problems, so a size test needs no device knowledge. Override with LIBXS_OZAKI_SYM_XOVER.
  */
 #define INTERNAL_OZAKI1_XOVER_DEFAULT 2048
 
@@ -187,7 +181,7 @@
 #endif
 
 #define INTERNAL_OZAKI2_AMX_NACC 6
-/* Below this problem size (cube root of M*N*K) AMX loses to VNNI by up to 1.6x, above it wins up to 4x */
+/* problem size (cube root of M*N*K) below which AMX loses to VNNI */
 #define INTERNAL_OZAKI2_AMX_MIN 640
 
 /* VPDPBUUD can be compiled (it runs if the CPU has AVX512_INT8) */
