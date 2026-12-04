@@ -464,8 +464,11 @@
           TYPE(libxs_ozaki_device_t), INTENT(IN), OPTIONAL :: device
           TYPE(C_PTR) :: libxs_ozaki_create_jit
 #if defined(__LIBXSMM)
+          TYPE(C_FUNPTR) :: xdisp_fp
+          ! C_FUNLOC as an argument gives a text relocation (-fPIC)
+          xdisp_fp = C_FUNLOC(libxsmm_dispatch_gemm)
           libxs_ozaki_create_jit = libxs_ozaki_create_base(config,      &
-     &      device, xgemm_dispatch=C_FUNLOC(libxsmm_dispatch_gemm))
+     &      device, xgemm_dispatch=xdisp_fp)
 #else
           libxs_ozaki_create_jit = libxs_ozaki_create_base(config,      &
      &      device)
