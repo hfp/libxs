@@ -7,17 +7,12 @@
 * Further information: https://github.com/hfp/libxs/                          *
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
-/* Per precision, i.e., included by libxs_ozaki.c once per INTERNAL_OZAKI_REAL (no include guard). */
 
 /**
- * Extract IEEE-754 biased exponent and full mantissa (with implicit bit)
- * into uint64_t. Returns sign (+1 or -1); for zero/subnormal/NaN/Inf
- * sets exp_biased=0 and mantissa=0, returns +1.
- *
- * Special-value detection is done entirely via the raw exponent field
- * after bit-extraction, avoiding the previous float cast which was
- * incorrect for double precision (finite doubles > ~3.4e38 overflow
- * to float-Inf, producing a false positive).
+ * Biased exponent and mantissa (implicit bit included) of an IEEE-754 value, and its sign;
+ * zero, subnormal, NaN, and Inf give 0 and 0 (a subnormal keeps its sign, the others give
+ * +1). Special values are told by the raw exponent field: a cast to float turns finite
+ * doubles beyond FLT_MAX into Inf.
  */
 LIBXS_API_INLINE int INTERNAL_OZAKI_FN(ozaki_extract)(INTERNAL_OZAKI_REAL value, int16_t* exp_biased, uint64_t* mantissa)
 {
@@ -57,14 +52,11 @@ LIBXS_API_INLINE int INTERNAL_OZAKI_FN(ozaki_extract)(INTERNAL_OZAKI_REAL value,
     exp_raw = (uint16_t)((bits >> INTERNAL_OZAKI_MANT_BITS) & INTERNAL_OZAKI_EXP_MASK);
     frac = bits & ((1ULL << INTERNAL_OZAKI_MANT_BITS) - 1ULL);
 
-    /**
-     * exp_raw == 0: subnormal (treated as zero).
-     * exp_raw == INTERNAL_OZAKI_EXP_MASK: Inf (frac==0) or NaN (frac!=0).
-     */
+    /* zero exponent field: subnormal (as zero); all ones: Inf (frac == 0) or NaN */
     if (0 == exp_raw || exp_raw == (uint16_t)INTERNAL_OZAKI_EXP_MASK) {
       *exp_biased = 0;
       *mantissa = 0;
-      if (0 != exp_raw) sign = 1; /* NaN/Inf: return 1 */
+      if (0 != exp_raw) sign = 1;
     }
     else {
       *exp_biased = (int16_t)exp_raw;
@@ -76,10 +68,8 @@ LIBXS_API_INLINE int INTERNAL_OZAKI_FN(ozaki_extract)(INTERNAL_OZAKI_REAL value,
 
 
 /**
- * Split a (pre-aligned) mantissa into signed 7-bit digits.
- * The mantissa is expected to be in the same format as produced
- * by INTERNAL_OZAKI_FN(ozaki_extract) (implicit bit at position INTERNAL_OZAKI_MANT_BITS),
- * but may have been right-shifted for exponent alignment.
+ * Signed 7-bit digits of a mantissa as INTERNAL_OZAKI_FN(ozaki_extract) gives it (implicit
+ * bit at INTERNAL_OZAKI_MANT_BITS), possibly right-shifted for alignment.
  */
 LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki1_split)(uint64_t mantissa, int sign, int8_t digits[INTERNAL_OZAKI1_MAXSLICES],
   int nslices)
@@ -203,10 +193,7 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki1_gemm)(const internal_libxs_ozaki_
   {
     int row, col, ib, jb, mi, nj, kb_grp;
     int slice_a, slice_b;
-    /**
-     * Phase 3: scale C by beta (once, before K-group loop).
-     * Per BLAS spec, beta=0 must zero C unconditionally (NaN/Inf safe).
-     */
+    /* Phase 3: beta=0 zeroes C rather than scaling it, as C may hold NaN or Inf (BLAS) */
 #if defined(_OPENMP)
 #   pragma omp for INTERNAL_OZAKI_OMP_SCHEDULE
 #endif
@@ -220,14 +207,10 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki1_gemm)(const internal_libxs_ozaki_
       }
     }
 
-    /* K-group loop: process K in chunks of call->maxk */
     for (kb_grp = 0; kb_grp < K; kb_grp += K_grp_size) {
       const int K_len = LIBXS_MIN(K_grp_size, K - kb_grp);
 
-      /**
-       * Compute K-permutation for smoothness (single-threaded).
-       * B is K_len rows x N cols in column-major (non-transposed).
-       */
+      /* K-permutation for smoothness (single-threaded); B is K_len x N, column-major */
       if (NULL != k_perm) {
 #if defined(_OPENMP)
 #       pragma omp single
@@ -357,11 +340,7 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki1_gemm)(const internal_libxs_ozaki_
         eff_cutoff = (sma >= 0 && smb >= 0) ? LIBXS_MIN(cutoff, sma + smb) : -1;
       }
 
-      /**
-       * Forward-difference decay diagnostic (first K-group, verbose only).
-       * Uses libxs_fprint (1D) on int8 slice buffers to report per-axis Linf
-       * at each derivative order - characterizes exploitable smoothness.
-       */
+      /* verbose, first K-group: Linf per axis and derivative order of the slices */
 #if defined(_OPENMP)
 #     pragma omp single nowait
 #endif
@@ -480,15 +459,12 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki1_gemm)(const internal_libxs_ozaki_
 #endif
 
       /**
-       * Phase 4: tile-first GEMM + accumulate for this K-group.
-       * Tiles outermost (single omp for): C stays in a local buffer
-       * across all slice pairs - one load + one store per tile instead
-       * of a read-modify-write per pair. Also eliminates per-pair
-       * omp-for barriers (implicit barrier at end of tile loop suffices).
+       * Phase 4: tiles outermost, so C stays local across all slice pairs: one load and store
+       * per tile, and no barrier per pair. AMX tiles are configured per thread, not per panel.
        */
 #if defined(LIBXS_INTRINSICS_AMX) && defined(LIBXS_INTRINSICS_AVX512) && \
   16 == LIBXS_OZAKI_BLOCK_M && 16 == LIBXS_OZAKI_BLOCK_N && (16 == LIBXS_OZAKI_BLOCK_K || 32 == LIBXS_OZAKI_BLOCK_K || 64 == LIBXS_OZAKI_BLOCK_K)
-      if (0 != use_amx) internal_libxs_ozaki_amx_configure((int)(K_grp_pad % 64)); /* per thread, not per panel call */
+      if (0 != use_amx) internal_libxs_ozaki_amx_configure((int)(K_grp_pad % 64));
 #endif
 #if defined(_OPENMP)
 #     pragma omp for LIBXS_OPENMP_COLLAPSE(2) INTERNAL_OZAKI_OMP_SCHEDULE
@@ -500,16 +476,14 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki1_gemm)(const internal_libxs_ozaki_
           INTERNAL_OZAKI_REAL* const cb = c + jb * ldcv + ib;
           LIBXS_ALIGNED(INTERNAL_OZAKI_REAL c_local[LIBXS_OZAKI_BLOCK_M * LIBXS_OZAKI_BLOCK_N], LIBXS_ALIGNMENT);
           LIBXS_ALIGNED(int32_t c_acc[LIBXS_OZAKI_BLOCK_M * LIBXS_OZAKI_BLOCK_N], LIBXS_ALIGNMENT);
-          const int ldacc = (0 != use_xsmm ? LIBXS_OZAKI_BLOCK_N : jblk); /* LIBXSMM stores padded rows */
+          const int ldacc = (0 != use_xsmm ? LIBXS_OZAKI_BLOCK_N : jblk); /* LIBXSMM pads */
 
-          /* Load current C tile into contiguous local buffer */
           for (nj = 0; nj < jblk; ++nj) {
             for (mi = 0; mi < iblk; ++mi) {
               c_local[mi * jblk + nj] = cb[mi + nj * ldcv];
             }
           }
 
-          /* Accumulate all slice pairs into c_local */
           LIBXS_PRAGMA_LOOP_COUNT(1, INTERNAL_OZAKI1_MAXSLICES_CAP, INTERNAL_OZAKI1_NSLICES_AVG)
           for (slice_a = 0; slice_a < nslices && slice_a <= eff_cutoff; ++slice_a) {
             const int sb_start = (0 != (oz1_flags & INTERNAL_OZAKI1_TRIANGULAR)) ? slice_a : 0;
@@ -575,7 +549,6 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki1_gemm)(const internal_libxs_ozaki_
             }
           }
 
-          /* Store c_local back to C */
           for (nj = 0; nj < jblk; ++nj) {
             for (mi = 0; mi < iblk; ++mi) {
               cb[mi + nj * ldcv] = c_local[mi * jblk + nj];
@@ -671,7 +644,6 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki2_gemm)(const internal_libxs_ozaki_
     oztrim_bits = LIBXS_CLMP(sig - (0 < avail ? avail / 2 : 0), 0, sig - 1);
   }
 
-  /* Precompute Garner modular inverse table */
   memset(garner_inv, 0, sizeof(garner_inv));
   for (i = 0; i < nmoduli; ++i) {
     for (j = i + 1; j < nmoduli; ++j) {
@@ -706,7 +678,7 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki2_gemm)(const internal_libxs_ozaki_
     if (NULL == b_packed) use_amx = 0;
   }
 #endif
-  /* AMX takes a unit of INTERNAL_OZAKI2_AMX_NACC column blocks per work item, the other paths one block */
+  /* AMX takes INTERNAL_OZAKI2_AMX_NACC column blocks per work item, the other paths one */
   jstep = (0 != use_amx ? INTERNAL_OZAKI2_AMX_NACC * LIBXS_OZAKI_BLOCK_N : LIBXS_OZAKI_BLOCK_N);
   if (0 != use_xsmm) {
     b_packed = (int32_t*)libxs_malloc(call->pool, (size_t)nmoduli * LIBXS_UPDIV(N, LIBXS_OZAKI_BLOCK_N) * K_grp_pad * LIBXS_OZAKI_BLOCK_N, 0);
@@ -714,7 +686,7 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki2_gemm)(const internal_libxs_ozaki_
   }
 #if defined(LIBXS_INTRINSICS_AVX512) && 16 == LIBXS_OZAKI_BLOCK_N && \
   (LIBXS_X86_AVX512 <= LIBXS_STATIC_TARGET_ARCH || LIBXS_X86_AVX512 <= LIBXS_MAX_STATIC_TARGET_ARCH)
-  { /* VPDPBUSD is corrected by +128*row_sum(A), which depends on row, modulus, and K chunk but not on the tile */
+  { /* VPDPBUSD's +128*row_sum(A) depends on row, modulus and K chunk, not on the tile */
     int biased = (LIBXS_X86_AVX512 <= tarch);
     biased = (biased && 0 == use_xsmm);
 # if defined(INTERNAL_OZAKI2_BUUD)
@@ -736,10 +708,7 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki2_gemm)(const internal_libxs_ozaki_
   {
     int row, col, ib, jb, jw, mi, nj, kb, kb_grp;
     int pidx;
-    /**
-     * Phase 3: scale C by beta (once, before K-group loop).
-     * Per BLAS spec, beta=0 must zero C unconditionally (NaN/Inf safe).
-     */
+    /* Phase 3: beta=0 zeroes C rather than scaling it, as C may hold NaN or Inf (BLAS) */
 #if defined(_OPENMP)
 # pragma omp for INTERNAL_OZAKI_OMP_SCHEDULE
 #endif
@@ -753,7 +722,6 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki2_gemm)(const internal_libxs_ozaki_
       }
     }
 
-    /* K-group loop: process K in chunks of call->maxk */
     for (kb_grp = 0; kb_grp < K; kb_grp += K_grp_size) {
       const int K_len = LIBXS_MIN(K_grp_size, K - kb_grp);
 
@@ -764,7 +732,6 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki2_gemm)(const internal_libxs_ozaki_
       for (row = 0; row < M; ++row) {
         int16_t row_max_exp = 0;
         int kk;
-        /* Zero this row's residue buffers */
         for (pidx = 0; pidx < nmoduli; ++pidx) {
           memset(a_res + (long)pidx * M * K_grp_pad + (long)row * K_grp_pad, 0, (size_t)K_grp_pad);
           if (NULL != a_rowsum) memset(a_rowsum + ((size_t)pidx * M + row) * nchunk, 0, (size_t)nchunk * sizeof(int32_t));
@@ -776,7 +743,8 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki2_gemm)(const internal_libxs_ozaki_
           if (e > row_max_exp) row_max_exp = e;
         }
         expa_raw[row] = row_max_exp;
-        for (kk = kb_grp; kk < kb_grp + K_len; kk += K_CHUNK) { /* local row sums: rows of two threads share lines */
+        /* row sums in a local buffer: rows of two threads share cache lines */
+        for (kk = kb_grp; kk < kb_grp + K_len; kk += K_CHUNK) {
           const int kend = LIBXS_MIN(kk + (int)K_CHUNK, kb_grp + K_len);
           int32_t rsum[INTERNAL_OZAKI2_NMODULI_CAP];
           int kc;
@@ -813,7 +781,6 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki2_gemm)(const internal_libxs_ozaki_
       for (col = 0; col < N; ++col) {
         int16_t col_max_exp = 0;
         int kk;
-        /* Zero this column's residue buffers */
         for (pidx = 0; pidx < nmoduli; ++pidx) {
           memset(b_res + (long)pidx * N * K_grp_pad + (long)col * K_grp_pad, 0, (size_t)K_grp_pad);
         }
@@ -893,8 +860,8 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki2_gemm)(const internal_libxs_ozaki_
       }
 
       /**
-       * Phase 4: CRT dot products + accumulate for this K-group.
-       * K_CHUNK loop retained for int32 safety when LIBXS_OZAKI_KGROUP > K_CHUNK.
+       * Phase 4: CRT dot products, where the K_CHUNK loop keeps the int32 accumulation exact
+       * when LIBXS_OZAKI_KGROUP exceeds K_CHUNK.
        */
 #if defined(LIBXS_INTRINSICS_AMX) && defined(LIBXS_INTRINSICS_AVX512) && \
   16 == LIBXS_OZAKI_BLOCK_M && 16 == LIBXS_OZAKI_BLOCK_N && (16 == LIBXS_OZAKI_BLOCK_K || 32 == LIBXS_OZAKI_BLOCK_K || 64 == LIBXS_OZAKI_BLOCK_K)
@@ -908,9 +875,10 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki2_gemm)(const internal_libxs_ozaki_
           const int iblk = LIBXS_MIN(LIBXS_OZAKI_BLOCK_M, M - ib);
           const int jend = LIBXS_MIN(jw + jstep, N);
           int jamx = jw; /* columns [jw, jamx) are done by AMX */
+          /* edge rows stay on the per-tile path: a_res has no row padding */
 #if defined(LIBXS_INTRINSICS_AMX) && defined(LIBXS_INTRINSICS_AVX512) && \
   16 == LIBXS_OZAKI_BLOCK_M && 16 == LIBXS_OZAKI_BLOCK_N && (16 == LIBXS_OZAKI_BLOCK_K || 32 == LIBXS_OZAKI_BLOCK_K || 64 == LIBXS_OZAKI_BLOCK_K)
-          if (0 != use_amx && LIBXS_OZAKI_BLOCK_M == iblk) { /* edge rows stay on the per-tile path: a_res has no row padding */
+          if (0 != use_amx && LIBXS_OZAKI_BLOCK_M == iblk) {
             const int npanel = (int)((jend - jw) / LIBXS_OZAKI_BLOCK_N);
             if (0 < npanel) {
               const int N_blocks = LIBXS_UPDIV(N, LIBXS_OZAKI_BLOCK_N);
@@ -998,11 +966,6 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki2_gemm)(const internal_libxs_ozaki_
               }
             }
             else
-            /**
-             * Fused GEMM + mod-reduce: inline VNNI panel per modulus, Barrett-
-             * reduce accumulators in-register, accumulate into tile_res.
-             * Eliminates partial[] buffer and per-modulus function call overhead.
-             */
 #if defined(LIBXS_INTRINSICS_AVX512) && 16 == LIBXS_OZAKI_BLOCK_N && \
     (LIBXS_X86_AVX512 <= LIBXS_STATIC_TARGET_ARCH || LIBXS_X86_AVX512 <= LIBXS_MAX_STATIC_TARGET_ARCH)
             if (LIBXS_OZAKI_BLOCK_N == jblk && LIBXS_X86_AVX512 <= tarch) {
@@ -1092,13 +1055,8 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki2_gemm)(const internal_libxs_ozaki_
 
 
 /**
- * Construct block-augmented A_hat from interleaved complex A.
- *
- * For transa='N': A_hat = [Ar, -Ai; Ai, Ar]  (2*a_rows x 2*a_cols)
- * For transa='T': A_hat = [Ar, Ai; -Ai, Ar]  (2*a_rows x 2*a_cols)
- *
- * In both cases, op(A_hat) = [op(Ar), -op(Ai); op(Ai), op(Ar)]
- * so that op(A_hat) * [op(Br); op(Bi)] = [Re(C); Im(C)].
+ * A_hat = [Ar, -Ai; Ai, Ar] for 'N' and [Ar, Ai; -Ai, Ar] for 'T' (2*a_rows x 2*a_cols),
+ * so op(A_hat) = [op(Ar), -op(Ai); op(Ai), op(Ar)] either way.
  */
 LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki_block_a)(const INTERNAL_OZAKI_REAL* LIBXS_RESTRICT a, int lda,
   INTERNAL_OZAKI_REAL* LIBXS_RESTRICT a_hat, int a_rows, int a_cols, int ta)
@@ -1122,12 +1080,8 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki_block_a)(const INTERNAL_OZAKI_REAL
 
 
 /**
- * Construct block-augmented B_hat from interleaved complex B.
- *
- * For transb='N': B_hat = [Br; Bi]  (2*b_rows x b_cols), stacked vertically
- * For transb='T': B_hat = [Br, Bi]  (b_rows x 2*b_cols), placed side by side
- *
- * In both cases, op(B_hat) = [op(Br); op(Bi)] (2K x N).
+ * B_hat = [Br; Bi] for 'N' (2*b_rows x b_cols) and [Br, Bi] for 'T' (b_rows x 2*b_cols),
+ * so op(B_hat) = [op(Br); op(Bi)] (2K x N) either way.
  */
 LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki_block_b)(const INTERNAL_OZAKI_REAL* LIBXS_RESTRICT b, int ldb,
   INTERNAL_OZAKI_REAL* LIBXS_RESTRICT b_hat, int b_rows, int b_cols, int tb, int conj)
@@ -1163,12 +1117,8 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki_block_b)(const INTERNAL_OZAKI_REAL
 
 
 /**
- * Extract Re/Im from block result C_hat (2M x N), apply complex alpha/beta,
- * write to interleaved complex output C.
- *
- * C_hat layout (2M x N, column-major, ldc_hat = 2*m):
- *   Rows 0..m-1   = Re(A*B)
- *   Rows m..2m-1  = Im(A*B)
+ * Re(A*B) is rows 0..m-1 and Im(A*B) rows m..2m-1 of C_hat (ldc_hat = 2*m); complex alpha
+ * and beta are applied into the interleaved C.
  */
 LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki_block_c)(INTERNAL_OZAKI_REAL* LIBXS_RESTRICT c, int ldc,
   const INTERNAL_OZAKI_REAL* LIBXS_RESTRICT c_hat, int m, int n, INTERNAL_OZAKI_REAL ar, INTERNAL_OZAKI_REAL ai,
@@ -1213,10 +1163,10 @@ LIBXS_API_INLINE void INTERNAL_OZAKI_FN(ozaki_host)(const internal_libxs_ozaki_c
 
 
 /**
- * Complex GEMM (interleaved, alpha and beta point to two values) as one real GEMM of the handle:
- * op(A_hat) = [op(Ar), -op(Ai); op(Ai), op(Ar)] times op(B_hat) = [op(Br); op(Bi)] gives
- * [Re; Im] (2M x N). Re and Im of a row or column share their exponent, which a split into
- * separate real products (3M) would not, and the cancellation between them is then exact.
+ * Complex GEMM (interleaved, alpha and beta point to two values) as one real GEMM of the
+ * handle: op(A_hat) = [op(Ar), -op(Ai); op(Ai), op(Ar)] times op(B_hat) = [op(Br); op(Bi)]
+ * gives [Re; Im] (2M x N). Re and Im of a row or column share their exponent, which a split
+ * into separate real products (3M) would not, and the cancellation between them is then exact.
  */
 LIBXS_API_INLINE int INTERNAL_OZAKI_FN(ozaki_complex)(libxs_ozaki_t* ozaki,
   const char* transa, const char* transb, const int* m, const int* n, const int* k,
@@ -1224,7 +1174,7 @@ LIBXS_API_INLINE int INTERNAL_OZAKI_FN(ozaki_complex)(libxs_ozaki_t* ozaki,
   const int* ldb, const INTERNAL_OZAKI_REAL* beta, INTERNAL_OZAKI_REAL* c, const int* ldc)
 {
   const int M = *m, N = *n, K = *k;
-  /* 'T' and 'C' both store the transpose; 'C' takes the sign pattern of 'N' as conjugation cancels the flip of 'T' */
+  /* 'C' stores the transpose like 'T' but the signs of 'N': conjugation cancels the flip */
   const int ca = ('C' == *transa || 'c' == *transa);
   const int cb = ('C' == *transb || 'c' == *transb);
   const int ta = (*transa != 'N' && *transa != 'n');

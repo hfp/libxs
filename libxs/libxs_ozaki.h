@@ -91,7 +91,7 @@ LIBXS_API void libxs_ozaki_register(libxs_ozaki_provider_t provider);
 LIBXS_API libxs_ozaki_t* libxs_ozaki_create_rt(const libxs_ozaki_config_t* config,
   const libxs_ozaki_device_t* device, const libxs_gemm_backend_t* backend);
 
-/** Create a handle (see libxs_ozaki_create_rt), with the backend selected at the caller's compile time. */
+/** Create a handle (libxs_ozaki_create_rt) with the backend of the caller's compile time. */
 LIBXS_API_INLINE libxs_ozaki_t* libxs_ozaki_create(const libxs_ozaki_config_t* config,
   const libxs_ozaki_device_t* device)
 {
@@ -112,7 +112,7 @@ LIBXS_API int libxs_ozaki_gemm(libxs_ozaki_t* ozaki, libxs_data_t datatype, char
   int m, int n, int k, const void* alpha, const void* a, int lda, const void* b, int ldb,
   const void* beta, void* c, int ldc);
 
-/** Matrices a and b (either may be NULL) changed since a previous call (see libxs_ozaki_device_t). */
+/** a and b (either may be NULL) changed since a previous call (see libxs_ozaki_device_t). */
 LIBXS_API void libxs_ozaki_invalidate(libxs_ozaki_t* ozaki, const void* a, const void* b);
 
 /** What the handle did so far (see libxs_ozaki_info_t). */

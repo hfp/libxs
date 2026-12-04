@@ -77,7 +77,10 @@ OZAKI_API_INTERN void gemm_atexit(void)
 
 
 #if defined(__LIBXSTREAM)
-/* OZAKI_COMPLEX=1 asks for the host's block embedding: the device declines complex GEMMs (and still runs the real one) */
+/**
+ * OZAKI_COMPLEX=1 asks for the host's block embedding: the device declines complex GEMMs
+ * and still runs the real one.
+ */
 LIBXS_INLINE int ozaki_device_gemm(void* ctx, libxs_data_t datatype, char transa, char transb, int m, int n, int k,
   const void* alpha, const void* a, int lda, const void* b, int ldb, const void* beta, void* c, int ldc)
 {
@@ -270,10 +273,7 @@ OZAKI_API_INTERN LIBXS_ATTRIBUTE_WEAK void GEMM_WRAP(const char* transa, const c
 
   gemm_init();
 
-  /**
-   * Quick-return for degenerate dimensions (BLAS spec: valid no-op).
-   * Pointers may be NULL when any dimension is zero.
-   */
+  /* BLAS allows zero dimensions (a no-op), and then the pointers may be NULL */
   if (*m > 0 && *n > 0 && *k > 0) {
     LIBXS_ASSERT(NULL != a && NULL != b && NULL != c);
     LIBXS_ASSERT(NULL != lda && NULL != ldb && NULL != ldc);

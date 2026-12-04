@@ -48,7 +48,7 @@ LIBXS_API_INLINE void internal_libxs_ozaki_call(const libxs_ozaki_t* ozaki, int 
   if (0 < ozaki->config.ndecomp) call->n = ozaki->config.ndecomp;
   else if (1 == ozaki->config.scheme) call->n = (0 != isdouble ? 8 : 4);
   else call->n = (0 != isdouble ? 16 : 9);
-  /* decided per call: a process sees a mix of sizes, and the first one must not decide for all */
+  /* per call: a process sees a mix of sizes, and the first one must not decide for all */
   if (0 < ozaki->config.triangular) call->flags = INTERNAL_OZAKI1_DEFAULT;
   else if (0 > ozaki->config.triangular) call->flags = 0;
   else call->flags = (largest < ozaki->xover ? INTERNAL_OZAKI1_DEFAULT : 0);
@@ -114,7 +114,7 @@ LIBXS_API_INLINE void internal_libxs_ozaki_target(libxs_ozaki_t* ozaki)
 #else
     reason = "not compiled in";
 #endif
-    /* say why an explicit request falls back: silently, VNNI was once measured as AMX */
+    /* say why an explicit request falls back: otherwise a VNNI run passes for an AMX one */
     if (NULL != reason && 0 < ozaki->amx) {
       fprintf(stderr, "LIBXS WARNING: LIBXS_OZAKI_AMX=%i has no effect, AMX is %s\n", ozaki->amx, reason);
     }

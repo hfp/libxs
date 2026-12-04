@@ -8,7 +8,7 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 #include "gemm.h"
-/* the driver declares the BLAS GEMMs itself, which mkl.h (libxs_gemm.h with __MKL) contradicts */
+/* the driver declares the BLAS GEMMs itself, contradicting mkl.h (libxs_gemm.h with __MKL) */
 #if defined(__MKL)
 # undef __MKL
 #endif
@@ -47,10 +47,8 @@
 #define ZGEMM_REAL LIBXS_CONCATENATE(__real_, ZGEMM)
 
 /**
- * Precision-specific type and variable names (enable dual-precision builds).
- * These macros redirect "friendly" names used throughout the implementation
- * to unique symbols, e.g. gemm_original -> dgemm_original (double) or
- * sgemm_original (float). Both precisions can coexist in one binary.
+ * Precision-specific names (e.g., gemm_original -> dgemm_original or sgemm_original),
+ * so both precisions coexist in one binary.
  */
 #define gemm_function_t LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_ftype_t)
 #define zgemm_function_t LIBXS_CPREFIX(GEMM_REAL_TYPE, gemm_ftype_t)

@@ -33,8 +33,9 @@
 
 /**
  * Per precision: libxs_ozaki.c includes libxs_ozaki_real.h once per INTERNAL_OZAKI_REAL
- * (double, float), and the macros below are expanded where they are used, i.e., per inclusion.
- * Hence no #if on them outside of a function body, and pragmas take the *_CAP or *_AVG constants.
+ * (double, float), and the macros below are expanded where they are used, i.e., per
+ * inclusion. Hence no #if on them outside of a function body, and pragmas take the *_CAP or
+ * *_AVG constants.
  */
 #define INTERNAL_OZAKI_ISDOUBLE_double 1
 #define INTERNAL_OZAKI_ISDOUBLE_float 0
@@ -90,11 +91,7 @@
  */
 #define INTERNAL_OZAKI1_XOVER_DEFAULT 2048
 
-/**
- * Scalar int8 GEMM fallback: C[M,N] += A[M,K] * B'[N,K] via per-element
- * dot product. Used for edge tiles where N < LIBXS_OZAKI_BLOCK_N (panel path not
- * applicable). Auto-vectorizable inner loop.
- */
+/* scalar int8 GEMM for edge tiles (N < LIBXS_OZAKI_BLOCK_N), where the panels do not apply */
 #define INTERNAL_OZAKI_GEMM_INT8_BODY(ELEM_T, DOT_FN) \
   { \
     int int8_mi_, int8_nj_, int8_kb_; \
@@ -153,10 +150,7 @@
 #define INTERNAL_OZAKI_AMX_TILE_AT 3
 #define INTERNAL_OZAKI_AMX_TILE_BT 4
 
-/**
- * Dispatch helper: select BSSD (native int8) vs VNNI (base AVX-512).
- * Arguments are statement blocks (may contain do{}while(0) macros).
- */
+/* BSSD (native int8) or VNNI (base AVX-512); arguments are statements, e.g., do-while(0) */
 #if (LIBXS_X86_AVX512_INT8 <= LIBXS_STATIC_TARGET_ARCH) || (LIBXS_X86_AVX512_INT8 <= LIBXS_MAX_STATIC_TARGET_ARCH)
 # define INTERNAL_OZAKI_DISPATCH_I8(BSSD_CALL, VNNI_CALL) \
     if (LIBXS_X86_AVX512_INT8 <= tarch) { BSSD_CALL; } else { VNNI_CALL; }
@@ -164,18 +158,14 @@
 # define INTERNAL_OZAKI_DISPATCH_I8(BSSD_CALL, VNNI_CALL) { VNNI_CALL; }
 #endif
 
-/* Non-zero if the 512-bit VNNI panels may execute (compile-time true if implied by the baseline). */
+/* non-zero if the 512-bit VNNI panels may run (compile-time true if the baseline implies it) */
 #if (LIBXS_X86_AVX512 <= LIBXS_STATIC_TARGET_ARCH)
 # define INTERNAL_OZAKI_VNNI512 1
 #else
 # define INTERNAL_OZAKI_VNNI512 (LIBXS_X86_AVX512 <= tarch)
 #endif
 
-/**
- * Number of (mi,nj) elements processed in one Garner reconstruction batch.
- * Batching exposes data-parallelism across independent elements so the
- * compiler can auto-vectorize the per-element Garner inner loop.
- */
+/* elements per Garner batch, independent so that the compiler can vectorize across them */
 #if !defined(LIBXS_OZAKI2_BATCH)
 # define LIBXS_OZAKI2_BATCH 16
 #endif
@@ -260,13 +250,12 @@ static const uint32_t internal_libxs_ozaki2_pow36[] = {
   152U /* 173 */, 118U /* 169 */, 112U /* 167 */, 133U /* 163 */
 };
 
-/** Real GEMM of a handle (device or host), also behind the block embedding of complex GEMMs (libxs_ozaki.c). */
+/** Real GEMM of a handle (device or host), also behind the complex block embedding. */
 LIBXS_API_INLINE int internal_libxs_ozaki_real(libxs_ozaki_t* ozaki, libxs_data_t datatype, char transa, char transb,
   int m, int n, int k, const void* alpha, const void* a, int lda, const void* b, int ldb,
   const void* beta, void* c, int ldc);
 
 
-/* Scalar int8 dot product fallback (auto-vectorizable). */
 LIBXS_API_INLINE int32_t internal_libxs_ozaki_dot_i8_sw(const int8_t a[LIBXS_OZAKI_BLOCK_K], const int8_t b[LIBXS_OZAKI_BLOCK_K])
 {
   int32_t dot = 0;
@@ -277,7 +266,6 @@ LIBXS_API_INLINE int32_t internal_libxs_ozaki_dot_i8_sw(const int8_t a[LIBXS_OZA
   return dot;
 }
 
-/* Scalar u8 dot product fallback (auto-vectorizable). */
 LIBXS_API_INLINE int32_t internal_libxs_ozaki_dot_u8_sw(const uint8_t a[LIBXS_OZAKI_BLOCK_K], const uint8_t b[LIBXS_OZAKI_BLOCK_K])
 {
   int32_t dot = 0;
@@ -290,15 +278,12 @@ LIBXS_API_INLINE int32_t internal_libxs_ozaki_dot_u8_sw(const uint8_t a[LIBXS_OZ
 
 
 /**
- * Panel GEMM kernels: accumulate N=16 output columns simultaneously
- * using broadcast-A + VNNI dot-product-accumulate (no horizontal
- * reduction). B is reformatted to VNNI dword packing on the fly:
- * b_vnni[K/4][16] where each int32 holds 4 consecutive K-bytes
- * from one B column. This layout matches AMX tile-B format.
+ * Panels of 16 columns by broadcast-A and VNNI dot products (no horizontal reduction).
+ * B is packed as b_vnni[K/4][16], dwords of 4 consecutive K-bytes, the AMX tile-B layout.
  */
 #if defined(LIBXS_INTRINSICS_AVX512) && 16 == LIBXS_OZAKI_BLOCK_N && (16 == LIBXS_OZAKI_BLOCK_K || 32 == LIBXS_OZAKI_BLOCK_K || 64 == LIBXS_OZAKI_BLOCK_K)
 
-/* B (LIBXS_OZAKI_BLOCK_N columns at stride LDB) as dwords of 4 values for LIBXS_OZAKI_BLOCK_K values at KB, i.e., the VNNI panel layout */
+/* B (stride ldb) as VNNI panel dwords of 4 values, for LIBXS_OZAKI_BLOCK_K values at kb */
 LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512) void internal_libxs_ozaki_reformat_b(const void* b, int ldb, int kb,
   int32_t* buf)
 {
@@ -364,10 +349,8 @@ LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_INT8) void internal_libxs_oza
 
 
 /**
- * s8*s8 panel via DPBUSD with bias correction (base AVX-512 VNNI).
- * DPBUSD computes u8*s8; XOR A with 0x80 converts s8 to u8, then
- * subtract 128 * column_sum(B) to correct. Column sum is computed
- * once across all K using DPBUSD(ones, B).
+ * s8*s8 panel by DPBUSD (u8*s8): A XOR 0x80 makes A unsigned, and 128*column_sum(B),
+ * by DPBUSD(ones, B) once over K, corrects it.
  */
 LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512) void internal_libxs_ozaki_panel_i8_vnni(int M, int N, int K,
   const int8_t* a, int lda, const int32_t* b, int ldb, int beta, int32_t* c, int ldc)
@@ -445,12 +428,8 @@ LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512) void internal_libxs_ozaki_pa
 
 
 /**
- * AMX tile GEMM kernels: compute a 16x16 output tile via TDPBSSD.
- * A is loaded as M rows x 64 K-bytes per tile operation.
- * B is pre-packed VNNI: b_tile[16][16] int32 where each int32 packs
- * 4 consecutive K-bytes from one column (same as panel B format, but
- * 64 bytes deep = one full AMX tile-B).
- * A K-tail (K % 64, a multiple of 4) uses a second, shallower tile pair.
+ * 16x16 C tile by TDPBSSD over 64 K-bytes per step, B packed as for the panels but 64 bytes
+ * deep (one tile-B). A K-tail (K % 64, a multiple of 4) takes a second, shallower tile pair.
  */
 #if defined(LIBXS_INTRINSICS_AMX) && 16 == LIBXS_OZAKI_BLOCK_M && 16 == LIBXS_OZAKI_BLOCK_N
 
@@ -476,7 +455,7 @@ LIBXS_API_INLINE void internal_libxs_ozaki_amx_tilecfg_init(internal_libxs_ozaki
 }
 
 
-/** Tile config of the i8 panels: LIBXS_OZAKI_BLOCK_M rows and a K-tail pair of k_tail bytes, loaded once per thread. */
+/** Load the tile config of the i8 panels (K-tail of k_tail bytes), once per thread. */
 LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_AMX) void internal_libxs_ozaki_amx_configure(int k_tail)
 {
   internal_libxs_ozaki_amx_tilecfg_t cfg;
@@ -491,7 +470,7 @@ LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_AMX) void internal_libxs_ozak
 }
 
 
-/** AMX s8*s8 panel via TDPBSSD: both operands signed, no bias correction; needs internal_libxs_ozaki_amx_configure(K % 64). */
+/** s8*s8 panel by TDPBSSD (no bias correction); needs internal_libxs_ozaki_amx_configure. */
 LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_AMX) void internal_libxs_ozaki_panel_i8_amx(int M, int N, int K,
   const int8_t* a, int lda, const int32_t* b, int ldb, int beta, int32_t* c, int ldc)
 {
@@ -519,7 +498,7 @@ LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_AMX) void internal_libxs_ozak
 }
 
 
-/** Fused AMX s8*s8 panel: C = A1*B1 + A2*B2 via TDPBSSD into one C tile; needs internal_libxs_ozaki_amx_configure(K % 64). */
+/** C = A1*B1 + A2*B2 by TDPBSSD into one tile; needs internal_libxs_ozaki_amx_configure. */
 LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_AMX) void internal_libxs_ozaki_panel_i8_amx_fused(int M, int N,
   int K, const int8_t* a1, int lda1, const int32_t* b1, int ldb1,
   const int8_t* a2, int lda2, const int32_t* b2, int ldb2,
@@ -559,8 +538,9 @@ LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_AMX) void internal_libxs_ozak
 
 
 /**
- * LIBXSMM is column-major and sees a tile as C'[LIBXS_OZAKI_BLOCK_N,n] = B'*A': our B is its A operand,
- * which int8 accepts only in VNNI layout (no TRANS_A form), and our A is its B operand as-is.
+ * LIBXSMM is column-major and sees a tile as C'[LIBXS_OZAKI_BLOCK_N,n] = B'*A': our B is its
+ * A operand, which int8 accepts only in VNNI layout (no TRANS_A form), and our A is its B
+ * operand as-is.
  */
 LIBXS_API_INLINE libxs_gemm_xfn_t internal_libxs_ozaki_xsmm_dispatch(libxs_xgemm_dispatch_t xdispatch,
   int dtype, int n, int k, int lda, unsigned int flags)
@@ -578,7 +558,7 @@ LIBXS_API_INLINE libxs_gemm_xfn_t internal_libxs_ozaki_xsmm_dispatch(libxs_xgemm
 }
 
 
-/** Kernels for M rows of A (row stride lda) and K; nbeta=2 adds the accumulating (beta=1) set. */
+/** Kernels for M rows of A (stride lda) and K; nbeta=2 adds the accumulating set (beta=1). */
 LIBXS_API_INLINE int internal_libxs_ozaki_xsmm_init(const internal_libxs_ozaki_call_t* call,
   internal_libxs_ozaki_xsmm_t* xsmm, int dtype, int M, int K, int lda, int nbeta)
 {
@@ -604,7 +584,7 @@ LIBXS_API_INLINE int internal_libxs_ozaki_xsmm_init(const internal_libxs_ozaki_c
 }
 
 
-/** Pack B[jblk,K] (row stride ldb) as [K/pf][LIBXS_OZAKI_BLOCK_N][pf]; columns past jblk are zero. */
+/** Pack B[jblk,K] (stride ldb) as [K/pf][LIBXS_OZAKI_BLOCK_N][pf], zeros past jblk. */
 LIBXS_API_INLINE void internal_libxs_ozaki_xsmm_pack(int pf, const char* b, int ldb, int jblk, int K,
   char* dst)
 {
@@ -619,7 +599,7 @@ LIBXS_API_INLINE void internal_libxs_ozaki_xsmm_pack(int pf, const char* b, int 
 }
 
 
-/** C'[LIBXS_OZAKI_BLOCK_N,n] (ldc=LIBXS_OZAKI_BLOCK_N) = packed B (see internal_libxs_ozaki_xsmm_pack) times A (K contiguous per row). */
+/** C'[LIBXS_OZAKI_BLOCK_N,n] = B packed by internal_libxs_ozaki_xsmm_pack times A (rows). */
 LIBXS_API_INLINE void internal_libxs_ozaki_xsmm_call(libxs_gemm_xfn_t kernel, const void* bp, const void* a, int32_t* c)
 {
   libxs_gemm_param_t param;
@@ -699,7 +679,7 @@ LIBXS_API_INLINE void internal_libxs_ozaki_gemm_s8s8s32_packed(int tarch, int M,
 {
 # if defined(LIBXS_INTRINSICS_AMX) && 16 == LIBXS_OZAKI_BLOCK_M && 16 == LIBXS_OZAKI_BLOCK_N
   /* never by the static target: AMX needs the OS permission that only a runtime request gets */
-  if (LIBXS_X86_AVX512_AMX <= tarch && LIBXS_OZAKI_BLOCK_M == M) { /* tiles: internal_libxs_ozaki_amx_configure */
+  if (LIBXS_X86_AVX512_AMX <= tarch && LIBXS_OZAKI_BLOCK_M == M) {
     internal_libxs_ozaki_panel_i8_amx(M, LIBXS_OZAKI_BLOCK_N, K, a, lda, b, LIBXS_OZAKI_BLOCK_N, 0, c, ldc);
   }
   else
@@ -719,7 +699,7 @@ LIBXS_API_INLINE void internal_libxs_ozaki_gemm_s8s8s32_packed_fused(int tarch, 
 {
 # if defined(LIBXS_INTRINSICS_AMX) && 16 == LIBXS_OZAKI_BLOCK_M && 16 == LIBXS_OZAKI_BLOCK_N
   /* never by the static target: AMX needs the OS permission that only a runtime request gets */
-  if (LIBXS_X86_AVX512_AMX <= tarch && LIBXS_OZAKI_BLOCK_M == M) { /* tiles: internal_libxs_ozaki_amx_configure */
+  if (LIBXS_X86_AVX512_AMX <= tarch && LIBXS_OZAKI_BLOCK_M == M) {
     internal_libxs_ozaki_panel_i8_amx_fused(M, LIBXS_OZAKI_BLOCK_N, K, a1, lda1, b1, LIBXS_OZAKI_BLOCK_N, a2, lda2, b2, LIBXS_OZAKI_BLOCK_N, 0, c, ldc);
   }
   else
@@ -738,7 +718,7 @@ LIBXS_API_INLINE unsigned int internal_libxs_ozaki2_mod(uint32_t x, int pidx)
 }
 
 
-/** Fast 64-bit modular reduction: x mod internal_libxs_ozaki2_moduli[pidx] (table-indexed wrapper). */
+/** Fast 64-bit reduction: x mod internal_libxs_ozaki2_moduli[pidx] (table-indexed wrapper). */
 LIBXS_API_INLINE unsigned int internal_libxs_ozaki2_mod64(uint64_t x, int pidx)
 {
   return libxs_mod_u64(x, internal_libxs_ozaki2_moduli[pidx], internal_libxs_ozaki2_rcp[pidx], internal_libxs_ozaki2_pow18[pidx], internal_libxs_ozaki2_pow36[pidx]);
@@ -778,11 +758,7 @@ LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512) void internal_libxs_ozaki2_r
 #endif
 
 
-/**
- * Reduce an aligned mantissa modulo all active moduli.
- * delta = max_exp - element_exp (>= 0); mantissa is right-shifted
- * by delta bits for exponent alignment before reduction.
- */
+/* residues of the mantissa right-shifted by delta = max_exp - element_exp (>= 0) */
 LIBXS_API_INLINE void internal_libxs_ozaki2_reduce(int tarch, uint64_t mantissa, int delta, uint8_t residues[INTERNAL_OZAKI2_NMODULI_CAP], int nmoduli)
 {
   int i = 0;
@@ -955,17 +931,11 @@ LIBXS_API_INLINE void internal_libxs_ozaki2_reconstruct_batch(const uint8_t* res
 }
 
 
-/**
- * AVX-512 batched CRT reconstruction via Garner's algorithm.
- * Processes LIBXS_OZAKI2_BATCH (= 16) uint32 values in a single __m512i.
- * Uses libxs_mulhi_epu32 and libxs_mod_u32x16 from libxs_utils.h.
- */
 #if defined(LIBXS_INTRINSICS_AVX512) && 16 == LIBXS_OZAKI2_BATCH
 
 /**
- * AVX-512 hierarchical batched CRT reconstruction.
- * Level 1: vectorized Garner across 16 batch elements per group.
- * Level 2: scalar Garner + Horner per element (only INTERNAL_OZAKI2_HIER_NGROUPS_MAX steps).
+ * Hierarchical CRT of LIBXS_OZAKI2_BATCH elements: Garner per group across the batch in a
+ * __m512i, then scalar Garner and Horner per element over the groups.
  */
 LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512) void internal_libxs_ozaki2_reconstruct_batch_avx512(
   const uint8_t* res, size_t ldr,
@@ -1041,7 +1011,7 @@ LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512) void internal_libxs_ozaki2_r
 
 
 #if defined(INTERNAL_OZAKI2_BUUD)
-/** acc[M] += A[M,K] * B'[16,K] via VPDPBUUD: u8*u8 natively, so B needs no bias and A no row-sum. */
+/** acc[M] += A[M,K] * B'[16,K] by VPDPBUUD (u8*u8): no bias on B, no row-sum of A. */
 LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_INT8) void internal_libxs_ozaki2_gemm_buud(int M, int K,
   const internal_libxs_ozaki2_res_t* a, int lda, const internal_libxs_ozaki2_res_t* b, int ldb, __m512i acc[LIBXS_OZAKI_BLOCK_M])
 {
@@ -1164,8 +1134,9 @@ LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512_AMX) void internal_libxs_ozak
 
 #if defined(LIBXS_INTRINSICS_AVX512) && 16 == LIBXS_OZAKI_BLOCK_N
 /**
- * Fused GEMM + mod-reduce of a tile (IBLK rows at IB, LIBXS_OZAKI_BLOCK_N columns at JB): VNNI panel per
- * modulus, Barrett reduction of the accumulators in-register, accumulated into tile_res.
+ * Fused GEMM + mod-reduce of a tile (iblk rows at ib, LIBXS_OZAKI_BLOCK_N columns at jb):
+ * VNNI panel per modulus, Barrett reduction of the accumulators in-register, accumulated into
+ * tile_res.
  */
 LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512) void internal_libxs_ozaki2_tile_vnni512(int tarch, int nmoduli,
   const internal_libxs_ozaki2_res_t* a_res, const internal_libxs_ozaki2_res_t* b_res, int M, int N, int K_grp_pad,
@@ -1185,7 +1156,7 @@ LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512) void internal_libxs_ozaki2_t
       const int chunk_k = ((int)kchunk < K_grp_pad - kb) ? (int)kchunk : (K_grp_pad - kb);
       __m512i acc[LIBXS_OZAKI_BLOCK_M];
       int kk;
-      int biased = 1; /* VPDPBUSD reads B signed: B is XOR-biased, then corrected by +128*row_sum(A) */
+      int biased = 1; /* VPDPBUSD reads B signed: XOR-biased B, corrected by +128*row_sum(A) */
       for (mi = 0; mi < iblk; ++mi) acc[mi] = _mm512_setzero_si512();
 #if defined(INTERNAL_OZAKI2_BUUD)
       if (LIBXS_X86_AVX512_INT8 <= tarch) {

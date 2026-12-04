@@ -48,16 +48,10 @@ int main(int argc, char* argv[])
   const int evil = evil_raw < 0 ? -evil_raw : evil_raw;
   const int evil_perelement = (evil_raw < 0);
   /**
-   * TAME is EVIL's sibling on the other axis and with the opposite sense: EVIL widens the
-   * exponent range, which is what makes a decomposition need more of everything, while TAME
-   * narrows the significand, which is what makes it need less. TAME=n keeps n mantissa bits
-   * and clears the rest, so TAME=24 is data promoted from single precision, TAME=1 is
-   * powers of two, and dyadic fractions and few-significant-digit measurements sit between.
-   * Zero (the default) leaves the operands untouched.
-   *
-   * It is a property of real inputs rather than a way to cheat: clearing bits that are
-   * already zero is what an implementation is entitled to exploit, so a run at TAME=n and a
-   * run at TAME=0 answer different questions and both are exact.
+   * TAME=n keeps n mantissa bits of the operands and clears the rest (24: data promoted from
+   * single precision, 1: powers of two), the opposite axis of EVIL; zero leaves them untouched.
+   * Not a cheat: bits that are already zero are what an implementation may exploit, so TAME=n
+   * and TAME=0 answer different questions and both are exact.
    */
   const char* const env_tame = getenv("TAME");
   const int tame = (NULL != env_tame && 0 != *env_tame) ? atoi(env_tame) : 0;
@@ -199,7 +193,6 @@ int main(int argc, char* argv[])
     }
   }
 
-  /* Compute physical (stored) matrix dimensions. */
   a_rows = ('N' == transa || 'n' == transa) ? m : k;
   a_cols = ('N' == transa || 'n' == transa) ? k : m;
   b_rows = ('N' == transb || 'n' == transb) ? k : n;
@@ -214,7 +207,7 @@ int main(int argc, char* argv[])
   /* Reals per element: the generators below must cover the whole buffer */
   nc = (0 != complex_input ? 2 : 1);
 
-  if (EXIT_SUCCESS == result) { /* Allocate matrices */
+  if (EXIT_SUCCESS == result) {
     a = (GEMM_REAL_TYPE*)gemm_host_malloc(sizeof(GEMM_REAL_TYPE) * nc * lda * a_cols, hostmem);
     b = (GEMM_REAL_TYPE*)gemm_host_malloc(sizeof(GEMM_REAL_TYPE) * nc * ldb * b_cols, hostmem);
     c = (GEMM_REAL_TYPE*)gemm_host_malloc(sizeof(GEMM_REAL_TYPE) * nc * ldc * n, hostmem);
@@ -256,7 +249,6 @@ int main(int argc, char* argv[])
     else result = EXIT_FAILURE;
   }
 
-  /* Print requested GEMM arguments (regardless of result code) */
   print_gemm(stdout, 0, &transa, &transb, &m, &n, &k, &alpha, a, &lda, b, &ldb, &beta, c, &ldc);
 
   /**
@@ -271,7 +263,7 @@ int main(int argc, char* argv[])
                     " componentwise accuracy degrades steeply (check GRADE, not eps)\n", evil);
   }
 
-  if (EXIT_SUCCESS == result) { /* Initialize A-matrix */
+  if (EXIT_SUCCESS == result) {
     if (0x1 & file_input) {
       result = gemm_mhd_read(argv[1], NULL, NULL, NULL, NULL, NULL, NULL, NULL, a);
     }
@@ -297,7 +289,7 @@ int main(int argc, char* argv[])
     }
   }
 
-  if (EXIT_SUCCESS == result) { /* Initialize B-matrix */
+  if (EXIT_SUCCESS == result) {
     if (0x2 & file_input) {
       result = gemm_mhd_read(argv[2], NULL, NULL, NULL, NULL, NULL, NULL, NULL, b);
     }
@@ -361,7 +353,7 @@ int main(int argc, char* argv[])
       LIBXS_MATRNG_VERSION, evil_raw, tame, scale_exp);
   }
 
-  if (EXIT_SUCCESS == result) { /* Call GEMM */
+  if (EXIT_SUCCESS == result) {
     const GEMM_REAL_TYPE* const ga = (0 != complex_input) ? complex_alpha : &alpha;
     const GEMM_REAL_TYPE* const gb = (0 != complex_input) ? complex_beta : &beta;
     const double gflops = (0 != complex_input ? 8.0 : 2.0) * m * n * k * 1E-9;
@@ -422,7 +414,7 @@ int main(int argc, char* argv[])
     }
   }
 
-  if (EXIT_SUCCESS == result) { /* Reference BLAS GEMM + diff */
+  if (EXIT_SUCCESS == result) {
     const GEMM_REAL_TYPE* const ga = (0 != complex_input) ? complex_alpha : &alpha;
     const GEMM_REAL_TYPE* const gb = (0 != complex_input) ? complex_beta : &beta;
     /* gemm_original: resolved via dlsym (LD_PRELOAD); GEMM_REAL: static --wrap */
@@ -548,7 +540,7 @@ int main(int argc, char* argv[])
     else result = EXIT_FAILURE;
   }
 
-  if (EXIT_SUCCESS == result && 0 != check) { /* Accuracy validation */
+  if (EXIT_SUCCESS == result && 0 != check) {
     /**
      * The outer diff is end-to-end and costs nothing: the reference it needs is
      * already run to time BLAS. The inner gemm_diff is per-call and finer, but
@@ -591,7 +583,7 @@ int main(int argc, char* argv[])
     fprintf(stderr, "GRADE: a=%g f(n)=%g (%s)\n", grade_max, fn,
       0 != graded ? "pass" : (0 < grade ? "FAIL" : "advisory"));
     if (0 == graded && 0 < grade) result = EXIT_FAILURE;
-    /* the same criterion on the compensated reference, which is the one an exactness claim needs */
+    /* the same criterion on the compensated reference, the one an exactness claim needs */
     if (0 <= xgrade_max) {
       const int xgraded = (xgrade_max <= fn);
       fprintf(stderr, "GRADE XREF: a=%g f(n)=%g (%s)\n", xgrade_max, fn,
@@ -687,7 +679,7 @@ static GEMM_INT_TYPE gemm_xrow(int s, int xrows, GEMM_INT_TYPE m)
  * Time of one call out of nrepeat: the median of the per-call durations rather
  * than the mean of their sum. A host GEMM's spread is dominated by thread
  * placement, so a single migrated call moves a mean that is then read as a rate,
- * and the figure stops being comparable with the device side - which reports a
+ * and the figure stops being comparable with the device side, which reports a
  * per-kernel median of its own. The median needs the samples, which is why the
  * caller collects them; they are sorted in place, so times[0] and
  * times[nrepeat-1] are the extremes afterwards. A NULL times (allocation
@@ -698,7 +690,7 @@ static double gemm_duration(double* times, int nrepeat, double total)
   double result;
   if (NULL != times && 0 < nrepeat) {
     int i;
-    for (i = 1; i < nrepeat; ++i) { /* insertion sort: nrepeat is a repetition count, i.e. tens */
+    for (i = 1; i < nrepeat; ++i) { /* insertion sort: nrepeat counts repetitions, i.e. tens */
       const double t = times[i];
       int j = i;
       for (; 0 < j && times[j-1] > t; --j) times[j] = times[j-1];
