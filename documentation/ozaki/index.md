@@ -163,25 +163,32 @@ export OZAKI_EPS=1e-12      # dump matrices if the error exceeds it
 ```
 
 ```text
-DGEMM[3|410814]: linf=7.81597e-14 linf_rel=2.23531e-15 l2_rel=6.0263e-13 eps=5.20675e-16 rsq=1
+DGEMM[3|2362473]: linf=3.5527136788005009e-14 linf_rel=1.04487e-15
+  l2_rel=8.49953e-12 normf_rel=3.86585e-16 normf_op=1.7207e-16
+  eps=3.86585e-16 rsq=1
 ```
 
-In brackets: the call count, then the PID.
+In brackets: the call count, then the PID (one line, wrapped here).
 
 ---
 
 ## Reading the Statistics
 
-| Metric   | Meaning                          |
-|----------|----------------------------------|
-| linf     | Max. absolute error              |
-| linf_rel | Max. relative error              |
-| l2_rel   | RMS relative error               |
-| eps      | Frobenius-norm error             |
-| rsq      | R², detects gross failure only   |
+| Metric    | Meaning                                         |
+|-----------|-------------------------------------------------|
+| linf      | Max. absolute error                             |
+| linf_rel  | Relative error where the absolute error is max. |
+| l2_rel    | L2 norm of the per-element relative errors      |
+| normf_rel | Frobenius norm of the error relative to C's     |
+| normf_op  | Same, relative to the operands: below K·u       |
+| eps       | Smaller of normf_rel and linf, divided by rsq   |
+| rsq       | R², detects gross failure only                  |
 
 Watch `l2_rel`: `rsq` reads 1.0 below a relative error of about 1e-9,
-and `eps` and `linf_rel` follow the largest entries.
+and `eps`, `normf_rel`, and `linf_rel` follow the largest entries.
+`l2_rel` is a sum, not an average, so it grows with the size of C.
+On zero-mean data, results that cancel toward zero inflate it;
+`GRADE` (ozaki sample) tells cancellation from lost precision.
 
 ---
 
