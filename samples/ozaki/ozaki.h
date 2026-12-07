@@ -144,6 +144,8 @@ LIBXS_INLINE int ozaki_diff_exceeds(const libxs_matdiff_t* diff)
 /** Run reference BLAS on c_ref, compute matdiff vs c, repair c if diff exceeds threshold. */
 LIBXS_INLINE void ozaki_diff_reference(GEMM_ARGDECL, GEMM_REAL_TYPE* c_ref, size_t c_size, libxs_matdiff_t* diff)
 {
+  /* c_ref still holds C before the call */
+  const double opnorm = gemm_opnorm(transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c_ref, ldc, 1, 1);
   gemm_nozaki = 1;
   if (NULL != gemm_original) {
     gemm_original(transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c_ref, ldc);
@@ -153,6 +155,7 @@ LIBXS_INLINE void ozaki_diff_reference(GEMM_ARGDECL, GEMM_REAL_TYPE* c_ref, size
   }
   gemm_nozaki = 0;
   libxs_matdiff(diff, LIBXS_DATATYPE(GEMM_REAL_TYPE), *m, *n, c_ref, c, ldc, ldc);
+  libxs_matdiff_opnorm(diff, opnorm);
   if (ozaki_diff_exceeds(diff)) memcpy(c, c_ref, c_size);
 }
 

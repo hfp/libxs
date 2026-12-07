@@ -9,6 +9,7 @@ typedef struct libxs_matdiff_t {
   double norm1_abs, norm1_rel;  /* one-norm */
   double normi_abs, normi_rel;  /* infinity-norm */
   double normf_rel;             /* Frobenius-norm (relative) */
+  double normf_op;              /* Frobenius-norm (operands, matdiff_opnorm) */
   double linf_abs, linf_rel;    /* max difference (abs/rel at same element) */
   double l2_abs, l2_rel, rsq;   /* L2-norm and R-squared */
   double l1_ref, min_ref, max_ref, avg_ref, var_ref;  /* reference stats */
@@ -66,6 +67,18 @@ variable `LIBXS_MATDIFF` names a file, the margin is appended to it as one line;
 if it names a directory, the line goes to `libxs_matdiff.log` inside it. Further
 space-separated words in `LIBXS_MATDIFF` are appended to the line, followed by
 the command line.
+
+```C
+void libxs_matdiff_opnorm(libxs_matdiff_t* info, double opnorm);
+```
+
+Relates the difference to the operands: `normf_op = l2_abs / opnorm`.
+`normf_rel` divides by the result, which cancellation can make small however
+accurate the result is; the operands do not cancel. For a GEMM, `opnorm` is
+|alpha|·‖A‖<sub>F</sub>·‖B‖<sub>F</sub> + |beta|·‖C‖<sub>F</sub> (C before
+the call), and a normwise-stable result shows `normf_op` at or below f(K)·u.
+The caller computes the operand norms. Call it per difference, before
+`libxs_matdiff_reduce`, which keeps the largest `normf_op`.
 
 ```C
 int libxs_matdiff_combine(libxs_matdiff_t* output,

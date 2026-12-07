@@ -426,6 +426,9 @@ int main(int argc, char* argv[])
     if (NULL != ref) {
       const double gflops = (0 != complex_input ? 8.0 : 2.0) * m * n * k * 1E-9;
       double* const times = (double*)malloc((size_t)nrepeat * sizeof(double));
+      /* c_ref still holds the original C, and the warmup counts as a call */
+      const double opnorm = gemm_opnorm(&transa, &transb, &m, &n, &k, ga, a, &lda, b, &ldb, gb, c_ref, &ldc,
+        (size_t)nc, nrepeat + 1);
       libxs_timer_tick_t start;
       double duration;
       /* Warmup */
@@ -467,6 +470,7 @@ int main(int argc, char* argv[])
         else result = libxs_matdiff(&diff, dt, m, n, c_ref, c, &ldc, &ldc);
       }
       if (EXIT_SUCCESS == result) {
+        libxs_matdiff_opnorm(&diff, opnorm);
         diff.r = nrepeat;
         print_diff(stdout, (0 != complex_input ? ZGEMM_LABEL : GEMM_LABEL), 0 /*detail*/, &diff);
       }

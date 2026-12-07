@@ -38,6 +38,8 @@ LIBXS_EXTERN_C typedef struct libxs_matdiff_t {
   /** One-norm */         double norm1_abs, norm1_rel;
   /** Infinity-norm */    double normi_abs, normi_rel;
   /** Froebenius-norm */  double normf_rel;
+  /** Froebenius-norm relative to the operands, zero unless libxs_matdiff_opnorm set it. */
+  double normf_op;
   /** Maximum difference, L2-norm (absolute and relative), and R-squared. */
   double linf_abs, linf_rel, l2_abs, l2_rel, rsq;
   /** Statistics: sum/l1, min., max., arith. avg., and variance. */
@@ -184,6 +186,19 @@ LIBXS_API int libxs_matdiff_grade(libxs_matdiff_t* info,
  * LIBXS_MATDIFF can carry optional space-separated arguments used to amend the file entry.
  */
 LIBXS_API double libxs_matdiff_epsilon(const libxs_matdiff_t* input);
+
+/**
+ * Relates the difference to the operands of the reference: normf_op = l2_abs / opnorm.
+ * normf_rel divides by the result, which cancellation can make small however accurate the
+ * result is; the operands do not cancel. For a GEMM, opnorm is
+ * |alpha| ||A||_F ||B||_F + |beta| ||C||_F (C before the call), and a normwise-stable result
+ * shows normf_op at or below f(K) * u, u the unit roundoff and K the inner dimension: the
+ * normwise counterpart of the grade (libxs_matdiff_grade), without a product. The operand
+ * norms stay with the caller. Call it per difference, before libxs_matdiff_reduce, which
+ * keeps the largest normf_op. A non-positive opnorm leaves zero for no difference, and
+ * infinity otherwise.
+ */
+LIBXS_API void libxs_matdiff_opnorm(libxs_matdiff_t* info, double opnorm);
 
 /**
  * Combine two single-matrix infos (each from libxs_matdiff with ref=NULL)

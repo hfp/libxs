@@ -532,5 +532,33 @@ int main(void)
     }
   }
 
+  { /* normf_op: l2_abs over the operand norm, kept by the reduction, unset by matdiff */
+    libxs_matdiff_t d1, d2, dr;
+    const double ref[] = {1, 2, 3, 4}, tst1[] = {1, 2, 3, 4.5}, tst2[] = {1, 2, 3, 6};
+    const union { uint32_t raw; float value; } inf = { 0x7F800000U };
+    libxs_matdiff_clear(&dr);
+    if (EXIT_SUCCESS != libxs_matdiff(&d1, LIBXS_DATATYPE_F64, 4, 1, ref, tst1, NULL, NULL)
+      || EXIT_SUCCESS != libxs_matdiff(&d2, LIBXS_DATATYPE_F64, 4, 1, ref, tst2, NULL, NULL)
+      || 0 != d1.normf_op)
+    {
+      result = EXIT_FAILURE;
+    }
+    libxs_matdiff_opnorm(&d1, 10.0);
+    libxs_matdiff_opnorm(&d2, 100.0);
+    if (1E-12 < LIBXS_ABS(d1.normf_op - 0.05) || 1E-12 < LIBXS_ABS(d2.normf_op - 0.02)) {
+      result = EXIT_FAILURE;
+    }
+    libxs_matdiff_reduce(&dr, &d1);
+    libxs_matdiff_reduce(&dr, &d2);
+    if (1E-12 < LIBXS_ABS(dr.normf_op - 0.05)) result = EXIT_FAILURE;
+    libxs_matdiff_opnorm(&d1, 0.0);
+    if (inf.value != d1.normf_op) result = EXIT_FAILURE;
+    if (EXIT_SUCCESS != libxs_matdiff(&d1, LIBXS_DATATYPE_F64, 4, 1, ref, ref, NULL, NULL)) {
+      result = EXIT_FAILURE;
+    }
+    libxs_matdiff_opnorm(&d1, 0.0);
+    if (0 != d1.normf_op) result = EXIT_FAILURE;
+  }
+
   return result;
 }

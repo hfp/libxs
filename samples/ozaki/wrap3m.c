@@ -58,8 +58,10 @@ LIBXS_INLINE void gemm_complex_diff(GEMM_ARGDECL, libxs_matdiff_t* diff)
     else ZGEMM_REAL(GEMM_ARGPASS);
   }
   if (NULL != c_ref) { /* reference complex BLAS and diff */
+    const double opnorm = gemm_opnorm(transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c_ref, ldc, 2, 1);
     zgemm_reference(transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c_ref, ldc);
     libxs_matdiff(diff, datatype, *m, *n, c_ref, c, ldc, ldc);
+    libxs_matdiff_opnorm(diff, opnorm);
     if (ozaki_diff_exceeds(diff)) memcpy(c, c_ref, c_size);
     libxs_free(c_ref);
   }

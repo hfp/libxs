@@ -586,6 +586,7 @@ LIBXS_API void libxs_matdiff_reduce(libxs_matdiff_t* output, const libxs_matdiff
       output->l2_rel = input->l2_rel;
     }
     if (output->normf_rel <= input->normf_rel) output->normf_rel = input->normf_rel;
+    if (output->normf_op <= input->normf_op) output->normf_op = input->normf_op;
     /* The grade is already a worst case, so the reduction keeps the larger one. */
     if (output->grade <= input->grade) output->grade = input->grade;
     if (output->var_ref <= input->var_ref) output->var_ref = input->var_ref;
@@ -608,6 +609,15 @@ LIBXS_API void libxs_matdiff_reduce(libxs_matdiff_t* output, const libxs_matdiff
   }
   else if (NULL == input || NULL == output) {
     libxs_matdiff_clear(output);
+  }
+}
+
+
+LIBXS_API void libxs_matdiff_opnorm(libxs_matdiff_t* info, double opnorm)
+{
+  if (NULL != info) {
+    const union { uint32_t raw; float value; } inf = { 0x7F800000U };
+    info->normf_op = LIBXS_MATDIFF_DIV(info->l2_abs, opnorm, (0 < info->l2_abs ? inf.value : 0));
   }
 }
 

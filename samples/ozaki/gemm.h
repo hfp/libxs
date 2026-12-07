@@ -79,6 +79,8 @@
 #define print_diff LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_print_diff)
 #define gemm_mhd_read LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_mhd_read)
 #define gemm_mhd_write LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_mhd_write)
+#define gemm_normf LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_normf)
+#define gemm_opnorm LIBXS_TPREFIX(GEMM_REAL_TYPE, gemm_opnorm)
 
 /* Size of the serialized settings block */
 #define GEMM_MHD_SETTINGS_SIZE (5 * (int)sizeof(int))
@@ -110,6 +112,50 @@ OZAKI_API void zgemm_reference(GEMM_ARGDECL);
 OZAKI_API void print_gemm(FILE* ostream, int compact, GEMM_ARGDECL);
 /** Print statistics (label = "DGEMM", "ZGEMM", etc.). */
 OZAKI_API void print_diff(FILE* ostream, const char* label, int detail, const libxs_matdiff_t* diff);
+
+
+/** Frobenius norm of a column-major matrix, ncomponents values per element. */
+LIBXS_INLINE double gemm_normf(const GEMM_REAL_TYPE* x, GEMM_INT_TYPE rows, GEMM_INT_TYPE cols, GEMM_INT_TYPE ld,
+  size_t ncomponents)
+{
+  double sum = 0;
+  if (NULL != x) {
+    const size_t nr = (size_t)rows * ncomponents, stride = (size_t)ld * ncomponents;
+    GEMM_INT_TYPE j;
+    size_t i;
+    for (j = 0; j < cols; ++j) {
+      for (i = 0; i < nr; ++i) {
+        const double v = (double)x[(size_t)j * stride + i];
+        sum += v * v;
+      }
+    }
+  }
+  return sqrt(sum);
+}
+
+
+/**
+ * Operand norm for libxs_matdiff_opnorm: |alpha| ||A||_F ||B||_F + |beta| ||C||_F, C before the
+ * call. Over ncalls calls accumulating into C, the product term counts once per call, scaled by
+ * the power of beta it has been carried through, and C by the power of all calls.
+ */
+LIBXS_INLINE double gemm_opnorm(GEMM_ARGDECL, size_t ncomponents, int ncalls)
+{
+  const int ta = ('N' != *transa && 'n' != *transa), tb = ('N' != *transb && 'n' != *transb);
+  const double ar = (double)alpha[0], ai = (2 == ncomponents ? (double)alpha[1] : 0);
+  const double br = (double)beta[0], bi = (2 == ncomponents ? (double)beta[1] : 0);
+  const double abs_alpha = sqrt(ar * ar + ai * ai), abs_beta = sqrt(br * br + bi * bi);
+  const double norm_a = gemm_normf(a, 0 == ta ? *m : *k, 0 == ta ? *k : *m, *lda, ncomponents);
+  const double norm_b = gemm_normf(b, 0 == tb ? *k : *n, 0 == tb ? *n : *k, *ldb, ncomponents);
+  const double norm_c = (0 != abs_beta ? gemm_normf(c, *m, *n, *ldc, ncomponents) : 0);
+  double carried = 0, power = 1;
+  int i;
+  for (i = 0; i < ncalls; ++i) {
+    carried += power;
+    power *= abs_beta;
+  }
+  return abs_alpha * norm_a * norm_b * carried + power * norm_c;
+}
 
 
 /**

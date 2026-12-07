@@ -63,6 +63,7 @@
         PUBLIC :: libxs_diff
         PUBLIC :: libxs_matdiff, libxs_matdiff_reduce
         PUBLIC :: libxs_matdiff_clear, libxs_matdiff_epsilon
+        PUBLIC :: libxs_matdiff_opnorm
         PUBLIC :: libxs_matdiff_combine
         PUBLIC :: libxs_fprint, libxs_fprint_partial
         PUBLIC :: libxs_fprint_join, libxs_fprint_diff
@@ -295,6 +296,7 @@
           REAL(C_DOUBLE) :: norm1_abs = 0, norm1_rel = 0
           REAL(C_DOUBLE) :: normi_abs = 0, normi_rel = 0
           REAL(C_DOUBLE) :: normf_rel = 0
+          REAL(C_DOUBLE) :: normf_op = 0  !! Zero unless _opnorm set it
           REAL(C_DOUBLE) :: linf_abs = 0, linf_rel = 0
           REAL(C_DOUBLE) :: l2_abs = 0, l2_rel = 0, rsq = 0
           REAL(C_DOUBLE) :: l1_ref = 0, min_ref = 0, max_ref = 0
@@ -813,6 +815,13 @@
             TYPE(libxs_matdiff_t), INTENT(IN) :: input
             REAL(C_DOUBLE) :: libxs_matdiff_epsilon
           END FUNCTION
+
+          !> Difference relative to the operands: normf_op = l2_abs/opnorm.
+          PURE SUBROUTINE libxs_matdiff_opnorm(info, opnorm) BIND(C)
+            IMPORT :: libxs_matdiff_t, C_DOUBLE
+            TYPE(libxs_matdiff_t), INTENT(INOUT) :: info
+            REAL(C_DOUBLE), VALUE, INTENT(IN) :: opnorm
+          END SUBROUTINE
           !> Create a registry (key-value store).
           FUNCTION libxs_registry_create()                              &
      &    BIND(C)
