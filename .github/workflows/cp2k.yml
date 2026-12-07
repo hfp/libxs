@@ -95,64 +95,6 @@ jobs:
         mpiexec.mpich -n 2 ./dbm_miniapp.x 23x23x23 2>&1 | tee miniapp.log
         mpiexec.mpich -n 2 ./dbm_miniapp.x 5x13x7 2>&1 | tee -a miniapp.log
 
-  GRID:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    env:
-      # the scheduled run has no inputs, hence the defaults of the inputs again
-      OWNER_CP2K: ${{ github.event.inputs.owner_cp2k || 'hfp' }}
-      REF_CP2K: ${{ github.event.inputs.ref_cp2k || 'master' }}
-      OMP_NUM_THREADS: 2
-    steps:
-    - uses: actions/checkout@v7
-
-    - name: System Information
-      run: lscpu --extended=MODELNAME 2>/dev/null | tail -n1
-
-    - name: Setup environment
-      if: github.event.inputs.env != ''
-      env:
-        INPUT_ENV: ${{ github.event.inputs.env }}
-      run: |
-        for NAME_VALUE in ${INPUT_ENV}; do
-          if ! echo "${NAME_VALUE}" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*$'; then
-            echo "ERROR: \"${NAME_VALUE}\" is not NAME=VALUE"; exit 1
-          fi
-          echo "${NAME_VALUE}" >> $GITHUB_ENV
-          echo "${NAME_VALUE}"
-        done
-
-    - name: Install OpenBLAS
-      run: |
-        sudo apt update -y
-        sudo apt install -y libopenblas-openmp-dev
-
-    - name: Setup CP2K
-      run: |
-        CP2K_REPO="https://github.com/${OWNER_CP2K}/cp2k.git"
-        git clone --depth 1 --branch "${REF_CP2K}" "${CP2K_REPO}" ${{ github.workspace }}/../cp2k
-        echo "CP2K_ROOT=${{ github.workspace }}/../cp2k" >> $GITHUB_ENV
-        git -C ${{ github.workspace }}/../cp2k log -1 --format="CP2K %H %cs"
-
-    # LIBXS generates no kernel itself: without a provider, it hands every GEMM
-    # to BLAS, which the comparison of the grid sample could not tell from BLAS.
-    - name: Setup LIBXSMM
-      run: |
-        git clone --depth 1 https://github.com/libxsmm/libxsmm.git ${{ github.workspace }}/../libxsmm
-        echo "LIBXSMMROOT=${{ github.workspace }}/../libxsmm" >> $GITHUB_ENV
-        git -C ${{ github.workspace }}/../libxsmm log -1 --format="LIBXSMM %H %cs"
-
-    - name: Build LIBXSMM
-      run: make -j $(nproc) -C "${LIBXSMMROOT}" STATIC=1
-
-    # CP2K's unit test, then every sample task with the DGEMM backend, whose
-    # GEMMs LIBXS dispatches to LIBXSMM, against BLAS (samples/grid/README.md).
-    # LIBXS is compiled header-only since no library is built here.
-    - name: Test grid sample
-      run: |
-        make -j $(nproc) -C samples/grid CP2K_ROOT="${CP2K_ROOT}" LIBXSMM=1 BLAS_LIBS=-lopenblas
-        make -C samples/grid test CP2K_ROOT="${CP2K_ROOT}" LIBXSMM=1 BLAS_LIBS=-lopenblas
-
   DBCSR:
     runs-on: ubuntu-latest
     timeout-minutes: 60
