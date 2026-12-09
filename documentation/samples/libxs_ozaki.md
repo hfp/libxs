@@ -206,8 +206,9 @@ all rows). It reports
         blas_linf_rel=.. blas_l2_rel=.. blas_grade=..
 
 for the Ozaki and the BLAS result. The grades appear with `GRADE`
-set, and `GRADE=1` then also fails the run on the compensated grade
-(`GRADE XREF:`). With beta non-zero, the reference replays the warmup
+set, and `GRADE=1` then fails the run on the compensated grade
+(`GRADE XREF:`) instead of the BLAS-referenced one, which becomes
+advisory since a BLAS reference may miss the bound itself. With beta non-zero, the reference replays the warmup
 and the timed calls. The cost is O(nNK) per replayed call on the
 host, hence a few rows suit large sizes.
 
