@@ -260,13 +260,14 @@ int main(int argc, char* argv[])
 
   /**
    * Per-element exponent spread degrades componentwise accuracy steeply, and far below the
-   * significand width. The cause is the accumulated sum of partially aligned terms rather
-   * than any single element leaving the window. Worth saying out loud because eps does not
-   * show it, being dominated by the largest entries. The exact boundary rises with n, so
-   * GRADE decides the case; this only warns that the question is live.
+   * significand width, wherever one alignment per row and column is all there is. The cause
+   * is the accumulated sum of partially aligned terms rather than any single element leaving
+   * the window. eps does not show it, being dominated by the largest entries. The device
+   * certificate (LIBXSTREAM_OZAKI_GRADE) adds exponent windows where its bound fails; other
+   * paths do not, and the boundary rises with n, so GRADE decides the case.
    */
   if (0 != evil_perelement && 8 < evil) {
-    fprintf(stderr, "WARNING: EVIL=-%i spreads exponents per element;"
+    fprintf(stderr, "WARNING: EVIL=-%i spreads exponents per element; without exponent windows"
                     " componentwise accuracy degrades steeply (check GRADE, not eps)\n", evil);
   }
 
