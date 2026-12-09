@@ -4,6 +4,7 @@
 import argparse
 import ctypes
 import csv
+import math
 import sys
 
 import stratify_dense3d
@@ -11,15 +12,40 @@ import stratify_dense3d
 
 LIBXS_DATATYPE_F64 = 0 | (8 << 4)
 LIBXS_FPRINT_MAXORDER = 8
+WINDOWS = (3, 5, 9, 17)
+POOLS = (2, 4, 8)
+OFFSETS26 = [
+    (dz, dy, dx)
+    for dz in (-1, 0, 1)
+    for dy in (-1, 0, 1)
+    for dx in (-1, 0, 1)
+    if (dz, dy, dx) != (0, 0, 0)
+]
 
 
 class LibxsFprint(ctypes.Structure):
+    """Mirror of libxs_fprint_t (libxs_math.h), every field in order: the
+    library writes all of them."""
+
     _fields_ = [
-        ("l2", ctypes.c_double * (LIBXS_FPRINT_MAXORDER + 1)),
-        ("l1", ctypes.c_double * (LIBXS_FPRINT_MAXORDER + 1)),
-        ("linf", ctypes.c_double * (LIBXS_FPRINT_MAXORDER + 1)),
+        (name, ctypes.c_double * (LIBXS_FPRINT_MAXORDER + 1))
+        for name in (
+            "l2",
+            "l1",
+            "linf",
+            "mean",
+            "acc_sq",
+            "acc_abs",
+            "acc_sum",
+            "tail",
+            "head",
+            "bernstein",
+        )
+    ] + [
         ("order", ctypes.c_int),
         ("n", ctypes.c_int),
+        ("nk", ctypes.c_int * (LIBXS_FPRINT_MAXORDER + 1)),
+        ("nbernstein", ctypes.c_int),
         ("datatype", ctypes.c_int),
     ]
 
@@ -35,6 +61,8 @@ def configure_fprint(libxs):
         size_ptr,
         ctypes.c_int,
         ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint,
     ]
     libxs.libxs_fprint.restype = ctypes.c_int
     libxs.libxs_fprint_diff.argtypes = [
@@ -249,6 +277,117 @@ def sheet_neighbor_source_distances(sheet_height, sheet_width, dst_to_src):
     return distances, adjacent
 
 
+def axis_stretch(depth, height, width, src_to_dst):
+    """Euclidean sheet distance of 6-neighbour pairs, per source axis."""
+    result = {"z": [], "y": [], "x": []}
+    for z_coord in range(depth):
+        for y_coord in range(height):
+            for x_coord in range(width):
+                v0, u0 = src_to_dst[
+                    source_index(z_coord, y_coord, x_coord, height, width)
+                ]
+                for axis, (dz, dy, dx) in zip(
+                    "zyx", ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+                ):
+                    z1, y1, x1 = z_coord + dz, y_coord + dy, x_coord + dx
+                    if z1 < depth and y1 < height and x1 < width:
+                        v1, u1 = src_to_dst[
+                            source_index(z1, y1, x1, height, width)
+                        ]
+                        result[axis].append(math.hypot(v1 - v0, u1 - u0))
+    return result
+
+
+def kernel_reach(depth, height, width, src_to_dst, windows):
+    """Per window k: mean over voxels of the share of their 26 neighbours
+    inside the k x k sheet window around them (what one layer can reach)."""
+    totals = dict((k, 0.0) for k in windows)
+    for z_coord in range(depth):
+        for y_coord in range(height):
+            for x_coord in range(width):
+                v0, u0 = src_to_dst[
+                    source_index(z_coord, y_coord, x_coord, height, width)
+                ]
+                count = 0
+                inside = dict((k, 0) for k in windows)
+                for dz, dy, dx in OFFSETS26:
+                    z1, y1, x1 = z_coord + dz, y_coord + dy, x_coord + dx
+                    if not (
+                        0 <= z1 < depth
+                        and 0 <= y1 < height
+                        and 0 <= x1 < width
+                    ):
+                        continue
+                    v1, u1 = src_to_dst[
+                        source_index(z1, y1, x1, height, width)
+                    ]
+                    chebyshev = max(abs(v1 - v0), abs(u1 - u0))
+                    count += 1
+                    for k in windows:
+                        inside[k] += chebyshev <= k // 2
+                for k in windows:
+                    totals[k] += float(inside[k]) / float(count)
+    voxels = float(depth * height * width)
+    return dict((k, totals[k] / voxels) for k in windows)
+
+
+def kernel_purity(sheet_height, sheet_width, dst_to_src):
+    """Mean over occupied sheet cells of the share of their occupied 8
+    neighbours that are 26-neighbours in the source volume (what a 3x3
+    kernel sees that is local in 3D)."""
+    total = 0.0
+    cells = 0
+    for v_coord in range(sheet_height):
+        for u_coord in range(sheet_width):
+            source = dst_to_src.get(v_coord * sheet_width + u_coord)
+            if source is None:
+                continue
+            seen = local = 0
+            for dv in (-1, 0, 1):
+                for du in (-1, 0, 1):
+                    v1, u1 = v_coord + dv, u_coord + du
+                    if (dv, du) == (0, 0) or not (
+                        0 <= v1 < sheet_height and 0 <= u1 < sheet_width
+                    ):
+                        continue
+                    other = dst_to_src.get(v1 * sheet_width + u1)
+                    if other is None:
+                        continue
+                    seen += 1
+                    local += (
+                        max(abs(a - b) for a, b in zip(source, other)) <= 1
+                    )
+            if seen:
+                total += float(local) / float(seen)
+                cells += 1
+    return total / float(cells) if cells else 0.0
+
+
+def pooling_fill(records, size):
+    """Voxel-weighted fill of the 3D bounding box of the voxels that one
+    size x size sheet pooling window merges (1: every window is a box)."""
+    boxes = {}
+    for record in records:
+        key = (record[4] // size, record[5] // size)
+        coords = (record[1], record[2], record[3])
+        if key in boxes:
+            count, low, high = boxes[key]
+            boxes[key] = (
+                count + 1,
+                tuple(min(a, b) for a, b in zip(low, coords)),
+                tuple(max(a, b) for a, b in zip(high, coords)),
+            )
+        else:
+            boxes[key] = (1, coords, coords)
+    total = 0.0
+    for count, low, high in boxes.values():
+        extent = 1
+        for a, b in zip(low, high):
+            extent *= b - a + 1
+        total += float(count * count) / float(extent)
+    return total / float(len(records))
+
+
 def compute_metrics(libxs, curve, frame, depth, height, width, volume):
     sheet, sheet_height, sheet_width, records, map_seconds = (
         stratify_dense3d.stratify(
@@ -331,6 +470,25 @@ def compute_metrics(libxs, curve, frame, depth, height, width, volume):
         metrics["sheet_neighbors.source_adjacent_fraction"] = float(
             sheet_adjacent
         ) / float(len(sheet_distances))
+    stretch = axis_stretch(depth, height, width, src_to_dst)
+    summarize(
+        stretch["z"] + stretch["y"] + stretch["x"],
+        "source_neighbors.sheet_euclidean",
+        metrics,
+    )
+    for axis in "zyx":
+        if stretch[axis]:
+            metrics["source_neighbors.sheet_euclidean_%s.mean" % axis] = sum(
+                stretch[axis]
+            ) / float(len(stretch[axis]))
+    reach = kernel_reach(depth, height, width, src_to_dst, WINDOWS)
+    for k in WINDOWS:
+        metrics["kernel.reach%d" % k] = reach[k]
+    metrics["kernel.purity3"] = kernel_purity(
+        sheet_height, sheet_width, dst_to_src
+    )
+    for size in POOLS:
+        metrics["pooling.fill%d" % size] = pooling_fill(records, size)
     return metrics
 
 
