@@ -152,6 +152,7 @@ and 3 or more (or a negative value) prints everything.
 | EVIL         | 0         | Adversarial exponent-span test (see below)                         |
 | TAME         | 0         | Keep n mantissa bits and clear the rest (see below)                |
 | SCALE        | 0         | Multiply A and B by 2^n after generation                           |
+| SHIFT        | 0         | Shift and permute the span of EVIL>0 (see below)                   |
 | LIBXS_OZAKI_DECAY | 0    | Decay diagnostic + K-permutation (0-4, see below)                  |
 | GEMM_HOSTMEM | 0         | Operands from LIBXSTREAM (page-locked) instead of `malloc`         |
 
@@ -178,6 +179,13 @@ the distribution:
 
 The per-column mode (EVIL>0) is a diagonal scaling with D and D^-1,
 where EVIL is the exponent-range parameter.
+
+`SHIFT=1` with `EVIL=N` (N>0) defeats scaling the rows and columns back:
+row i of A is x·D circularly shifted right by i, column j of B is
+D^-1·x shifted down by j (x in [1,2), D spanning 2^±N along K), and
+the rows and columns of both are permuted at random. Every product is
+positive, so a floating-point GEMM computes each entry to high relative
+accuracy, including the smallest ones.
 
 `TAME=n` keeps n mantissa bits and clears the rest, e.g., `TAME=24` is
 data promoted from single precision. TAME and EVIL can be combined.
@@ -260,6 +268,7 @@ OZAKI=3 ./dgemm-wrap.x 4096                             # adaptive scheme select
 EVIL=512 ./dgemm-wrap.x 1024                            # accuracy grading (wide exponent span)
 EVIL=1 ./dgemm-wrap.x 1024                              # narrow exponent span
 EVIL=-52 ./dgemm-wrap.x 1024                            # per-element exponent span
+SHIFT=1 EVIL=500 ./dgemm-wrap.x 1024                    # shifted and permuted span
 LIBXS_OZAKI_DECAY=1 OZAKI=1 ./dgemm-wrap.x 256                # decay diagnostic (no reorder)
 LIBXS_OZAKI_DECAY=2 OZAKI=1 ./dgemm-wrap.x 256                # sort by norm + decay diagnostic
 LIBXS_OZAKI_DECAY=4 OZAKI=1 ./dgemm-wrap.x 256                # greedy NN + decay diagnostic
