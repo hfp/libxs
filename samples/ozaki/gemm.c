@@ -584,9 +584,11 @@ int main(int argc, char* argv[])
      */
     const double fn = (double)k + 1024.0;
     const int graded = (grade_max <= fn);
+    /* the compensated grade decides when present: a BLAS reference may miss the bound */
+    const int gate = (0 < grade && 0 > xgrade_max);
     fprintf(stderr, "GRADE: a=%g f(n)=%g (%s)\n", grade_max, fn,
-      0 != graded ? "pass" : (0 < grade ? "FAIL" : "advisory"));
-    if (0 == graded && 0 < grade) result = EXIT_FAILURE;
+      0 != graded ? "pass" : (0 != gate ? "FAIL" : "advisory"));
+    if (0 == graded && 0 != gate) result = EXIT_FAILURE;
     /* the same criterion on the compensated reference, the one an exactness claim needs */
     if (0 <= xgrade_max) {
       const int xgraded = (xgrade_max <= fn);
