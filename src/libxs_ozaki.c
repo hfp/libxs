@@ -20,7 +20,7 @@ struct libxs_ozaki_t {
   libxs_malloc_pool_t* pool;
   libxs_xgemm_dispatch_t xdispatch;
   int xpf, tarch, amx, decay, xover;
-  unsigned int ncalls, ncomplex, ndevice, ndeclined;
+  unsigned int ncalls, ncomplex, ndevice, ndeclined, nnative;
 };
 
 /* provider of a device for handles created without one (libxs_ozaki_register) */
@@ -66,6 +66,7 @@ LIBXS_API_INLINE int internal_libxs_ozaki_device(libxs_ozaki_t* ozaki, libxs_dat
     result = ozaki->device.gemm(ozaki->device.ctx, datatype, transa, transb, m, n, k,
       alpha, a, lda, b, ldb, beta, c, ldc);
     if (EXIT_SUCCESS == result) LIBXS_ATOMIC_ADD_FETCH(&ozaki->ndevice, 1, LIBXS_ATOMIC_RELAXED);
+    else if (LIBXS_OZAKI_NATIVE == result) LIBXS_ATOMIC_ADD_FETCH(&ozaki->nnative, 1, LIBXS_ATOMIC_RELAXED);
     else LIBXS_ATOMIC_ADD_FETCH(&ozaki->ndeclined, 1, LIBXS_ATOMIC_RELAXED);
   }
   return result;
@@ -78,7 +79,8 @@ LIBXS_API_INLINE int internal_libxs_ozaki_real(libxs_ozaki_t* ozaki, libxs_data_
 {
   int result = internal_libxs_ozaki_device(ozaki, datatype, transa, transb, m, n, k,
     alpha, a, lda, b, ldb, beta, c, ldc);
-  if (EXIT_SUCCESS != result) {
+  if (LIBXS_OZAKI_NATIVE == result) result = EXIT_FAILURE; /* the caller's native GEMM */
+  else if (EXIT_SUCCESS != result) {
     internal_libxs_ozaki_call_t call;
     if (LIBXS_DATATYPE_F64 == datatype) {
       internal_libxs_ozaki_call(ozaki, 1, m, n, k, &call);
@@ -219,7 +221,8 @@ LIBXS_API int libxs_ozaki_gemm(libxs_ozaki_t* ozaki, libxs_data_t datatype, char
       LIBXS_ATOMIC_ADD_FETCH(&ozaki->ncomplex, 1, LIBXS_ATOMIC_RELAXED);
       result = internal_libxs_ozaki_device(ozaki, datatype, transa, transb, m, n, k,
         alpha, a, lda, b, ldb, beta, c, ldc);
-      if (EXIT_SUCCESS != result && LIBXS_DATATYPE_C64 == datatype) {
+      if (LIBXS_OZAKI_NATIVE == result) result = EXIT_FAILURE; /* the caller's native GEMM */
+      else if (EXIT_SUCCESS != result && LIBXS_DATATYPE_C64 == datatype) {
         result = internal_libxs_dozaki_complex(ozaki, &transa, &transb, &m, &n, &k,
           (const double*)alpha, (const double*)a, &lda, (const double*)b, &ldb, (const double*)beta, (double*)c, &ldc);
       }
@@ -251,6 +254,7 @@ LIBXS_API void libxs_ozaki_info(const libxs_ozaki_t* ozaki, libxs_ozaki_info_t* 
       info->ncomplex = LIBXS_ATOMIC_LOAD(&ozaki->ncomplex, LIBXS_ATOMIC_RELAXED);
       info->ndevice = LIBXS_ATOMIC_LOAD(&ozaki->ndevice, LIBXS_ATOMIC_RELAXED);
       info->ndeclined = LIBXS_ATOMIC_LOAD(&ozaki->ndeclined, LIBXS_ATOMIC_RELAXED);
+      info->nnative = LIBXS_ATOMIC_LOAD(&ozaki->nnative, LIBXS_ATOMIC_RELAXED);
       if (NULL != ozaki->device.info) ozaki->device.info(ozaki->device.ctx, info);
     }
   }

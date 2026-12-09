@@ -507,6 +507,7 @@
           INTEGER(C_SIZE_T) :: ncalls = 0, ncomplex = 0
           INTEGER(C_SIZE_T) :: ndevice = 0, ndeclined = 0
           INTEGER(C_SIZE_T) :: nhits = 0, nmisses = 0
+          INTEGER(C_SIZE_T) :: nnative = 0
         END TYPE
 
         !> Compute of GEMMs, e.g., by a device (see libxs_ozaki_device_t

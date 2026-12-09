@@ -66,6 +66,13 @@ int main(int argc, char* argv[])
   const char* const env_scale = getenv("SCALE");
   const int scale_exp = (NULL != env_scale && 0 != *env_scale) ? atoi(env_scale) : 0;
   /**
+   * SHIFT=1 with EVIL=e (e > 0) circularly shifts and permutes what EVIL spans, so that every
+   * row and column has the same norm and no scaling of rows or columns narrows the span (see
+   * the generation below). Real operands only.
+   */
+  const char* const env_shift = getenv("SHIFT");
+  const int shift = (NULL != env_shift && 0 != *env_shift) ? atoi(env_shift) : 0;
+  /**
    * GRADE applies the componentwise criterion of the graded BLAS accuracy tests,
    * |fl(AB) - AB| <= f(n) * u * (|alpha||A||B| + |beta||C|), with f(n) linear in n.
    * It answers a different question than CHECK: CHECK compares one scalar against a
@@ -315,6 +322,64 @@ int main(int argc, char* argv[])
     }
   }
 
+  /**
+   * SHIFT: x in [1,2) and exponents d spaced evenly over [-e, e] along K. Row i of A is x * 2^d
+   * circularly shifted right by i, column j of B is x * 2^-d shifted down by j, then the rows
+   * and columns of both are permuted at random (along K by one permutation for both). Every
+   * product is positive, so a GEMM in floating point computes each entry to high relative
+   * accuracy, also the smallest ones (the diagonal before permuting), whose terms sit up to 2e
+   * binades below the largest elements of their row and column.
+   */
+  if (EXIT_SUCCESS == result && 0 != shift && 0 == file_input && 0 == complex_input && 0 < evil_raw) {
+    double* const x = (double*)malloc(sizeof(double) * (size_t)k);
+    int* const d = (int*)malloc(sizeof(int) * (size_t)k);
+    GEMM_INT_TYPE* const p1 = (GEMM_INT_TYPE*)malloc(sizeof(GEMM_INT_TYPE) * (size_t)m);
+    GEMM_INT_TYPE* const p2 = (GEMM_INT_TYPE*)malloc(sizeof(GEMM_INT_TYPE) * (size_t)n);
+    GEMM_INT_TYPE* const p3 = (GEMM_INT_TYPE*)malloc(sizeof(GEMM_INT_TYPE) * (size_t)k);
+    if (NULL != x && NULL != d && NULL != p1 && NULL != p2 && NULL != p3) {
+      const int na = ('N' == transa || 'n' == transa), nb = ('N' == transb || 'n' == transb);
+      GEMM_INT_TYPE *perm[3], len[3], si, sj, sl, sr;
+      int sp;
+      perm[0] = p1; perm[1] = p2; perm[2] = p3;
+      len[0] = m; len[1] = n; len[2] = k;
+      libxs_rng_set_seed(1);
+      for (sl = 0; sl < k; ++sl) {
+        x[sl] = 1.0 + libxs_rng_f64();
+        d[sl] = (int)LIBXS_ROUND(2.0 * evil_raw * sl / (1 < k ? (double)(k - 1) : 1.0)) - evil_raw;
+      }
+      for (sp = 0; sp < 3; ++sp) { /* Fisher-Yates */
+        for (sl = 0; sl < len[sp]; ++sl) perm[sp][sl] = sl;
+        for (sl = len[sp] - 1; 0 < sl; --sl) {
+          const GEMM_INT_TYPE t = perm[sp][sl];
+          sr = (GEMM_INT_TYPE)libxs_rng_u32((unsigned int)(sl + 1));
+          perm[sp][sl] = perm[sp][sr];
+          perm[sp][sr] = t;
+        }
+      }
+      for (sl = 0; sl < k; ++sl) { /* A(p1[i], p3[l]) and B(p3[l], p2[j]) */
+        for (si = 0; si < m; ++si) {
+          const GEMM_INT_TYPE s0 = ((sl - si) % k + k) % k;
+          const size_t idx = na ? ((size_t)p3[sl] * lda + p1[si]) : ((size_t)p1[si] * lda + p3[sl]);
+          a[idx] = (GEMM_REAL_TYPE)ldexp(x[s0], d[s0]);
+        }
+        for (sj = 0; sj < n; ++sj) {
+          const GEMM_INT_TYPE s0 = ((sl - sj) % k + k) % k;
+          const size_t idx = nb ? ((size_t)p2[sj] * ldb + p3[sl]) : ((size_t)p3[sl] * ldb + p2[sj]);
+          b[idx] = (GEMM_REAL_TYPE)ldexp(x[s0], -d[s0]);
+        }
+      }
+    }
+    else result = EXIT_FAILURE;
+    free(x);
+    free(d);
+    free(p1);
+    free(p2);
+    free(p3);
+  }
+  else if (0 != shift && EXIT_SUCCESS == result) {
+    fprintf(stderr, "WARNING: SHIFT=%i needs EVIL > 0 and real generated operands, ignored\n", shift);
+  }
+
   /* Applied after both operands exist, so file input and every EVIL variant see it alike. */
   if (EXIT_SUCCESS == result && 0 < tame) {
     const int mant = (int)(sizeof(GEMM_REAL_TYPE) == sizeof(double) ? 53 : 24);
@@ -349,8 +414,8 @@ int main(int argc, char* argv[])
 
   /* Stamped on every run: rows from different generators are otherwise indistinguishable. */
   if (EXIT_SUCCESS == result) {
-    fprintf(stderr, "DATA: matrng=%i evil=%i tame=%i scale=%i\n",
-      LIBXS_MATRNG_VERSION, evil_raw, tame, scale_exp);
+    fprintf(stderr, "DATA: matrng=%i evil=%i tame=%i scale=%i%s\n",
+      LIBXS_MATRNG_VERSION, evil_raw, tame, scale_exp, 0 != shift ? " shift=1" : "");
   }
 
   if (EXIT_SUCCESS == result) {

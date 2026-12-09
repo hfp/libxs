@@ -14,6 +14,14 @@
 
 
 /**
+ * A device's answer that it declines a GEMM for accuracy, i.e., the emulation cannot meet
+ * its target on these operands. Nothing is computed (C is untouched, or beta is zero), and
+ * libxs_ozaki_gemm then returns EXIT_FAILURE rather than emulating on the host, which would
+ * not do better: the caller's native GEMM computes C.
+ */
+#define LIBXS_OZAKI_NATIVE 2
+
+/**
  * What an emulated GEMM promises. A zero-initialized configuration means
  * automatic throughout, and the defaults are resolved by libxs_ozaki_create.
  * scheme: 0 adaptive, 1 slices (Ozaki-1), 2 residues (Ozaki-2, CRT).
@@ -39,20 +47,22 @@ typedef struct libxs_ozaki_config_t {
  * with the scheme resolved (by the device if one is attached).
  * ncalls: calls of libxs_ozaki_gemm, and ncomplex of them complex.
  * ndevice: GEMMs computed by the device, ndeclined: declined and computed
- * by the host instead (declined names the reason of the last one).
+ * by the host instead (declined names the reason of the last one), nnative:
+ * declined for accuracy and left to the caller (LIBXS_OZAKI_NATIVE).
  * nhits, nmisses: preprocessed operands reused or not (device).
  */
 typedef struct libxs_ozaki_info_t {
   libxs_ozaki_config_t config;
   const char* device;
   const char* declined;
-  size_t ncalls, ncomplex, ndevice, ndeclined, nhits, nmisses;
+  size_t ncalls, ncomplex, ndevice, ndeclined, nhits, nmisses, nnative;
 } libxs_ozaki_info_t;
 
 /**
  * Compute of GEMMs by someone else than the host, e.g., a device. gemm takes
  * host operands and completes before it returns: EXIT_SUCCESS, or EXIT_FAILURE
- * to decline (nothing computed), and then the host computes the GEMM. The
+ * to decline (nothing computed), and then the host computes the GEMM, or
+ * LIBXS_OZAKI_NATIVE to leave it to the caller's native GEMM. The
  * datatype is F64, F32, C64, or C32 (alpha and beta point to two values if
  * complex). invalidate drops what ctx retained of a and b (NULL for neither),
  * info adds what ctx knows (device, declined, config, nhits, nmisses), and

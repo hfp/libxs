@@ -57,13 +57,13 @@ typedef struct libxs_ozaki_info_t {
   libxs_ozaki_config_t config;
   const char* device;
   const char* declined;
-  size_t ncalls, ncomplex, ndevice, ndeclined, nhits, nmisses;
+  size_t ncalls, ncomplex, ndevice, ndeclined, nhits, nmisses, nnative;
 } libxs_ozaki_info_t;
 
 void libxs_ozaki_info(const libxs_ozaki_t* ozaki, libxs_ozaki_info_t* info);
 ```
 
-What a handle did: calls (complex ones as well), GEMMs computed by the device or declined by it (with the reason of the last decline), and preprocessed operands reused or not by a device. The configuration has the scheme resolved, by the device if there is one. The accuracy is not known to the library: comparing against a reference is up to the caller (the sample does).
+What a handle did: calls (complex ones as well), GEMMs computed by the device or declined by it (with the reason of the last decline), preprocessed operands reused or not by a device, and GEMMs a device declined for accuracy (`nnative`). The configuration has the scheme resolved, by the device if there is one. The accuracy is not known to the library: comparing against a reference is up to the caller (the sample does).
 
 ## Device
 
@@ -79,7 +79,7 @@ typedef struct libxs_ozaki_device_t {
 } libxs_ozaki_device_t;
 ```
 
-A device computes a GEMM before it returns (host operands), or declines (`EXIT_FAILURE`) and then the host computes it. Any function but `gemm` may be NULL. LIBXSTREAM provides a device for OpenCL.
+A device computes a GEMM before it returns (host operands), or declines (`EXIT_FAILURE`) and then the host computes it. A device that declines for accuracy (`LIBXS_OZAKI_NATIVE`), i.e., its emulation cannot meet its target on these operands, leaves C untouched (or beta is zero), and `libxs_ozaki_gemm` then returns `EXIT_FAILURE` instead of emulating on the host, which would not do better: the caller's native GEMM computes C. Any function but `gemm` may be NULL. LIBXSTREAM provides a device for OpenCL.
 
 ```C
 typedef int (*libxs_ozaki_provider_t)(const libxs_ozaki_config_t* config, libxs_ozaki_device_t* device);
