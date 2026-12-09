@@ -80,6 +80,8 @@ libxs_gemm_ntasks
 libxs_gemm_release
 libxs_gemm_release_registry
 libxs_get_verbosity
+libxs_gilbert
+libxs_gilbert_decode
 libxs_gss_min
 libxs_hash
 libxs_hash16
@@ -351,6 +353,7 @@ libxs_spatial_destroy
 libxs_spatial_nearest
 libxs_stdio_acquire
 libxs_stdio_release
+libxs_stratify_gilbert
 libxs_stratify_hilbert
 libxs_stratify_hilbert_bits
 libxs_stratify_morton

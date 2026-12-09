@@ -75,6 +75,20 @@ def configure_libxs(libxs):
         libxs._libxs_stratify_bits_available = True
     except AttributeError:
         pass
+    libxs._libxs_gilbert_available = False
+    try:
+        libxs.libxs_stratify_gilbert.argtypes = [
+            uint_ptr,
+            ctypes.c_int,
+            uint_ptr,
+            uint_ptr,
+            ctypes.c_int,
+            uint_ptr,
+        ]
+        libxs.libxs_stratify_gilbert.restype = ctypes.c_int
+        libxs._libxs_gilbert_available = True
+    except AttributeError:
+        pass
 
 
 def shower_volume(depth, height, width):
@@ -235,7 +249,16 @@ def stratify(libxs, curve, depth, height, width, volume, frame="compact"):
     src_bits = max(1, (max(depth, height, width) - 1).bit_length())
     dst_bits = (3 * src_bits + 1) // 2
     use_bits = getattr(libxs, "_libxs_stratify_bits_available", False)
-    if curve == "hilbert":
+    if curve == "gilbert":
+        if not getattr(libxs, "_libxs_gilbert_available", False):
+            raise RuntimeError("libxs_stratify_gilbert is unavailable")
+        sheet_height, sheet_width = compact_sheet_shape(depth * height * width)
+        src_shape = (ctypes.c_uint * 3)(width, height, depth)
+        dst_shape = (ctypes.c_uint * 2)(sheet_width, sheet_height)
+        stratify_fn = libxs.libxs_stratify_gilbert
+        rank_fn = None
+        use_bits = False
+    elif curve == "hilbert":
         stratify_fn = (
             libxs.libxs_stratify_hilbert_bits
             if use_bits
@@ -260,7 +283,11 @@ def stratify(libxs, curve, depth, height, width, volume, frame="compact"):
                 src_coords[0] = x_coord
                 src_coords[1] = y_coord
                 src_coords[2] = z_coord
-                if use_bits:
+                if curve == "gilbert":
+                    result = stratify_fn(
+                        src_coords, 3, src_shape, dst_coords, 2, dst_shape
+                    )
+                elif use_bits:
                     result = stratify_fn(
                         src_coords, 3, src_bits, dst_coords, 2, dst_bits
                     )
@@ -413,7 +440,10 @@ def parse_args(argv):
         help="source volume shape",
     )
     parser.add_argument(
-        "--curve", choices=("hilbert", "morton"), default="hilbert"
+        "--curve",
+        choices=("hilbert", "morton", "gilbert"),
+        default="hilbert",
+        help="gilbert fills a dense sheet with a 2D curve (no frame)",
     )
     parser.add_argument(
         "--frame",

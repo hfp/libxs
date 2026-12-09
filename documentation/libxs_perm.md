@@ -197,6 +197,32 @@ Same with explicit bits per source and target coordinate (each 1 to 32).
 Requires dst_ndims < src_ndims, src_ndims·src_bits <= 64, and
 dst_ndims·dst_bits >= src_ndims·src_bits; otherwise EXIT_FAILURE.
 
+```C
+uint64_t libxs_gilbert(
+  const unsigned int coords[], int ndims, const unsigned int shape[]);
+void libxs_gilbert_decode(
+  uint64_t code, unsigned int coords[], int ndims, const unsigned int shape[]);
+int libxs_stratify_gilbert(
+  const unsigned int src_coords[], int src_ndims, const unsigned int src_shape[],
+  unsigned int dst_coords[], int dst_ndims, const unsigned int dst_shape[]);
+```
+
+Generalized Hilbert curve ("Gilbert" curve after J. Červený) on a box of
+any extent, for one to three dimensions. The rank covers exactly the
+shape[0]·…·shape[ndims-1] cells, without padding to a power of two. Each
+rank and its inverse are computed per point by descending into sub-boxes
+(logarithmic in the extent), i.e., the curve is never materialized. In 2D,
+consecutive ranks are neighbors except for at most one diagonal step (odd
+major and even minor extent). In 3D, even extents keep unit steps, and odd
+extents may cause longer steps. The encoder returns zero for arguments
+out of range, and the decoder leaves coords unchanged.
+
+The stratification encodes the source coordinates on the src_shape box
+and decodes the rank on the dst_shape box, e.g., a 6×4×10 volume onto a
+16×15 sheet. It requires dst_ndims < src_ndims and at least as many target
+cells as source cells: equality fills the target densely, and spare cells
+remain at the end of the curve.
+
 ## k-d Tree
 
 ```C

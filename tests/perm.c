@@ -788,6 +788,90 @@ int main(void)
       exit(EXIT_FAILURE);
     }
   }
+  /* gilbert: dense bijection, round trip, and steps (2D: one diagonal, 3D even: unit) */
+  { static const unsigned int shapes[][4] = { /* ndims, extents */
+      { 1, 7, 0, 0 }, { 2, 1, 1, 0 }, { 2, 1, 7, 0 }, { 2, 7, 1, 0 }, { 2, 2, 3, 0 },
+      { 2, 5, 4, 0 }, { 2, 4, 5, 0 }, { 2, 9, 6, 0 }, { 2, 10, 17, 0 }, { 2, 13, 13, 0 },
+      { 2, 28, 28, 0 }, { 3, 2, 2, 2 }, { 3, 4, 6, 8 }, { 3, 8, 6, 4 }, { 3, 6, 4, 10 },
+      { 3, 2, 10, 4 }, { 3, 1, 6, 4 }, { 3, 28, 28, 28 }, { 3, 3, 5, 7 }, { 3, 25, 25, 25 }
+    };
+    const int nshapes = (int)(sizeof(shapes) / sizeof(*shapes));
+    int s;
+    for (s = 0; s < nshapes; ++s) {
+      const int ndims = (int)shapes[s][0];
+      const unsigned int* shape = shapes[s] + 1;
+      unsigned int coords[3] = { 0, 0, 0 }, prev[3] = { 0, 0, 0 };
+      uint64_t size = 1, r;
+      int k, ndiag = 0, odd = 0;
+      for (k = 0; k < ndims; ++k) {
+        if (3 == ndims && 1 < shape[k] && 0 != (1 & shape[k])) odd = 1;
+        size *= shape[k];
+      }
+      for (r = 0; r < size; ++r) {
+        unsigned int dist = 0, dmax = 0;
+        libxs_gilbert_decode(r, coords, ndims, shape);
+        for (k = 0; k < ndims; ++k) {
+          const unsigned int dk = LIBXS_DELTA(coords[k], prev[k]);
+          if (shape[k] <= coords[k]) {
+            FPRINTF(stderr, "ERROR line #%i: gilbert shape #%i rank %lu outside\n",
+              __LINE__, s, (unsigned long)r);
+            exit(EXIT_FAILURE);
+          }
+          dist += dk;
+          dmax = LIBXS_MAX(dmax, dk);
+        }
+        if (r != libxs_gilbert(coords, ndims, shape)) {
+          FPRINTF(stderr, "ERROR line #%i: gilbert shape #%i rank %lu round trip\n",
+            __LINE__, s, (unsigned long)r);
+          exit(EXIT_FAILURE);
+        }
+        if (0 != r && 2 == dist && 2 == ndims && 1 == dmax) ++ndiag;
+        else if (0 == r ? (0 != dist) : (1 != dist && 0 == odd)) ndiag = 2;
+        if (1 < ndiag) {
+          FPRINTF(stderr, "ERROR line #%i: gilbert shape #%i rank %lu step %u\n",
+            __LINE__, s, (unsigned long)r, dist);
+          exit(EXIT_FAILURE);
+        }
+        for (k = 0; k < ndims; ++k) prev[k] = coords[k];
+      }
+    }
+  }
+  /* gilbert stratify: 3D rank decoded on a 2D sheet, dense or with spare cells */
+  { const unsigned int src_shape[] = { 6, 4, 10 }, dense[] = { 16, 15 }, spare[] = { 17, 15 };
+    const unsigned int small[] = { 15, 15 }, flat[] = { 0, 15 };
+    unsigned int src[3], dst[2], ref[2];
+    src[0] = 5; src[1] = 2; src[2] = 7;
+    if (EXIT_SUCCESS != libxs_stratify_gilbert(src, 3, src_shape, dst, 2, dense)) {
+      FPRINTF(stderr, "ERROR line #%i: gilbert stratify failed\n", __LINE__);
+      exit(EXIT_FAILURE);
+    }
+    libxs_gilbert_decode(libxs_gilbert(src, 3, src_shape), ref, 2, dense);
+    if (dst[0] != ref[0] || dst[1] != ref[1]) {
+      FPRINTF(stderr, "ERROR line #%i: gilbert stratify mismatch\n", __LINE__);
+      exit(EXIT_FAILURE);
+    }
+    if (EXIT_SUCCESS != libxs_stratify_gilbert(src, 3, src_shape, dst, 2, spare)
+      || spare[0] <= dst[0] || spare[1] <= dst[1])
+    {
+      FPRINTF(stderr, "ERROR line #%i: gilbert stratify (spare cells)\n", __LINE__);
+      exit(EXIT_FAILURE);
+    }
+    if (EXIT_FAILURE != libxs_stratify_gilbert(src, 3, src_shape, dst, 2, small)
+      || EXIT_FAILURE != libxs_stratify_gilbert(src, 3, src_shape, dst, 2, flat)
+      || EXIT_FAILURE != libxs_stratify_gilbert(src, 2, src_shape, dst, 2, dense)
+      || EXIT_FAILURE != libxs_stratify_gilbert(src, 3, src_shape, dst, 2, NULL))
+    {
+      FPRINTF(stderr, "ERROR line #%i: invalid gilbert stratify accepted\n", __LINE__);
+      exit(EXIT_FAILURE);
+    }
+    src[2] = 10;
+    if (EXIT_FAILURE != libxs_stratify_gilbert(src, 3, src_shape, dst, 2, dense)
+      || 0 != libxs_gilbert(src, 3, src_shape))
+    {
+      FPRINTF(stderr, "ERROR line #%i: gilbert coordinates outside accepted\n", __LINE__);
+      exit(EXIT_FAILURE);
+    }
+  }
 
   /* split rules of the tree: median equals the default, middle partitions a grid into boxes */
   { static double pts[KNN_MAXN * 3];

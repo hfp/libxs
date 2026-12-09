@@ -492,6 +492,9 @@ LIBXS_API void libxs_sort(void* base, int n, size_t size,
 #include "libxs_perm_hilbert.h"
 
 
+#include "libxs_perm_gilbert.h"
+
+
 #include "libxs_perm_kdtree.h"
 
 

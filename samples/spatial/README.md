@@ -1,9 +1,9 @@
 # Spatial
 
 Samples for spatial data structures and queries built on libxs primitives:
-space-filling curves (Hilbert, Morton), kd-tree partition and search, and
-spatial pair counting. Each topic uses a filename prefix to group related
-files in this flat directory.
+space-filling curves (Hilbert, Morton, Gilbert), kd-tree partition and
+search, and spatial pair counting. Each topic uses a filename prefix to group
+related files in this flat directory.
 
 | Prefix       | Topic                                    |
 |--------------|------------------------------------------|
@@ -13,6 +13,7 @@ files in this flat directory.
 Underlying libxs primitives (from `libxs_perm.h`):
 
 - Hilbert and Morton curve encode/decode (N-D stratification)
+- Gilbert curve encode/decode on boxes of any extent (1-3D)
 - kd-tree build, partition, nearest-neighbor search
 - Sort by spatial locality (various methods)
 
@@ -61,7 +62,8 @@ key and decodes it as a 2D coordinate:
 The source is a regular `D,H,W` index grid. The default `compact` frame fills
 a dense near-square sheet in curve-rank order; the `canonical` frame places
 each voxel at the 2D curve coordinate of its rank, which can leave cells
-empty.
+empty. The `gilbert` curve needs no frame: it fills a dense sheet of the
+same near-square shape with a 2D curve.
 
 ### Usage
 
@@ -134,7 +136,7 @@ Arguments:
 | Option           | Description                                 |
 |------------------|---------------------------------------------|
 | `--shape D H W`  | Volume shape (default `8 16 16`).           |
-| `--curve`        | `hilbert` (default) or `morton`.            |
+| `--curve`        | `hilbert` (default), `morton`, `gilbert`.   |
 | `--frame`        | `compact` (default) or `canonical`.         |
 | `--libxs`        | Path to libxs shared library.               |
 | `--hdf5`         | Read volume from an HDF5 file.              |

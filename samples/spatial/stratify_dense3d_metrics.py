@@ -356,7 +356,9 @@ def parse_args(argv):
         help="source volume shape",
     )
     parser.add_argument(
-        "--curve", choices=("hilbert", "morton"), default="hilbert"
+        "--curve",
+        choices=("hilbert", "morton", "gilbert"),
+        default="hilbert",
     )
     parser.add_argument(
         "--frame",

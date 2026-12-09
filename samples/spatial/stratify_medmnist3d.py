@@ -139,7 +139,9 @@ def parse_args(argv):
         "--index", type=int, default=0, help="sample index within the split"
     )
     parser.add_argument(
-        "--curve", choices=("hilbert", "morton"), default="hilbert"
+        "--curve",
+        choices=("hilbert", "morton", "gilbert"),
+        default="hilbert",
     )
     parser.add_argument(
         "--frame",

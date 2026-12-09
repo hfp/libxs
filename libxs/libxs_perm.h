@@ -234,6 +234,37 @@ LIBXS_API int libxs_stratify_hilbert_bits(
   unsigned int dst_coords[], int dst_ndims, int dst_bits);
 
 /**
+ * Generalized Hilbert curve ("Gilbert" curve, J. Cerveny) on a box of any
+ * extent: ndims is 1, 2 or 3, shape[k] is positive, and coords[k] must be in
+ * [0, shape[k]). The rank is in [0, shape[0] * ... * shape[ndims-1]), i.e.,
+ * dense without padding to a power of two. In 2D, consecutive ranks are
+ * neighbors except for at most one diagonal step (odd major and even minor
+ * extent). In 3D, even extents keep unit steps; odd ones may cause longer
+ * steps. Returns zero for invalid arguments.
+ */
+LIBXS_API uint64_t libxs_gilbert(
+  const unsigned int coords[], int ndims, const unsigned int shape[]);
+
+/**
+ * Inverse generalized Hilbert curve: maps a rank in [0, shape[0] * ... *
+ * shape[ndims-1]) back to ndims coordinates. Leaves coords unchanged for
+ * invalid arguments.
+ */
+LIBXS_API void libxs_gilbert_decode(
+  uint64_t code, unsigned int coords[], int ndims, const unsigned int shape[]);
+
+/**
+ * Generalized Hilbert stratification. Encodes src_coords as a rank on the
+ * src_shape box and decodes that rank on the dst_shape box. Requires
+ * dst_ndims < src_ndims and at least as many destination cells as source cells
+ * (equality fills the destination densely; spare cells stay at the end of
+ * the curve). Returns EXIT_SUCCESS or EXIT_FAILURE.
+ */
+LIBXS_API int libxs_stratify_gilbert(
+  const unsigned int src_coords[], int src_ndims, const unsigned int src_shape[],
+  unsigned int dst_coords[], int dst_ndims, const unsigned int dst_shape[]);
+
+/**
  * Split rules of the tree itself, for libxs_kdtree_config_t.split. Both are
  * markers that build and partition recognize; called directly, they only
  * return nonzero. libxs_kdtree_split_median is the default (split NULL): the
