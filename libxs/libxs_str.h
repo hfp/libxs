@@ -109,6 +109,12 @@ LIBXS_API size_t libxs_format_value(char buffer[],
   int buffer_size, size_t nbytes, const char scale[], const char* unit, int base);
 
 /**
+ * Integer value of the environment variable name, or fallback if it is unset or empty.
+ * The value is read like atoi: what follows the leading digits is ignored.
+ */
+LIBXS_API int libxs_getenv_int(const char name[], int fallback);
+
+/**
  * Bytes spanned by the UTF-8 sequence at text[pos], taken from the LEAD BYTE
  * alone and clamped to the bytes that remain. Always at least 1, so a scan over
  * malformed input still advances instead of standing still.

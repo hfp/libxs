@@ -11,6 +11,7 @@
 #include "libxs_mpi.h"
 #include <libxs/libxs_cpuid.h>
 #include <libxs/libxs_malloc.h>
+#include <libxs/libxs_str.h>
 
 #include <signal.h>
 #if !defined(NDEBUG)
@@ -664,8 +665,7 @@ LIBXS_API_CTOR void libxs_init(void)
         }
 #if defined(__linux__) && defined(PR_SET_PTRACER) && defined(PR_SET_PTRACER_ANY)
         { /* where only an ancestor may attach (Yama ptrace_scope=1), a hung process is otherwise out of a debugger's reach */
-          const char *const env_ptrace = getenv("LIBXS_PTRACE");
-          if (NULL != env_ptrace && 0 != atoi(env_ptrace)) {
+          if (0 != libxs_getenv_int("LIBXS_PTRACE", 0)) {
             if (0 != prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0) && 0 != libxs_verbosity) {
               fprintf(stderr, "LIBXS WARNING: LIBXS_PTRACE requested but prctl(PR_SET_PTRACER) failed\n");
             }

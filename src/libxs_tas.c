@@ -10,6 +10,7 @@
 #include <libxs/libxs_tas.h>
 #include <libxs/libxs_malloc.h>
 #include <libxs/libxs_sync.h>
+#include <libxs/libxs_str.h>
 
 /* extent of a panel along M or N, and of a chunk along K */
 #if !defined(LIBXS_TAS_PANEL)
@@ -74,11 +75,9 @@ LIBXS_API_INLINE void internal_libxs_tas_init(void)
 {
   static int internal_libxs_tas_init_once = 0;
   if (0 == internal_libxs_tas_init_once) {
-    const char *const env_panel = getenv("LIBXS_TAS_PANEL");
-    const char *const env_chunk = getenv("LIBXS_TAS_CHUNK");
     const char *const env_max = getenv("LIBXS_TAS_MAX");
-    const int panel = (NULL == env_panel ? 0 : atoi(env_panel));
-    const int chunk = (NULL == env_chunk ? 0 : atoi(env_chunk));
+    const int panel = libxs_getenv_int("LIBXS_TAS_PANEL", 0);
+    const int chunk = libxs_getenv_int("LIBXS_TAS_CHUNK", 0);
     internal_libxs_tas_panel = (0 < panel ? panel : LIBXS_TAS_PANEL);
     internal_libxs_tas_chunk = (0 < chunk ? chunk : LIBXS_TAS_CHUNK);
     internal_libxs_tas_max = (NULL == env_max ? LIBXS_TAS_MAX : atof(env_max));

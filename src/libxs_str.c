@@ -458,6 +458,13 @@ LIBXS_API unsigned long libxs_utf8_decode(const unsigned char text[],
 }
 
 
+LIBXS_API int libxs_getenv_int(const char name[], int fallback)
+{
+  const char *const env = (NULL != name ? getenv(name) : NULL);
+  return (NULL != env && '\0' != *env) ? atoi(env) : fallback;
+}
+
+
 LIBXS_API size_t libxs_format_value(char buffer[],
   int buffer_size, size_t nbytes, const char scale[], const char* unit, int base)
 {

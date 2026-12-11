@@ -216,3 +216,10 @@ libxs_format_value(buf, sizeof(buf), nbytes, "KMGT", "B", 10);
 produces a human-readable byte count such as "128 KB". Returns
 the value in the selected unit so the caller can decide whether
 to print the buffer.
+
+```C
+int libxs_getenv_int(const char name[], int fallback);
+```
+
+Integer value of the environment variable `name`, or `fallback`
+if the variable is unset or empty. The value is read like `atoi`.

@@ -644,6 +644,25 @@ int main(int argc, char* argv[])
     }
   }
 
+  /* check libxs_getenv_int */
+  if (EXIT_SUCCESS == result) {
+    static char env_set[] = "LIBXS_TEST_GETENV_INT=42", env_empty[] = "LIBXS_TEST_GETENV_INT=";
+    LIBXS_PUTENV(env_set);
+    if (42 != libxs_getenv_int("LIBXS_TEST_GETENV_INT", 7)) {
+      FPRINTF(stderr, "ERROR line #%i: getenv_int set\n", __LINE__);
+      result = EXIT_FAILURE;
+    }
+    LIBXS_PUTENV(env_empty);
+    if (EXIT_SUCCESS == result && 7 != libxs_getenv_int("LIBXS_TEST_GETENV_INT", 7)) {
+      FPRINTF(stderr, "ERROR line #%i: getenv_int empty\n", __LINE__);
+      result = EXIT_FAILURE;
+    }
+    if (EXIT_SUCCESS == result && -1 != libxs_getenv_int("LIBXS_TEST_GETENV_INT_UNSET", -1)) {
+      FPRINTF(stderr, "ERROR line #%i: getenv_int unset\n", __LINE__);
+      result = EXIT_FAILURE;
+    }
+  }
+
   /* check libxs_stridist */
   if (EXIT_SUCCESS == result) {
     if (3 != libxs_stridist("kitten", "sitting")) { /* classic Levenshtein example */

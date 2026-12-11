@@ -10,6 +10,7 @@
 #include <libxs/libxs_syrk.h>
 #include <libxs/libxs_malloc.h>
 #include <libxs/libxs_sync.h>
+#include <libxs/libxs_str.h>
 #include "libxs_gemm_internal.h"
 #include "libxs_mpi.h"
 
@@ -156,8 +157,7 @@ LIBXS_APIVAR_DEFINE(internal_libxs_ssyr2k_t internal_libxs_ssyr2k_blas);
 LIBXS_API_INTERN void internal_libxs_syrk_init(void)
 {
 #if defined(LIBXS_INTERCEPT_DYNAMIC)
-  const char *const env = getenv("LIBXS_SYRK_BLAS");
-  const int syrk_blas = (NULL == env ? 1/*default*/ : atoi(env));
+  const int syrk_blas = libxs_getenv_int("LIBXS_SYRK_BLAS", 1/*default*/);
   void* dl;
   if (0 != syrk_blas) {
     dlerror();

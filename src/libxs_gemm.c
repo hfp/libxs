@@ -11,6 +11,7 @@
 #include <libxs/libxs_cpuid.h>
 #include <libxs/libxs_math.h>
 #include <libxs/libxs_malloc.h>
+#include <libxs/libxs_str.h>
 #include "libxs_gemm_internal.h"
 #include "libxs_crc32.h"
 
@@ -341,8 +342,7 @@ LIBXS_API_INLINE void internal_libxs_gemm_print_registry(const libxs_registry_t*
 {
 #if defined(LIBXS_GEMM_PRINT)
   if (NULL != registry && 0 != libxs_verbosity) {
-    const char *const env = getenv("LIBXS_GEMM_PRINT");
-    if (NULL != env && 0 == atoi(env)) {
+    if (0 == libxs_getenv_int("LIBXS_GEMM_PRINT", 1)) {
       libxs_registry_info_t info;
       LIBXS_MEMZERO(&info);
       if (EXIT_SUCCESS == libxs_registry_info(registry, &info) && 0 < info.size) {
@@ -780,8 +780,7 @@ LIBXS_API_INTERN libxs_gemm_config_t* internal_libxs_gemm_dispatch(
 #if defined(LIBXS_GEMM_PRINT)
     { static int interval = -1;
       if (-1 == interval) {
-        const char *const env = getenv("LIBXS_GEMM_PRINT");
-        interval = (NULL != env ? atoi(env) : 0);
+        interval = libxs_getenv_int("LIBXS_GEMM_PRINT", 0);
       }
       if (0 < interval) {
         static int counter = 0;

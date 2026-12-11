@@ -10,6 +10,7 @@
 #include "libxs_ozaki.h"
 #include <libxs/libxs_cpuid.h>
 #include <libxs/libxs_sync.h>
+#include <libxs/libxs_str.h>
 
 
 typedef int (*internal_libxs_ozaki_packfactor_t)(int datatype);
@@ -101,9 +102,8 @@ LIBXS_API_INLINE int internal_libxs_ozaki_real(libxs_ozaki_t* ozaki, libxs_data_
 
 LIBXS_API_INLINE void internal_libxs_ozaki_target(libxs_ozaki_t* ozaki)
 {
-  const char *const env_amx = getenv("LIBXS_OZAKI_AMX");
   /* unset is automatic (-1): each scheme decides per call */
-  ozaki->amx = (NULL == env_amx || '\0' == *env_amx) ? -1 : atoi(env_amx);
+  ozaki->amx = libxs_getenv_int("LIBXS_OZAKI_AMX", -1);
   ozaki->tarch = libxs_cpuid(NULL);
   if (0 != ozaki->amx) {
     const char* reason = NULL;
@@ -129,8 +129,7 @@ LIBXS_API_INLINE void internal_libxs_ozaki_target(libxs_ozaki_t* ozaki)
 
 LIBXS_API_INLINE void internal_libxs_ozaki_xsmm(libxs_ozaki_t* ozaki, const libxs_gemm_backend_t* backend)
 {
-  const char *const env_xsmm = getenv("LIBXS_OZAKI_XSMM");
-  if (NULL == env_xsmm || 0 != atoi(env_xsmm)) {
+  if (0 != libxs_getenv_int("LIBXS_OZAKI_XSMM", 1)) {
     ozaki->xdispatch = (NULL != backend && NULL != backend->xgemm_dispatch)
       ? backend->xgemm_dispatch : internal_libxs_xgemm_dispatch;
   }

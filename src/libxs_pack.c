@@ -9,6 +9,7 @@
 ******************************************************************************/
 #include <libxs/libxs_pack.h>
 #include <libxs/libxs_utils.h>
+#include <libxs/libxs_str.h>
 #include "libxs_main.h"
 
 /* plain code (no intrinsics): the general paths of every format */
@@ -452,8 +453,7 @@ LIBXS_API_INLINE int internal_libxs_vpack_format(void)
 {
   int result = internal_libxs_pack_format;
   if (0 == result) {
-    const char *const env = getenv("LIBXS_PACK");
-    result = (NULL != env ? atoi(env) : 0);
+    result = libxs_getenv_int("LIBXS_PACK", 0);
     if (LIBXS_PACK_WORDS > result || LIBXS_PACK_CODES < result) result = LIBXS_PACK_DEFAULT;
     internal_libxs_pack_format = result;
   }
