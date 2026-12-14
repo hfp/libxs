@@ -80,6 +80,7 @@ libxs_gemm_ntasks
 libxs_gemm_release
 libxs_gemm_release_registry
 libxs_get_verbosity
+libxs_getenv_int
 libxs_gilbert
 libxs_gilbert_decode
 libxs_gss_min

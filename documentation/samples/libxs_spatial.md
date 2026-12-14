@@ -250,6 +250,14 @@ the total energy, reconstructed voxel values, and per-axis energy profiles match
 after applying the inverse map. The distortion metrics measure what changes for
 a convolutional model: how far source 3D grid neighbors move apart in the 2D
 sheet, and how often adjacent sheet cells correspond to adjacent source voxels.
+Further metrics describe what a 2D convolution sees on the sheet:
+
+| Metric                                 | Meaning                                                   |
+|:---------------------------------------|:----------------------------------------------------------|
+| `kernel.reach<k>`                      | Share of a voxel's 26 neighbors in its k x k sheet window |
+| `kernel.purity3`                       | Share of a cell's 8 sheet neighbors that are 26-neighbors |
+| `source_neighbors.sheet_euclidean_<a>` | Mean sheet distance of neighbors along axis a             |
+| `pooling.fill<p>`                      | Fill of the 3D box of the voxels one p x p pooling merges |
 
 The script also reports LIBXS fingerprint metrics. These are compact
 multi-order L2 descriptors of value and finite-difference structure. The
