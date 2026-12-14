@@ -154,6 +154,7 @@ LIBXS_API_INTERN int internal_libxs_cpuid_x86(libxs_cpuid_t* info)
     /* avoid re-detecting features but re-detect on request (info given) */
     if (LIBXS_TARGET_ARCH_UNKNOWN == result || NULL != info) {
       int feature_cpu = LIBXS_X86_GENERIC, feature_os = LIBXS_X86_GENERIC, has_context = 0;
+      const unsigned int maxleaf = eax; /* CPUID max. leaf */
 # if defined(__linux__)
       if (0 == libxs_se && LIBXS_TARGET_ARCH_UNKNOWN == result) {
         FILE *const selinux = fopen("/sys/fs/selinux/enforce", "rb");
@@ -196,7 +197,7 @@ LIBXS_API_INTERN int internal_libxs_cpuid_x86(libxs_cpuid_t* info)
                    * sits above AMX (1105), hence AVX10.2 raises the level only with AMX.
                    */
                   if (LIBXS_CPUID_CHECK(edx2, 0x00080000) /* AVX10 */
-                    && LIBXS_X86_AVX512_AMX <= feature_cpu)
+                    && LIBXS_X86_AVX512_AMX <= feature_cpu && 0x24 <= maxleaf)
                   {
                     unsigned int eax_10, ebx_10, ecx_10, edx_10;
                     LIBXS_CPUID_X86(0x24, 0/*ecx*/, eax_10, ebx_10, ecx_10, edx_10);
@@ -218,7 +219,7 @@ LIBXS_API_INTERN int internal_libxs_cpuid_x86(libxs_cpuid_t* info)
                 { unsigned int eax2, ebx2, ecx3, edx2;
                   LIBXS_CPUID_X86(7, 1/*ecx*/, eax2, ebx2, ecx3, edx2);
                   LIBXS_UNUSED(eax2); LIBXS_UNUSED(ebx2); LIBXS_UNUSED(ecx3);
-                  if (LIBXS_CPUID_CHECK(edx2, 0x00080000)) { /* AVX10 */
+                  if (LIBXS_CPUID_CHECK(edx2, 0x00080000) && 0x24 <= maxleaf) { /* AVX10 */
                     unsigned int eax_10, ebx_10, ecx_10, edx_10;
                     LIBXS_CPUID_X86(0x24, 0/*ecx*/, eax_10, ebx_10, ecx_10, edx_10);
                     LIBXS_UNUSED(eax_10); LIBXS_UNUSED(ecx_10);
@@ -439,12 +440,12 @@ LIBXS_API int libxs_cpuid_id(const char* arch)
   {
     target_archid = LIBXS_X86_AVX512;
   }
-  else if (strcmp(arch, "avx10-256") == 0 || strcmp(arch, "avx10_256") == 0
-    || strcmp(arch, "srf") == 0)
-  {
+  else if (strcmp(arch, "avx10-256") == 0 || strcmp(arch, "avx10_256") == 0) {
     target_archid = LIBXS_X86_AVX10_256;
   }
-  else if (strcmp(arch, "hsw") == 0 || strcmp(arch, "avx2") == 0) {
+  else if (strcmp(arch, "hsw") == 0 || strcmp(arch, "avx2") == 0
+    || strcmp(arch, "adl") == 0 || strcmp(arch, "srf") == 0)
+  {
     target_archid = LIBXS_X86_AVX2;
   }
   else if (strcmp(arch, "snb") == 0 || strcmp(arch, "avx") == 0) {
