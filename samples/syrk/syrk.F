@@ -34,7 +34,7 @@
         ! seconds of a timed line unless nrepeat is given
         DOUBLE PRECISION, PARAMETER :: tbudget = 1D0
         INTEGER :: n, k, argc, nrepeat, direct, myrank
-        INTEGER :: i, tasks, ntasks, nthreads, nsyrk
+        INTEGER :: tasks, ntasks, nthreads, nsyrk
         CHARACTER(32) :: argv
         REAL(T), ALLOCATABLE, TARGET :: a(:,:), b(:,:), at(:,:)
         REAL(T), ALLOCATABLE, TARGET :: c(:,:), cref(:,:)
@@ -54,7 +54,7 @@
         REAL(T) :: derr(2), dmax(2)
         INTEGER :: ierr, level, nranks
         INTEGER :: nprow, npcol, myprow, mypcol
-        INTEGER :: block, kstart, kloc, lrows, lcols, ldc, j, ig, jg
+        INTEGER :: block, kstart, kloc, lrows, lcols, ldc, i, j, ig, jg
 #endif
 
         argc = COMMAND_ARGUMENT_COUNT()
