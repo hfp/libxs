@@ -6,8 +6,13 @@ libxs_aligned
 libxs_barrett_pow18
 libxs_barrett_pow36
 libxs_barrett_rcp
+libxs_bezier_elevate
+libxs_bezier_eval
+libxs_bezier_segment
+libxs_bezier_split
 libxs_binom
 libxs_bisect_min
+libxs_bspline_bezier
 libxs_cmp_f32
 libxs_cmp_f64
 libxs_cmp_f64_idx
@@ -390,6 +395,11 @@ libxs_tas_ntasks
 libxs_tas_plan
 libxs_tas_release
 libxs_tas_task
+libxs_term_write
+libxs_term_write_f32
+libxs_term_write_f64
+libxs_term_write_i32
+libxs_term_write_i64
 libxs_text_reflow
 libxs_text_reflow_map
 libxs_textrule_defaults

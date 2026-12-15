@@ -75,6 +75,27 @@ LIBXS_EXTERN_C typedef struct libxs_mhd_write_info_t {
   double range[2];
 } libxs_mhd_write_info_t;
 
+/** How libxs_term_write encodes an image for a terminal. */
+LIBXS_EXTERN_C typedef enum libxs_term_mode_t {
+  /** 24-bit color (default), two pixels per character cell (upper half block). */
+  LIBXS_TERM_RGB24,
+  /** 256 colors (6x6x6 cube and gray ramp), two pixels per character cell. */
+  LIBXS_TERM_RGB256,
+  /** No escape sequences: one character of a gray ramp per cell, e.g., for a log. */
+  LIBXS_TERM_ASCII
+} libxs_term_mode_t;
+
+/** Optional parameters for libxs_term_write; zero-initialized, the defaults apply. */
+LIBXS_EXTERN_C typedef struct libxs_term_info_t {
+  /** Character cells per row of output (zero: 80), at most one per pixel. */
+  int columns;
+  /** Rows to move the cursor up first, e.g., what the previous call returned (overdraw). */
+  int rewind;
+  libxs_term_mode_t mode;
+  /** Value range as for libxs_mhd_write_info_t (zero-initialized: found in the data). */
+  double range[2];
+} libxs_term_info_t;
+
 /**
  * Predefined function to perform element data conversion.
  * Scales source-values in case of non-NULL src_min and src_max,
@@ -208,6 +229,28 @@ LIBXS_API int libxs_png_write(
    * as for libxs_mhd_write. The extension is not written.
    */
   const libxs_mhd_write_info_t* write_info);
+
+/**
+ * Print a two-dimensional image to a terminal (stream), scaled down to the given
+ * columns, every cell the average of the pixels it covers. Channels and types are
+ * taken as for libxs_png_write: 1 (grayscale), 3 (RGB), or 4 (RGBA, alpha ignored).
+ * Returns the number of rows printed (to rewind the next frame), negative on failure.
+ */
+LIBXS_API int libxs_term_write(
+  /* Output (NULL: stdout). */
+  FILE* stream,
+  /* Image dimensions: width and height. */
+  const size_t size[],
+  /* Leading buffer dimensions (NULL: same as size). */
+  const size_t pitch[],
+  /* Interleaved channels: 1, 3, or 4. */
+  size_t ncomponents,
+  /* Element type of the data. */
+  libxs_data_t type,
+  /* Raw data to be printed. */
+  const void* data,
+  /* Optional parameters (NULL accepted). */
+  const libxs_term_info_t* info);
 
 /* header-only: include implementation (deferred from libxs_macros.h) */
 #if defined(LIBXS_SOURCE) && !defined(LIBXS_SOURCE_H) \

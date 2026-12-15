@@ -1712,6 +1712,212 @@
      &      LIBXS_DATATYPE_I64, shape, range)
         END FUNCTION
 
+        !> Print to stdout (see libxs_term_write).
+        FUNCTION internal_term_write_ptr(data, datatype, shape,         &
+     &  ncomponents, columns, rewind, mode, range) RESULT(rows)
+          TYPE(C_PTR), INTENT(IN) :: data
+          INTEGER(C_INT), INTENT(IN) :: datatype
+          INTEGER, INTENT(IN) :: shape(:)
+          INTEGER, INTENT(IN), OPTIONAL :: ncomponents, columns
+          INTEGER, INTENT(IN), OPTIONAL :: rewind, mode
+          REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: range(2)
+          INTEGER(C_INT) :: rows
+          INTEGER(C_SIZE_T), TARGET :: extent(2)
+          INTEGER(C_SIZE_T) :: nc
+          TYPE(libxs_term_info_t), TARGET :: info
+          rows = -1
+          IF (2 .EQ. SIZE(shape)) THEN
+            extent = INT(shape, KIND=C_SIZE_T)
+            nc = 1
+            IF (PRESENT(ncomponents)) nc = INT(ncomponents, C_SIZE_T)
+            IF (PRESENT(columns)) info%columns = INT(columns, C_INT)
+            IF (PRESENT(rewind)) info%rewind = INT(rewind, C_INT)
+            IF (PRESENT(mode)) info%mode = INT(mode, C_INT)
+            IF (PRESENT(range)) info%range = range
+            rows = internal_term_write(C_NULL_PTR, C_LOC(extent),       &
+     &        C_NULL_PTR, nc, datatype, data, C_LOC(info))
+          END IF
+        END FUNCTION
+
+        !> Print a two-dimensional array to stdout (libxs_term_write).
+        FUNCTION libxs_term_write_f64(data, shape, ncomponents,         &
+     &  columns, rewind, mode, range) RESULT(rows)
+          REAL(C_DOUBLE), INTENT(IN), CONTIGUOUS,                       &
+     &      TARGET :: data(:)
+          INTEGER, INTENT(IN) :: shape(:)
+          INTEGER, INTENT(IN), OPTIONAL :: ncomponents, columns
+          INTEGER, INTENT(IN), OPTIONAL :: rewind, mode
+          REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: range(2)
+          INTEGER(C_INT) :: rows
+          rows = internal_term_write_ptr(C_LOC(data),                   &
+     &      LIBXS_DATATYPE_F64, shape, ncomponents, columns,            &
+     &      rewind, mode, range)
+        END FUNCTION
+
+        !> Print a two-dimensional array to stdout (libxs_term_write).
+        FUNCTION libxs_term_write_f32(data, shape, ncomponents,         &
+     &  columns, rewind, mode, range) RESULT(rows)
+          REAL(C_FLOAT), INTENT(IN), CONTIGUOUS,                        &
+     &      TARGET :: data(:)
+          INTEGER, INTENT(IN) :: shape(:)
+          INTEGER, INTENT(IN), OPTIONAL :: ncomponents, columns
+          INTEGER, INTENT(IN), OPTIONAL :: rewind, mode
+          REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: range(2)
+          INTEGER(C_INT) :: rows
+          rows = internal_term_write_ptr(C_LOC(data),                   &
+     &      LIBXS_DATATYPE_F32, shape, ncomponents, columns,            &
+     &      rewind, mode, range)
+        END FUNCTION
+
+        !> Print a two-dimensional array to stdout (libxs_term_write).
+        FUNCTION libxs_term_write_i32(data, shape, ncomponents,         &
+     &  columns, rewind, mode, range) RESULT(rows)
+          INTEGER(C_INT), INTENT(IN), CONTIGUOUS,                       &
+     &      TARGET :: data(:)
+          INTEGER, INTENT(IN) :: shape(:)
+          INTEGER, INTENT(IN), OPTIONAL :: ncomponents, columns
+          INTEGER, INTENT(IN), OPTIONAL :: rewind, mode
+          REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: range(2)
+          INTEGER(C_INT) :: rows
+          rows = internal_term_write_ptr(C_LOC(data),                   &
+     &      LIBXS_DATATYPE_I32, shape, ncomponents, columns,            &
+     &      rewind, mode, range)
+        END FUNCTION
+
+        !> Print a two-dimensional array to stdout (libxs_term_write).
+        FUNCTION libxs_term_write_i64(data, shape, ncomponents,         &
+     &  columns, rewind, mode, range) RESULT(rows)
+          INTEGER(C_LONG_LONG), INTENT(IN), CONTIGUOUS,                 &
+     &      TARGET :: data(:)
+          INTEGER, INTENT(IN) :: shape(:)
+          INTEGER, INTENT(IN), OPTIONAL :: ncomponents, columns
+          INTEGER, INTENT(IN), OPTIONAL :: rewind, mode
+          REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: range(2)
+          INTEGER(C_INT) :: rows
+          rows = internal_term_write_ptr(C_LOC(data),                   &
+     &      LIBXS_DATATYPE_I64, shape, ncomponents, columns,            &
+     &      rewind, mode, range)
+        END FUNCTION
+
+        !> Point (value) and derivative (deriv) at t of the Bezier curve
+        !> ctrl(dim, 0:degree) (libxs_bezier_eval).
+        FUNCTION libxs_bezier_eval(value, ctrl, t, deriv)               &
+     &  RESULT(status)
+          REAL(C_DOUBLE), INTENT(OUT), CONTIGUOUS, TARGET :: value(:)
+          REAL(C_DOUBLE), INTENT(IN), CONTIGUOUS, TARGET :: ctrl(:,:)
+          REAL(C_DOUBLE), INTENT(IN) :: t
+          REAL(C_DOUBLE), INTENT(OUT), CONTIGUOUS, TARGET,              &
+     &      OPTIONAL :: deriv(:)
+          INTEGER(C_INT) :: status
+          TYPE(C_PTR) :: pderiv
+          status = 1
+          pderiv = C_NULL_PTR
+          IF (PRESENT(deriv)) THEN
+            IF (SIZE(ctrl, 1) .LE. SIZE(deriv)) pderiv = C_LOC(deriv)
+          END IF
+          IF (SIZE(ctrl, 1) .LE. SIZE(value) .AND. (.NOT.               &
+     &      PRESENT(deriv) .OR. C_ASSOCIATED(pderiv))) THEN
+            status = internal_bezier_eval(C_LOC(value), pderiv,         &
+     &        C_LOC(ctrl), INT(SIZE(ctrl, 2) - 1, C_INT),               &
+     &        INT(SIZE(ctrl, 1), C_INT), t)
+          END IF
+        END FUNCTION
+
+        !> Pieces before (left) and after (right) t of the Bezier curve
+        !> ctrl(dim, 0:degree), shaped as ctrl (libxs_bezier_split).
+        FUNCTION libxs_bezier_split(ctrl, t, left, right)               &
+     &  RESULT(status)
+          REAL(C_DOUBLE), INTENT(IN), CONTIGUOUS, TARGET :: ctrl(:,:)
+          REAL(C_DOUBLE), INTENT(IN) :: t
+          REAL(C_DOUBLE), INTENT(OUT), CONTIGUOUS, TARGET,              &
+     &      OPTIONAL :: left(:,:), right(:,:)
+          INTEGER(C_INT) :: status
+          TYPE(C_PTR) :: pleft, pright
+          LOGICAL :: valid
+          valid = .TRUE.
+          pleft = C_NULL_PTR
+          pright = C_NULL_PTR
+          IF (PRESENT(left)) THEN
+            valid = ALL(SHAPE(left) .EQ. SHAPE(ctrl))
+            pleft = C_LOC(left)
+          END IF
+          IF (PRESENT(right)) THEN
+            valid = valid .AND. ALL(SHAPE(right) .EQ. SHAPE(ctrl))
+            pright = C_LOC(right)
+          END IF
+          status = 1
+          IF (valid) THEN
+            status = internal_bezier_split(pleft, pright,               &
+     &        C_LOC(ctrl), INT(SIZE(ctrl, 2) - 1, C_INT),               &
+     &        INT(SIZE(ctrl, 1), C_INT), t)
+          END IF
+        END FUNCTION
+
+        !> The piece between t0 and t1 of the Bezier curve
+        !> ctrl(dim, 0:degree), shaped as ctrl (libxs_bezier_segment).
+        FUNCTION libxs_bezier_segment(out, ctrl, t0, t1)                &
+     &  RESULT(status)
+          REAL(C_DOUBLE), INTENT(OUT), CONTIGUOUS, TARGET :: out(:,:)
+          REAL(C_DOUBLE), INTENT(IN), CONTIGUOUS, TARGET :: ctrl(:,:)
+          REAL(C_DOUBLE), INTENT(IN) :: t0, t1
+          INTEGER(C_INT) :: status
+          status = 1
+          IF (ALL(SHAPE(out) .EQ. SHAPE(ctrl))) THEN
+            status = internal_bezier_segment(C_LOC(out),                &
+     &        C_LOC(ctrl), INT(SIZE(ctrl, 2) - 1, C_INT),               &
+     &        INT(SIZE(ctrl, 1), C_INT), t0, t1)
+          END IF
+        END FUNCTION
+
+        !> The Bezier curve ctrl(dim, 0:degree) with one degree more:
+        !> out(dim, 0:degree+1) (libxs_bezier_elevate).
+        FUNCTION libxs_bezier_elevate(out, ctrl) RESULT(status)
+          REAL(C_DOUBLE), INTENT(OUT), CONTIGUOUS, TARGET :: out(:,:)
+          REAL(C_DOUBLE), INTENT(IN), CONTIGUOUS, TARGET :: ctrl(:,:)
+          INTEGER(C_INT) :: status
+          status = 1
+          IF (SIZE(out, 1) .EQ. SIZE(ctrl, 1) .AND.                     &
+     &        SIZE(out, 2) .EQ. (SIZE(ctrl, 2) + 1)) THEN
+            status = internal_bezier_elevate(C_LOC(out),                &
+     &        C_LOC(ctrl), INT(SIZE(ctrl, 2) - 1, C_INT),               &
+     &        INT(SIZE(ctrl, 1), C_INT))
+          END IF
+        END FUNCTION
+
+        !> B-spline (clamped knots, ctrl(dim, ncontrol)) as nseg Bezier
+        !> segments sharing end points: out(dim, degree*nseg+1), or only
+        !> nseg without out. Knots closer than tol (relative to the
+        !> parameter range, default zero) merge (libxs_bspline_bezier).
+        FUNCTION libxs_bspline_bezier(nseg, knots, ctrl, tol, out)      &
+     &  RESULT(status)
+          INTEGER(C_INT), INTENT(OUT) :: nseg
+          REAL(C_DOUBLE), INTENT(IN), CONTIGUOUS, TARGET :: knots(:)
+          REAL(C_DOUBLE), INTENT(IN), CONTIGUOUS, TARGET :: ctrl(:,:)
+          REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: tol
+          REAL(C_DOUBLE), INTENT(OUT), CONTIGUOUS, TARGET,              &
+     &      OPTIONAL :: out(:,:)
+          INTEGER(C_INT) :: status, degree
+          REAL(C_DOUBLE) :: tolerance
+          tolerance = 0
+          IF (PRESENT(tol)) tolerance = tol
+          degree = INT(SIZE(knots) - SIZE(ctrl, 2) - 1, C_INT)
+          status = internal_bspline_bezier(C_NULL_PTR, nseg,            &
+     &      C_LOC(knots), INT(SIZE(knots), C_INT), C_LOC(ctrl),         &
+     &      INT(SIZE(ctrl, 2), C_INT), INT(SIZE(ctrl, 1), C_INT),       &
+     &      tolerance)
+          IF (0 .EQ. status .AND. PRESENT(out)) THEN
+            IF (SIZE(out, 1) .EQ. SIZE(ctrl, 1) .AND.                   &
+     &          SIZE(out, 2) .GE. (degree * nseg + 1)) THEN
+              status = internal_bspline_bezier(C_LOC(out), nseg,        &
+     &          C_LOC(knots), INT(SIZE(knots), C_INT), C_LOC(ctrl),     &
+     &          INT(SIZE(ctrl, 2), C_INT), INT(SIZE(ctrl, 1), C_INT),   &
+     &          tolerance)
+            ELSE
+              status = 1
+            END IF
+          END IF
+        END FUNCTION
+
         !> Variable-width packing (see libxs_vpack).
         FUNCTION libxs_vpack_i64(packed, values, maxbits, level)        &
      &  RESULT(nwords)

@@ -70,6 +70,9 @@
         PUBLIC :: libxs_fprint_quad, libxs_fprint_zdiff
         PUBLIC :: libxs_fprint_bernstein
         PUBLIC :: libxs_fprint_bernstein_diff
+        PUBLIC :: libxs_bezier_eval, libxs_bezier_split
+        PUBLIC :: libxs_bezier_segment, libxs_bezier_elevate
+        PUBLIC :: libxs_bspline_bezier
         PUBLIC :: libxs_registry_create
         PUBLIC :: libxs_registry_destroy
         PUBLIC :: libxs_registry_lock
@@ -92,6 +95,8 @@
         PUBLIC :: libxs_registry_save, libxs_registry_load
         PUBLIC :: libxs_memcmp
         PUBLIC :: libxs_mhd_write, libxs_png_write
+        PUBLIC :: libxs_term_write
+        PUBLIC :: LIBXS_TERM_RGB24, LIBXS_TERM_RGB256, LIBXS_TERM_ASCII
         PUBLIC :: libxs_vpack, libxs_vunpack, libxs_vpack_bound
         PUBLIC :: libxs_vpack_maxbits
         PUBLIC :: libxs_aligned
@@ -211,6 +216,12 @@
      &    LIBXS_DATATYPE_U8      = IOR(11, ISHFT(1, 4)),                &
      &    LIBXS_DATATYPE_BF16    = IOR(12, ISHFT(2, 4)),                &
      &    LIBXS_DATATYPE_UNKNOWN = 13
+
+        !> Encodings of libxs_term_write (libxs_term_mode_t).
+        INTEGER(C_INT), PARAMETER ::                                    &
+     &    LIBXS_TERM_RGB24  = 0,                                        &
+     &    LIBXS_TERM_RGB256 = 1,                                        &
+     &    LIBXS_TERM_ASCII  = 2
 
         !> GEMM batch flags (bitfield).
         !> LIBXS_GEMM_FLAG_OWNJIT marks the config owning the JIT handle.
@@ -355,6 +366,14 @@
           TYPE(C_PTR) :: extension_header = C_NULL_PTR
           TYPE(C_PTR) :: extension = C_NULL_PTR
           INTEGER(C_SIZE_T) :: extension_size = 0
+          REAL(C_DOUBLE) :: range(2) = 0
+        END TYPE
+
+        !> Optional parameters for libxs_term_write.
+        TYPE, BIND(C) :: libxs_term_info_t
+          INTEGER(C_INT) :: columns = 0
+          INTEGER(C_INT) :: rewind = 0
+          INTEGER(C_INT) :: mode = 0
           REAL(C_DOUBLE) :: range(2) = 0
         END TYPE
 
@@ -1919,6 +1938,69 @@
             INTEGER(C_INT) :: internal_png_write
           END FUNCTION
 
+          ! internal (use libxs_term_write)
+          FUNCTION internal_term_write(stream, size, pitch,             &
+     &    ncomponents, datatype, data, info)                            &
+     &    BIND(C, NAME="libxs_term_write")
+            IMPORT :: C_PTR, C_INT, C_SIZE_T
+            TYPE(C_PTR), INTENT(IN), VALUE :: stream, size, pitch
+            INTEGER(C_SIZE_T), INTENT(IN), VALUE :: ncomponents
+            INTEGER(C_INT), INTENT(IN), VALUE :: datatype
+            TYPE(C_PTR), INTENT(IN), VALUE :: data, info
+            INTEGER(C_INT) :: internal_term_write
+          END FUNCTION
+
+          ! internal (use libxs_bezier_eval)
+          FUNCTION internal_bezier_eval(value, deriv, ctrl,             &
+     &    degree, dim, t) BIND(C, NAME="libxs_bezier_eval")
+            IMPORT :: C_PTR, C_INT, C_DOUBLE
+            TYPE(C_PTR), INTENT(IN), VALUE :: value, deriv, ctrl
+            INTEGER(C_INT), INTENT(IN), VALUE :: degree, dim
+            REAL(C_DOUBLE), INTENT(IN), VALUE :: t
+            INTEGER(C_INT) :: internal_bezier_eval
+          END FUNCTION
+
+          ! internal (use libxs_bezier_split)
+          FUNCTION internal_bezier_split(left, right, ctrl,             &
+     &    degree, dim, t) BIND(C, NAME="libxs_bezier_split")
+            IMPORT :: C_PTR, C_INT, C_DOUBLE
+            TYPE(C_PTR), INTENT(IN), VALUE :: left, right, ctrl
+            INTEGER(C_INT), INTENT(IN), VALUE :: degree, dim
+            REAL(C_DOUBLE), INTENT(IN), VALUE :: t
+            INTEGER(C_INT) :: internal_bezier_split
+          END FUNCTION
+
+          ! internal (use libxs_bezier_segment)
+          FUNCTION internal_bezier_segment(out, ctrl,                   &
+     &    degree, dim, t0, t1) BIND(C, NAME="libxs_bezier_segment")
+            IMPORT :: C_PTR, C_INT, C_DOUBLE
+            TYPE(C_PTR), INTENT(IN), VALUE :: out, ctrl
+            INTEGER(C_INT), INTENT(IN), VALUE :: degree, dim
+            REAL(C_DOUBLE), INTENT(IN), VALUE :: t0, t1
+            INTEGER(C_INT) :: internal_bezier_segment
+          END FUNCTION
+
+          ! internal (use libxs_bezier_elevate)
+          FUNCTION internal_bezier_elevate(out, ctrl,                   &
+     &    degree, dim) BIND(C, NAME="libxs_bezier_elevate")
+            IMPORT :: C_PTR, C_INT
+            TYPE(C_PTR), INTENT(IN), VALUE :: out, ctrl
+            INTEGER(C_INT), INTENT(IN), VALUE :: degree, dim
+            INTEGER(C_INT) :: internal_bezier_elevate
+          END FUNCTION
+
+          ! internal (use libxs_bspline_bezier)
+          FUNCTION internal_bspline_bezier(out, nseg, knots, nknots,    &
+     &    ctrl, ncontrol, dim, tol)                                     &
+     &    BIND(C, NAME="libxs_bspline_bezier")
+            IMPORT :: C_PTR, C_INT, C_DOUBLE
+            TYPE(C_PTR), INTENT(IN), VALUE :: out, knots, ctrl
+            INTEGER(C_INT), INTENT(OUT) :: nseg
+            INTEGER(C_INT), INTENT(IN), VALUE :: nknots, ncontrol, dim
+            REAL(C_DOUBLE), INTENT(IN), VALUE :: tol
+            INTEGER(C_INT) :: internal_bspline_bezier
+          END FUNCTION
+
         END INTERFACE
 
         !> Allocate memory.
@@ -2008,4 +2090,13 @@
         INTERFACE libxs_png_write
           MODULE PROCEDURE libxs_png_write_f64, libxs_png_write_f32
           MODULE PROCEDURE libxs_png_write_i32, libxs_png_write_i64
+        END INTERFACE
+
+        !> Print a two-dimensional array to stdout (libxs_mhd.h): the
+        !> given shape (width, height), optionally the channels (1, 3,
+        !> or 4), columns, rows to rewind, mode, and range. Returns the
+        !> number of rows printed, negative on failure.
+        INTERFACE libxs_term_write
+          MODULE PROCEDURE libxs_term_write_f64, libxs_term_write_f32
+          MODULE PROCEDURE libxs_term_write_i32, libxs_term_write_i64
         END INTERFACE

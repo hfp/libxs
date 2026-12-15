@@ -392,6 +392,46 @@ LIBXS_API int libxs_fprint_bernstein_diff(double* dist, libxs_data_t datatype,
   const void* a, int na, const void* b, int nb, int order, const double weights[]);
 
 /**
+ * Bezier curve (Bernstein form) of degree + 1 control points, dim interleaved
+ * components each (e.g., dim = 3 in space): point (value, dim entries) and first
+ * derivative (deriv, NULL accepted) at t. Exact at both ends; t outside [0, 1]
+ * extrapolates. A tensor-product patch is a curve whose points are whole rows
+ * (dim = 3 * (degree_u + 1)) in the slow direction, and degree_v + 1 curves of
+ * dim = 3 in the fast direction; the libxs_bezier functions below take both.
+ */
+LIBXS_API int libxs_bezier_eval(double value[], double deriv[],
+  const double ctrl[], int degree, int dim, double t);
+
+/**
+ * De Casteljau split at t into the control points of the pieces before (left)
+ * and after (right) t, degree + 1 points each. Either output may be NULL or
+ * the input itself, but they must not overlap each other.
+ */
+LIBXS_API int libxs_bezier_split(double left[], double right[],
+  const double ctrl[], int degree, int dim, double t);
+
+/**
+ * Control points of the piece between t0 and t1 (reparametrized to [0, 1]),
+ * degree + 1 points. The output may be the input itself.
+ */
+LIBXS_API int libxs_bezier_segment(double out[],
+  const double ctrl[], int degree, int dim, double t0, double t1);
+
+/** Degree elevation by one: degree + 2 points, the same curve. The output may be the input. */
+LIBXS_API int libxs_bezier_elevate(double out[],
+  const double ctrl[], int degree, int dim);
+
+/**
+ * B-spline (clamped knot vector, degree = nknots - ncontrol - 1) to Bezier form
+ * by knot insertion: nseg segments that share their end points, i.e., segment s
+ * starts at point s * degree of out, which holds degree * nseg + 1 points. Knots
+ * closer than tol (relative to the parameter range) are merged. With out NULL,
+ * only nseg is given (to size out). Fails for an unclamped knot vector.
+ */
+LIBXS_API int libxs_bspline_bezier(double out[], int* nseg,
+  const double knots[], int nknots, const double ctrl[], int ncontrol, int dim, double tol);
+
+/**
  * Generalized binomial coefficient C(t, k) for real-valued t:
  *   C(t, k) = t * (t-1) * ... * (t-k+1) / k!
  * Evaluates the Newton basis polynomial at position t.

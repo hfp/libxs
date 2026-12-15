@@ -154,3 +154,30 @@ From Fortran (`USE libxs`), the generic `libxs_png_write` takes a contiguous arr
 ```Fortran
 status = libxs_png_write("confidence.png", values, [nx, ny], [0.5d0, 1d0])
 ```
+
+```C
+int libxs_term_write(FILE* stream,
+  const size_t size[], const size_t pitch[],
+  size_t ncomponents, libxs_data_t type,
+  const void* data,
+  const libxs_term_info_t* info);
+```
+
+Print the same kind of image to a terminal (`stream`, NULL: stdout), scaled
+down to `info->columns` character cells per row (zero: 80), each the average of
+the pixels it covers. `info->mode` selects 24-bit color (`LIBXS_TERM_RGB24`,
+default) or 256 colors (`LIBXS_TERM_RGB256`), both with two pixels per cell, or
+plain characters (`LIBXS_TERM_ASCII`). `info->rewind` moves the cursor up by
+that many rows first, which overdraws the previous frame. Values are scaled as
+for `libxs_png_write`, over `info->range` if one is fixed; alpha is ignored.
+NULL for `info` takes the defaults. Returns the number of rows printed (to
+rewind the next frame), or a negative value on failure.
+
+From Fortran (`USE libxs`), the generic `libxs_term_write` prints to stdout. It
+takes a contiguous array of `REAL(8)`, `REAL(4)`, `INTEGER(4)`, or `INTEGER(8)`
+and the two extents (width first), and optionally the channels, columns, rows
+to rewind, mode, and range (two `REAL(8)`).
+
+```Fortran
+rows = libxs_term_write(values, [nx, ny], columns=60, mode=LIBXS_TERM_ASCII)
+```

@@ -913,6 +913,8 @@ LIBXS_API_INTERN void internal_libxs_autocorr(const double* x, int n,
 }
 
 
+#include "libxs_math_bezier.h"
+
 #include "libxs_math_setdiff.h"
 
 #include "libxs_math_fprint.h"

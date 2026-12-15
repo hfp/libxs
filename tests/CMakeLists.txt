@@ -3,6 +3,7 @@ find_program(LIBXS_TEST_SHELL NAMES bash REQUIRED)
 
 set(
   LIBXS_C_TESTS
+  bezier
   fprint
   gemm_dispatch
   gemm_threads
@@ -16,6 +17,7 @@ set(
   memory
   mhd
   mhd_png
+  mhd_term
   mix
   mpi
   ngram

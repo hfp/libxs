@@ -527,6 +527,51 @@ Recover unnormalized finite-difference magnitude by dividing by
 (n-1)^k, undoing the unit-interval scaling. For k == 0, the
 value is returned unchanged.
 
+## Bezier Curves
+
+```C
+int libxs_bezier_eval(double value[], double deriv[],
+  const double ctrl[], int degree, int dim, double t);
+int libxs_bezier_split(double left[], double right[],
+  const double ctrl[], int degree, int dim, double t);
+int libxs_bezier_segment(double out[],
+  const double ctrl[], int degree, int dim, double t0, double t1);
+int libxs_bezier_elevate(double out[],
+  const double ctrl[], int degree, int dim);
+int libxs_bspline_bezier(double out[], int* nseg,
+  const double knots[], int nknots, const double ctrl[], int ncontrol, int dim, double tol);
+```
+
+A curve in Bernstein form has degree + 1 control points of `dim` interleaved
+components each (e.g., `dim = 3` in space). `libxs_bezier_eval` gives the point
+and the first derivative (`deriv` may be NULL) at t. `libxs_bezier_split` gives
+the control points of the pieces before and after t (de Casteljau), either of
+which may be NULL or the input itself. `libxs_bezier_segment` gives the piece
+between t0 and t1 as a curve over [0, 1], and `libxs_bezier_elevate` the same
+curve with one degree more (degree + 2 points); both may work in place.
+
+`libxs_bspline_bezier` converts a B-spline with a clamped knot vector (degree =
+nknots - ncontrol - 1) into `nseg` Bezier segments by knot insertion. The
+segments share their end points: segment s starts at point s * degree of `out`,
+which holds degree * nseg + 1 points. Knots closer than `tol` (relative to the
+parameter range) are merged. With `out` NULL, only `nseg` is given.
+
+A tensor-product patch is handled as curves: in the slow direction, a curve
+whose points are whole rows (`dim = 3 * (degree_u + 1)`), and in the fast
+direction one curve per row (`dim = 3`). All functions return `EXIT_SUCCESS` or
+`EXIT_FAILURE`.
+
+From Fortran (`USE libxs`), a curve is an array `ctrl(dim, 0:degree)`, and the
+outputs are shaped likewise: `libxs_bezier_eval(value, ctrl, t[, deriv])`,
+`libxs_bezier_split(ctrl, t[, left][, right])`, `libxs_bezier_segment(out,
+ctrl, t0, t1)`, `libxs_bezier_elevate(out, ctrl)` with one more column, and
+`libxs_bspline_bezier(nseg, knots, ctrl[, tol][, out])`, which fails if `out`
+has fewer than degree * nseg + 1 columns. They return zero on success.
+
+```Fortran
+status = libxs_bspline_bezier(nseg, knots, ctrl, tol=1d-9, out=bezier)
+```
+
 ## Number Theory
 
 ```C
