@@ -26,6 +26,25 @@ static double ref_bezier(const double ctrl[], int n, int c, double t)
 }
 
 
+/* Winding number of closed pieces (ncurve quadratics, dim components) around a point, or -99 on failure. */
+static int winding(const double ctrl[], int ncurve, int dim, double x, double y)
+{
+  const double point[] = { x, y };
+  double sum = 0, angle = 0;
+  int result = 0, i;
+  for (i = 0; i < ncurve && -99 != result; ++i) {
+    if (EXIT_SUCCESS == libxs_bezier_angle(&angle, ctrl + i * 3 * dim, 2, dim, point)) sum += angle;
+    else result = -99;
+  }
+  if (-99 != result) {
+    const double turns = sum / (2 * M_PI);
+    result = (int)floor(turns + 0.5);
+    if (1E-9 < fabs(turns - result)) result = -98; /* not a whole number of turns */
+  }
+  return result;
+}
+
+
 /* Reference: B-spline of degree p at t (de Boor), component c. */
 static double ref_bspline(const double knots[], int nknots, const double ctrl[], int p, int c, double t)
 {
@@ -118,6 +137,56 @@ int main(void)
     if (EXIT_SUCCESS == libxs_bspline_bezier(NULL, &nseg, open, 8, bctrl, 4, DIM, 0)) {
       fprintf(stderr, "bspline: unclamped knots accepted\n");
       result = EXIT_FAILURE;
+    }
+  }
+  /* angle: a rational circle in four quarters, and the boundary of [-1, 1]^2 under z^2 (twice around 0) */
+  if (EXIT_SUCCESS == result) {
+    static const double sq[] = { -1, -1, 1, -1, 1, 1, -1, 1, -1, -1 };
+    static const double pts[][3] = { /* x, y, expected winding of the circle (c) and of z^2 (z) */
+      { 0, 0, 1 }, { 0.3, -0.2, 1 }, { 0.999999, 0, 1 }, { 2, 0, 0 }, { -0.7, 0.7, 1 }
+    };
+    const double h = sqrt(0.5);
+    double circle[4 * 3 * 3], square[4 * 3 * 2], angle = 0, line[] = { 1, 0, 0, 1 }, origin[] = { 0, 0 };
+    for (i = 0; i < 4; ++i) {
+      const double a = i * M_PI / 2, ca = cos(a), sa = sin(a), cb = cos(a + M_PI / 2), sb = sin(a + M_PI / 2);
+      double* const q = circle + i * 9;
+      const double* const z0 = sq + 2 * i;
+      const double* const z1 = sq + 2 * i + 2;
+      q[0] = ca; q[1] = sa; q[2] = 1;
+      q[3] = h * (ca - sa); q[4] = h * (sa + ca); q[5] = h;
+      q[6] = cb; q[7] = sb; q[8] = 1;
+      /* (z0 (1 - t) + z1 t)^2 has the control points z0^2, z0 z1, z1^2 */
+      square[i * 6 + 0] = z0[0] * z0[0] - z0[1] * z0[1]; square[i * 6 + 1] = 2 * z0[0] * z0[1];
+      square[i * 6 + 2] = z0[0] * z1[0] - z0[1] * z1[1]; square[i * 6 + 3] = z0[0] * z1[1] + z0[1] * z1[0];
+      square[i * 6 + 4] = z1[0] * z1[0] - z1[1] * z1[1]; square[i * 6 + 5] = 2 * z1[0] * z1[1];
+    }
+    for (i = 0; i < (int)(sizeof(pts) / sizeof(*pts)) && EXIT_SUCCESS == result; ++i) {
+      const int wc = winding(circle, 4, 3, pts[i][0], pts[i][1]);
+      if (wc != (int)pts[i][2]) {
+        fprintf(stderr, "angle (circle) at %g %g: winding %i, expected %i\n", pts[i][0], pts[i][1], wc, (int)pts[i][2]);
+        result = EXIT_FAILURE;
+      }
+    }
+    if (EXIT_SUCCESS == result && (2 != winding(square, 4, 2, 0, 0.01) || 2 != winding(square, 4, 2, 0.1, 0.05)
+        || 0 != winding(square, 4, 2, 5, 0)))
+    {
+      fprintf(stderr, "angle: z^2 does not wind twice around its roots\n");
+      result = EXIT_FAILURE;
+    }
+    if (EXIT_SUCCESS == result) { /* open piece: a quarter turn */
+      result = libxs_bezier_angle(&angle, line, 1, 2, origin);
+      if (EXIT_SUCCESS == result) result = check("angle (line)", angle, M_PI / 2);
+    }
+    if (EXIT_SUCCESS == result && -99 != winding(circle, 4, 3, 0, 1)) { /* on the curve */
+      fprintf(stderr, "angle: a point on the curve is accepted\n");
+      result = EXIT_FAILURE;
+    }
+    if (EXIT_SUCCESS == result) { /* a weight that is not positive */
+      circle[5] = -h;
+      if (-99 != winding(circle, 4, 3, 0, 0)) {
+        fprintf(stderr, "angle: a negative weight is accepted\n");
+        result = EXIT_FAILURE;
+      }
     }
   }
   if (EXIT_SUCCESS == result) fprintf(stdout, "OK\n");

@@ -422,6 +422,16 @@ LIBXS_API int libxs_bezier_elevate(double out[],
   const double ctrl[], int degree, int dim);
 
 /**
+ * Angle (radians) a planar curve sweeps around point[2]: dim = 2 (x, y), or
+ * dim = 3 for a rational curve (homogeneous x, y, w; all w > 0). The sum over
+ * the pieces of a closed curve is 2 pi times its winding number around the
+ * point. Exact up to rounding: a piece is split only while the hull of its
+ * control points contains the point. Fails if the curve passes through it.
+ */
+LIBXS_API int libxs_bezier_angle(double* angle,
+  const double ctrl[], int degree, int dim, const double point[]);
+
+/**
  * B-spline (clamped knot vector, degree = nknots - ncontrol - 1) to Bezier form
  * by knot insertion: nseg segments that share their end points, i.e., segment s
  * starts at point s * degree of out, which holds degree * nseg + 1 points. Knots

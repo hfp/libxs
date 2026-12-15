@@ -1884,6 +1884,18 @@
           END IF
         END FUNCTION
 
+        !> Angle a planar curve ctrl(dim, 0:degree) sweeps around
+        !> point(2); dim = 3 is rational (x, y, w), see libxs_bezier_angle.
+        FUNCTION libxs_bezier_angle(angle, ctrl, point) RESULT(status)
+          REAL(C_DOUBLE), INTENT(OUT), TARGET :: angle
+          REAL(C_DOUBLE), INTENT(IN), CONTIGUOUS, TARGET :: ctrl(:,:)
+          REAL(C_DOUBLE), INTENT(IN), TARGET :: point(2)
+          INTEGER(C_INT) :: status
+          status = internal_bezier_angle(C_LOC(angle),                  &
+     &      C_LOC(ctrl), INT(SIZE(ctrl, 2) - 1, C_INT),                 &
+     &      INT(SIZE(ctrl, 1), C_INT), C_LOC(point))
+        END FUNCTION
+
         !> B-spline (clamped knots, ctrl(dim, ncontrol)) as nseg Bezier
         !> segments sharing end points: out(dim, degree*nseg+1), or only
         !> nseg without out. Knots closer than tol (relative to the

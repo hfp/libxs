@@ -538,6 +538,8 @@ int libxs_bezier_segment(double out[],
   const double ctrl[], int degree, int dim, double t0, double t1);
 int libxs_bezier_elevate(double out[],
   const double ctrl[], int degree, int dim);
+int libxs_bezier_angle(double* angle,
+  const double ctrl[], int degree, int dim, const double point[]);
 int libxs_bspline_bezier(double out[], int* nseg,
   const double knots[], int nknots, const double ctrl[], int ncontrol, int dim, double tol);
 ```
@@ -549,6 +551,16 @@ the control points of the pieces before and after t (de Casteljau), either of
 which may be NULL or the input itself. `libxs_bezier_segment` gives the piece
 between t0 and t1 as a curve over [0, 1], and `libxs_bezier_elevate` the same
 curve with one degree more (degree + 2 points); both may work in place.
+
+`libxs_bezier_angle` gives the angle a planar curve sweeps around a point:
+`dim = 2`, or `dim = 3` for a rational curve in homogeneous form (x, y, w with
+positive weights). Summed over the pieces of a closed curve, it is 2 pi times
+the winding number around the point, e.g., whether a point of a surface's
+parameter domain is inside a trimming loop, or the roots of a planar map in a
+region counted with the sign of their Jacobian (the image of the region's
+boundary around zero). A piece is split
+only while the hull of its control points contains the point, and the result is
+exact up to rounding. It fails if the curve passes through the point.
 
 `libxs_bspline_bezier` converts a B-spline with a clamped knot vector (degree =
 nknots - ncontrol - 1) into `nseg` Bezier segments by knot insertion. The
@@ -564,7 +576,8 @@ direction one curve per row (`dim = 3`). All functions return `EXIT_SUCCESS` or
 From Fortran (`USE libxs`), a curve is an array `ctrl(dim, 0:degree)`, and the
 outputs are shaped likewise: `libxs_bezier_eval(value, ctrl, t[, deriv])`,
 `libxs_bezier_split(ctrl, t[, left][, right])`, `libxs_bezier_segment(out,
-ctrl, t0, t1)`, `libxs_bezier_elevate(out, ctrl)` with one more column, and
+ctrl, t0, t1)`, `libxs_bezier_elevate(out, ctrl)` with one more column,
+`libxs_bezier_angle(angle, ctrl, point)`, and
 `libxs_bspline_bezier(nseg, knots, ctrl[, tol][, out])`, which fails if `out`
 has fewer than degree * nseg + 1 columns. They return zero on success.
 

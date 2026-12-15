@@ -72,6 +72,7 @@
         PUBLIC :: libxs_fprint_bernstein_diff
         PUBLIC :: libxs_bezier_eval, libxs_bezier_split
         PUBLIC :: libxs_bezier_segment, libxs_bezier_elevate
+        PUBLIC :: libxs_bezier_angle
         PUBLIC :: libxs_bspline_bezier
         PUBLIC :: libxs_registry_create
         PUBLIC :: libxs_registry_destroy
@@ -1987,6 +1988,15 @@
             TYPE(C_PTR), INTENT(IN), VALUE :: out, ctrl
             INTEGER(C_INT), INTENT(IN), VALUE :: degree, dim
             INTEGER(C_INT) :: internal_bezier_elevate
+          END FUNCTION
+
+          ! internal (use libxs_bezier_angle)
+          FUNCTION internal_bezier_angle(angle, ctrl,                   &
+     &    degree, dim, point) BIND(C, NAME="libxs_bezier_angle")
+            IMPORT :: C_PTR, C_INT
+            TYPE(C_PTR), INTENT(IN), VALUE :: angle, ctrl, point
+            INTEGER(C_INT), INTENT(IN), VALUE :: degree, dim
+            INTEGER(C_INT) :: internal_bezier_angle
           END FUNCTION
 
           ! internal (use libxs_bspline_bezier)
