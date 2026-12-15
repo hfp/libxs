@@ -12,6 +12,7 @@ set(
   hist
   intrinsics
   malloc
+  malloc_limit
   matdiff
   math
   memory
