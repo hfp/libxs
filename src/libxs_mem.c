@@ -833,7 +833,11 @@ LIBXS_API_INTERN void internal_libxs_memory_init(int target_arch)
 # else
     internal_libxs_memcmp_function = internal_libxs_memcmp_avx2;
 # endif
+# if defined(LIBXS_INTRINSICS_AVX512)
     internal_libxs_memcpy_nt_function = internal_libxs_memcpy_nt_avx512;
+# else /* a capped build takes the widest form it holds, not a forwarder to it */
+    internal_libxs_memcpy_nt_function = internal_libxs_memcpy_nt_avx2;
+# endif
   }
   else if (LIBXS_X86_AVX2 <= target_arch) {
     internal_libxs_diff_function = internal_libxs_diff_avx2;
