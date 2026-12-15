@@ -511,7 +511,7 @@
         !> in C); zero means automatic throughout.
         TYPE, BIND(C) :: libxs_ozaki_config_t
           INTEGER(C_INT) :: scheme = 0, ndecomp = 0, triangular = 0
-          INTEGER(C_INT) :: trim = 0, groups = 0, maxk = 0
+          INTEGER(C_INT) :: trim = 0, maxk = 0
           INTEGER(C_INT) :: carrier = 0, complex3m = 0
           INTEGER(C_INT) :: tm = 0, tn = 0
           INTEGER(C_INT) :: verbosity = 0, device = 0

@@ -28,7 +28,6 @@
  * ndecomp: slices or moduli (0: by scheme and precision).
  * triangular: pairs of slices as a triangle with mirrors (0: by size, >0: on, <0: off).
  * trim: diagonals (Ozaki-1) or moduli (Ozaki-2) left out, negative adds them back.
- * groups: K-grouping of Ozaki-2 on a device (0: off).
  * maxk: K per preprocessing pass (0: default, <0: all of K).
  * carrier: LIBXS_DATATYPE_I8 or LIBXS_DATATYPE_BF16 (0: probe).
  * complex3m: complex 3M (0: by size, >0: on, <0: block embedding only).
@@ -37,7 +36,7 @@
  * device: 0 the registered device if any (libxs_ozaki_register), <0 the host only.
  */
 typedef struct libxs_ozaki_config_t {
-  int scheme, ndecomp, triangular, trim, groups, maxk;
+  int scheme, ndecomp, triangular, trim, maxk;
   int carrier, complex3m, tm, tn;
   int verbosity, device;
 } libxs_ozaki_config_t;

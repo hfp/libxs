@@ -159,7 +159,6 @@ OZAKI_API_INTERN void gemm_init(void)
         const char* const ozaki_rsq_env = getenv("OZAKI_RSQ");
         const char* const ozaki_n_env = getenv("OZAKI_N");
         const char* const ozaki_maxk_env = getenv("OZAKI_MAXK");
-        const char* const ozaki_groups_env = getenv("OZAKI_GROUPS");
         const char* const ozaki_tm_env = getenv("OZAKI_TM");
         const char* const ozaki_tn_env = getenv("OZAKI_TN");
         const char* const ozaki_bf16_env = getenv("OZAKI_BF16");
@@ -221,7 +220,6 @@ OZAKI_API_INTERN void gemm_init(void)
         config.ndecomp = LIBXS_MAX(ozaki_n, 0);
         config.triangular = (0 > ozaki_flags ? 0 : (0 != ozaki_flags ? 1 : -1));
         config.trim = ozaki_trim;
-        config.groups = (NULL != ozaki_groups_env ? atoi(ozaki_groups_env) : 0);
         /* OZAKI_MAXK=0 is all of K at once, where the configuration's 0 is the default */
         if (NULL != ozaki_maxk_env) {
           const int maxk = atoi(ozaki_maxk_env);
