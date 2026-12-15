@@ -212,21 +212,37 @@ LIBXS_API int libxs_bspline_bezier(double out[], int* nseg,
   const double knots[], int nknots, const double ctrl[], int ncontrol, int dim, double tol)
 {
   const int p = nknots - ncontrol - 1;
-  int result = ((NULL != nseg && NULL != knots && NULL != ctrl && 0 < p && 0 < dim) ? EXIT_SUCCESS : EXIT_FAILURE);
+  int result = ((NULL != nseg && NULL != ctrl && 0 < p && 0 < dim) ? EXIT_SUCCESS : EXIT_FAILURE);
   int i, k, s, n = 0, j, c, pool = 0;
   double* u = NULL;
   if (EXIT_SUCCESS == result) { /* merged copy of the knots, with room for the insertions */
-    const double eps = (0 < tol ? tol : 0) * (knots[nknots - 1] - knots[0]);
     u = (double*)LIBXS_MATH_MALLOC(sizeof(double) * (size_t)nknots * (p + 1), pool);
-    if (NULL != u && knots[0] < knots[nknots - 1]) {
+    if (NULL != u && NULL == knots) { /* clamped uniform knots */
+      const int m = nknots - 2 * p - 1;
+      for (i = 0; i < nknots; ++i) u[i] = (double)(i <= p ? 0 : (i - p < m ? i - p : m));
+    }
+    else if (NULL != u && knots[0] < knots[nknots - 1]) {
+      const double eps = (0 < tol ? tol : 0) * (knots[nknots - 1] - knots[0]);
       u[0] = knots[0];
       for (i = 1; i < nknots; ++i) u[i] = (knots[i] - u[i - 1] <= eps ? u[i - 1] : knots[i]);
+    }
+    else if (NULL != u) u[0] = u[nknots - 1] = 0; /* fails below */
+    if (NULL != u && u[0] < u[nknots - 1]) {
       for (i = 1; i <= p && EXIT_SUCCESS == result; ++i) { /* clamped */
         if (u[i] != u[0] || u[nknots - 1 - i] != u[nknots - 1]) result = EXIT_FAILURE;
       }
       for (i = 1, n = 1; i < nknots && EXIT_SUCCESS == result; ++i) {
         if (u[i] < u[i - 1]) result = EXIT_FAILURE; /* not ascending */
         else if (p < i && i < nknots - p - 1 && u[i] != u[i - 1]) ++n; /* distinct interior knot */
+      }
+      if (EXIT_SUCCESS == result) { /* the insertions must end at degree * nseg + 1 points (out holds no more) */
+        int extra = 0;
+        for (i = p + 1; i < nknots - p - 1 && EXIT_SUCCESS == result; i += s) {
+          for (s = 1; i + s < nknots - p - 1 && u[i + s] == u[i];) ++s;
+          if (s <= p) extra += p - s;
+          else result = EXIT_FAILURE; /* discontinuous: the segments would not share end points */
+        }
+        if (ncontrol + extra != p * n + 1) result = EXIT_FAILURE;
       }
       *nseg = n;
     }

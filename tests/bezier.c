@@ -131,11 +131,36 @@ int main(void)
       result = check("bspline", ref_bezier(bez + s * 3 * DIM, 3, c, t), ref_bspline(knots, nknots, bctrl, 3, c, s + t));
     }
   }
+  /* knots NULL: clamped uniform (9 points, cubic: 6 segments) */
+  if (EXIT_SUCCESS == result) {
+    static const double uniform[] = { 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 6, 6, 6 };
+    double ubez[19 * DIM];
+    result = libxs_bspline_bezier(ubez, &nseg, NULL, 13, bctrl, ncontrol, DIM, 0);
+    if (EXIT_SUCCESS == result && 6 != nseg) {
+      fprintf(stderr, "bspline: %i uniform segments, expected 6\n", nseg);
+      result = EXIT_FAILURE;
+    }
+    for (i = 0; i < 6 * 8 && EXIT_SUCCESS == result; ++i) {
+      const int s = i / 8;
+      const double t = (i % 8) / 8.0;
+      for (c = 0; c < DIM && EXIT_SUCCESS == result; ++c) {
+        result = check("uniform", ref_bezier(ubez + s * 3 * DIM, 3, c, t), ref_bspline(uniform, 13, bctrl, 3, c, s + t));
+      }
+    }
+  }
   /* an unclamped knot vector is rejected */
   if (EXIT_SUCCESS == result) {
     static const double open[] = { 0, 1, 2, 3, 4, 5, 6, 7 };
     if (EXIT_SUCCESS == libxs_bspline_bezier(NULL, &nseg, open, 8, bctrl, 4, DIM, 0)) {
       fprintf(stderr, "bspline: unclamped knots accepted\n");
+      result = EXIT_FAILURE;
+    }
+  }
+  /* an interior knot of more than degree multiplicity (discontinuous) is rejected, before out is written */
+  if (EXIT_SUCCESS == result) {
+    static const double jump[] = { 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2 };
+    if (EXIT_SUCCESS == libxs_bspline_bezier(bez, &nseg, jump, 12, bctrl, 8, DIM, 0)) {
+      fprintf(stderr, "bspline: a discontinuous knot vector accepted\n");
       result = EXIT_FAILURE;
     }
   }
