@@ -99,6 +99,7 @@ nav:
   - Hist: tests/hist.md
   - Intrinsics: tests/intrinsics.md
   - Malloc: tests/malloc.md
+  - Malloc Limit: tests/malloc_limit.md
   - Matdiff: tests/matdiff.md
   - Math: tests/math.md
   - Memory: tests/memory.md

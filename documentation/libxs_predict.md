@@ -755,6 +755,10 @@ typedef struct libxs_predict_query_t {
   int decompose;  /* decomposition mode in force */
   int coordinate; /* RANK, SCORE, or 0 if only scaled */
   int ncoord;     /* coordinates per stored point */
+  int reach;      /* further clusters a flat vote gathers from, 0 for none */
+  int nfocus;     /* outputs voting through a focus, 0 if every input is read */
+  int series_level;   /* values a window's level is the mean of, 0 for none */
+  int series_pyramid; /* non-zero if a window is read as a pyramid */
 } libxs_predict_query_t;
 ```
 
@@ -762,6 +766,10 @@ Populated by query. compression = raw/model size ratio.
 ninputs/noutputs = the model's shape, which a caller evaluating
 into its own buffer sizes it from. order = polynomial order used.
 diff_order = differencing order (0 if disabled).
+reach, nfocus, series_level, and series_pyramid report what the build
+settled on for `libxs_predict_set_reach`, `libxs_predict_set_focus`,
+`libxs_predict_set_series_level`, and `libxs_predict_set_series_pyramid`,
+which a trial at build may have chosen.
 
 ## Environment Variables
 

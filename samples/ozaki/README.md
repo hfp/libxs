@@ -116,13 +116,11 @@ selects the default) and also sizes the Scheme-2 moduli.
 | OZAKI_TM    | (auto)    | GPU output tile height, only together with OZAKI_TN (not wgmma)   |
 | OZAKI_TN    | (auto)    | GPU output tile width, only together with OZAKI_TM (not wgmma)    |
 
-GPU-specific kernel tuning variables (OZAKI_RTM, OZAKI_RTN, OZAKI_KU,
-OZAKI_RC, OZAKI_PB, OZAKI_HIER, OZAKI_GROUPS, OZAKI_PREFETCH,
-OZAKI_SCALAR_ACC, OZAKI_CACHE, OZAKI_ARENA, and more) are
-documented in the
+GPU-specific kernel tuning variables (`LIBXSTREAM_OZAKI_RTM`,
+`LIBXSTREAM_OZAKI_KU`, `LIBXSTREAM_OZAKI_CACHE`, `LIBXSTREAM_OZAKI_ARENA`,
+and more) are documented in the
 [LIBXSTREAM Ozaki README](https://github.com/hfp/libxstream/blob/main/samples/ozaki/README.md).
-LIBXSTREAM reads them itself, except OZAKI_GROUPS, which this driver
-reads and passes to the GPU context; none of them takes effect with
+LIBXSTREAM reads them itself; none of them takes effect with
 `OZAKI_OCL=0`.
 
 ### Monitoring and Diagnostics
@@ -263,7 +261,7 @@ line reports the mean over the timed loop (see `NREPEAT`).
 ./dgemm-wrap.x 256                                      # adaptive scheme (default)
 OZAKI=1 ./dgemm-wrap.x 256                              # mantissa slicing
 OZAKI_TRIM=2 OZAKI=1 ./dgemm-wrap.x 256                 # trim 2 levels (less accurate)
-OZAKI=2 OZAKI_GROUPS=4 ./dgemm-wrap.x 4096              # GPU CRT with K-grouping
+OZAKI=2 ./dgemm-wrap.x 4096                             # residues (CRT)
 OZAKI=3 ./dgemm-wrap.x 4096                             # adaptive scheme selection
 EVIL=512 ./dgemm-wrap.x 1024                            # accuracy grading (wide exponent span)
 EVIL=1 ./dgemm-wrap.x 1024                              # narrow exponent span

@@ -119,10 +119,11 @@ Query the size of an allocation made with `libxs_malloc`. The pool is derived in
 
 `LIBXS_MALLOC_LIMIT` bounds the pool in MB. Beyond it, an allocation first evicts
 a cached chunk, which returns its memory to the system. A negative value removes
-the bound. Unset, the bound follows the pool's high-water mark plus headroom. A
-bound below the high-water mark does not reduce what is held; it only causes more
-eviction. `LIBXS_VERBOSE=3` prints the pool report, including the high-water mark
-and the bound.
+the bound. Zero returns every chunk to the system as soon as it is released, so the
+pool retains nothing and behaves like `malloc` and `free`. Unset, the bound follows
+the pool's high-water mark plus headroom. A bound below the high-water mark does
+not reduce what is held; it only causes more eviction. `LIBXS_VERBOSE=3` prints the
+pool report, including the high-water mark and the bound.
 
 `LIBXS_MALLOC_SHARE` caps the derived bound at a percentage of the memory the
 process may use (default 50). With several MPI ranks on a node (`libxs_nranks`),

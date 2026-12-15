@@ -6,7 +6,7 @@ GEMM in double or single precision (real or complex) computed from integer produ
 
 ```C
 typedef struct libxs_ozaki_config_t {
-  int scheme, ndecomp, triangular, trim, groups, maxk;
+  int scheme, ndecomp, triangular, trim, maxk;
   int carrier, complex3m, tm, tn;
   int verbosity, device;
 } libxs_ozaki_config_t;
@@ -28,7 +28,6 @@ A zero-initialized configuration (or NULL) means automatic throughout:
 | ndecomp    | Slices (Ozaki-1) or moduli (Ozaki-2)                                       | F64: 8 or 16, F32: 4 or 9    |
 | triangular | >0: pairs of slices as a triangle with mirrors, <0: all pairs              | by size (LIBXS_OZAKI_SYM_XOVER) |
 | trim       | Diagonals (Ozaki-1) or moduli (Ozaki-2) left out, negative adds them back  | none left out                |
-| groups     | K-grouping of Ozaki-2 on a device                                          | off                          |
 | maxk       | K per preprocessing pass, <0: all of K                                     | 32768                        |
 | carrier    | `LIBXS_DATATYPE_I8` or `LIBXS_DATATYPE_BF16` (device)                      | probe                        |
 | complex3m  | >0: complex 3M, <0: block embedding only (device)                          | by size                      |

@@ -262,10 +262,10 @@ has its leaf id in `next`. The tree has `2*nleaves-1` nodes, at most
 `2n-1`.
 
 ```C
-int libxs_kdtree_split_median(int* dim, int* pos, const double* pts,
-  int* idx, int count, int depth, int nleaves, void* ctx);
-int libxs_kdtree_split_middle(int* dim, int* pos, const double* pts,
-  int* idx, int count, int depth, int nleaves, void* ctx);
+int libxs_kdtree_split_median(int* dim, int* pos, double* threshold,
+  const double* pts, int* idx, int count, int depth, int nleaves, void* ctx);
+int libxs_kdtree_split_middle(int* dim, int* pos, double* threshold,
+  const double* pts, int* idx, int count, int depth, int nleaves, void* ctx);
 ```
 
 Split rules of the tree itself, passed as `split`: the tree recognizes
