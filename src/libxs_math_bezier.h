@@ -159,7 +159,17 @@ LIBXS_API int libxs_bezier_angle(double* angle,
   int result = ((NULL != angle && NULL != ctrl && NULL != point && 0 <= degree && (2 == dim || 3 == dim))
     ? EXIT_SUCCESS : EXIT_FAILURE);
   int depth[64 + 2], top = 0, pool = 0, i;
-  double *stack = NULL, sum = 0;
+  double *stack = NULL, sum = 0, tol = 0;
+  if (EXIT_SUCCESS == result) { /* tolerance: rounding relative to the extent of the curve and the point */
+    double scale = LIBXS_MAX(fabs(point[0]), fabs(point[1])), d[2];
+    for (i = 0; i <= degree && EXIT_SUCCESS == result; ++i) {
+      if (0 != internal_libxs_bezier_dir(d, ctrl + i * dim, dim, point)) {
+        scale = LIBXS_MAX(scale, LIBXS_MAX(fabs(d[0] + point[0]), fabs(d[1] + point[1])));
+      }
+      else result = EXIT_FAILURE; /* a weight not positive */
+    }
+    tol = 64 * DBL_EPSILON * scale;
+  }
   if (EXIT_SUCCESS == result) { /* depth-first: a split keeps its later piece below the earlier one */
     stack = (double*)LIBXS_MATH_MALLOC(sizeof(double) * size * (maxdepth + 2), pool);
     if (NULL != stack) {
@@ -171,24 +181,29 @@ LIBXS_API int libxs_bezier_angle(double* angle,
   }
   while (0 < top && EXIT_SUCCESS == result) {
     double* const w = stack + (size_t)(top - 1) * size;
-    double d0[2], dn[2], lo = 0, hi = 0;
+    double d0[2], dn[2], d[2], lo = 0, hi = 0, dmax = 0;
     int hull = 1; /* the point is outside of the control points' hull */
-    if (0 != internal_libxs_bezier_dir(d0, w, dim, point) && 0 != internal_libxs_bezier_dir(dn, w + degree * dim, dim, point)
-        && (0 != d0[0] || 0 != d0[1]) && (0 != dn[0] || 0 != dn[1]))
-    {
-      for (i = 1; i <= degree && 0 != hull; ++i) { /* angles relative to the first point, within less than pi */
-        double d[2];
-        if (0 != internal_libxs_bezier_dir(d, w + i * dim, dim, point) && (0 != d[0] || 0 != d[1])) {
-          const double a = atan2(d0[0] * d[1] - d0[1] * d[0], d0[0] * d[0] + d0[1] * d[1]);
-          if (a < lo) lo = a;
-          if (a > hi) hi = a;
-          if (M_PI <= hi - lo) hull = 0;
-        }
-        else if (3 == dim && !(0 < w[i * dim + 2])) result = EXIT_FAILURE; /* weights must be positive */
-        else hull = 0;
+    for (i = 0; i <= degree && EXIT_SUCCESS == result; ++i) { /* distance of the control points to the point */
+      if (0 != internal_libxs_bezier_dir(d, w + i * dim, dim, point)) dmax = LIBXS_MAX(dmax, LIBXS_MAX(fabs(d[0]), fabs(d[1])));
+      else result = EXIT_FAILURE; /* a weight not positive */
+    }
+    if (EXIT_SUCCESS == result) {
+      internal_libxs_bezier_dir(d0, w, dim, point);
+      internal_libxs_bezier_dir(dn, w + degree * dim, dim, point);
+      if (dmax <= tol || (fabs(d0[0]) <= tol && fabs(d0[1]) <= tol) || (fabs(dn[0]) <= tol && fabs(dn[1]) <= tol)) {
+        result = EXIT_FAILURE; /* the curve passes through the point (within rounding) */
       }
     }
-    else result = EXIT_FAILURE; /* end point on the point, or a weight not positive */
+    for (i = 1; i <= degree && 0 != hull && EXIT_SUCCESS == result; ++i) { /* angles relative to the first point, within less than pi */
+      internal_libxs_bezier_dir(d, w + i * dim, dim, point);
+      if (0 != d[0] || 0 != d[1]) {
+        const double a = atan2(d0[0] * d[1] - d0[1] * d[0], d0[0] * d[0] + d0[1] * d[1]);
+        if (a < lo) lo = a;
+        if (a > hi) hi = a;
+        if (M_PI <= hi - lo) hull = 0;
+      }
+      else hull = 0;
+    }
     if (EXIT_SUCCESS == result) {
       if (0 != hull) { /* the piece cannot go around the point: angle between its end points */
         sum += atan2(d0[0] * dn[1] - d0[1] * dn[0], d0[0] * dn[0] + d0[1] * dn[1]);
