@@ -145,7 +145,7 @@ LIBXS_API_INLINE int internal_libxs_bezier_dir(double d[2], const double w[], in
   int result = 1;
   if (3 == dim) {
     if (0 < w[2]) { d[0] = w[0] / w[2] - point[0]; d[1] = w[1] / w[2] - point[1]; }
-    else result = 0;
+    else { d[0] = d[1] = 0; result = 0; }
   }
   else { d[0] = w[0] - point[0]; d[1] = w[1] - point[1]; }
   return result;
