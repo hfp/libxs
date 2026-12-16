@@ -808,6 +808,12 @@
 #else
 # define LIBXS_OPENMP_COLLAPSE(N)
 #endif
+/* OpenMP 5.1 deprecates the master construct in favor of masked */
+#if defined(_OPENMP) && (202011/*v5.1*/ <= _OPENMP)
+# define LIBXS_OPENMP_MASKED masked
+#else
+# define LIBXS_OPENMP_MASKED master
+#endif
 
 /** Calculate the (transposed) linear offset aka index for a buffer with a leading dimension. */
 #define LIBXS_INDEX(TRANS, LD, I, J) (0 != (TRANS) ? ((size_t)(LD) * (I) + (J)) : ((size_t)(LD) * (J) + (I)))

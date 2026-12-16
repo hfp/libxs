@@ -160,6 +160,7 @@ libxs_timer_tick_t work(libxs_timer_tick_t start, libxs_timer_tick_t duration)
     volatile libxs_timer_tick_t s = 0;
     libxs_timer_tick_t i;
     for (i = 0; i < ((end - tick) / 4); ++i) s += i;
+    LIBXS_UNUSED(s); /* busy work */
     tick = libxs_timer_tick();
   }
   while(tick < end);

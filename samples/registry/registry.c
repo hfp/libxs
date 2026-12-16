@@ -338,7 +338,7 @@ static int bench_threaded(size_t key_size, int size_total, int nrepeat,
     for (n = 0; n < nrepeat && EXIT_SUCCESS == result; ++n) {
 #     pragma omp parallel num_threads(nthreads) private(i)
       {
-#       pragma omp master
+#       pragma omp LIBXS_OPENMP_MASKED
         start = libxs_timer_tick();
 #       pragma omp barrier
 #       pragma omp for schedule(static) reduction(+ : nerr)
@@ -350,7 +350,7 @@ static int bench_threaded(size_t key_size, int size_total, int nrepeat,
             ++nerr;
           }
         }
-#       pragma omp master
+#       pragma omp LIBXS_OPENMP_MASKED
         total_cycles += libxs_timer_ncycles(start, libxs_timer_tick());
       }
     }
