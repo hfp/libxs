@@ -1,6 +1,6 @@
 %bcond tests 1
 
-%global soversion 1
+%global soversion 2
 
 Name:           libxs
 Version:        1.0.0

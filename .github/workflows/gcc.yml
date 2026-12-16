@@ -180,7 +180,7 @@ jobs:
 
     - name: Verify Debian packages
       run: |
-        dpkg-deb -c ../libxs0_*.deb
+        dpkg-deb -c ../libxs2_*.deb
         dpkg-deb -c ../libxs-dev_*.deb
 
     - name: Collect packages
