@@ -361,6 +361,7 @@ LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512) void internal_libxs_ozaki_pa
   __m512i bsum = _mm512_setzero_si512();
   int mi, kb;
   int kk;
+  LIBXS_UNUSED(N); /* a panel is LIBXS_OZAKI_BLOCK_N wide */
   for (mi = 0; mi < M; ++mi) {
     acc[mi] = (0 != beta) ? _mm512_loadu_si512((__m512i*)(c + mi * ldc)) : _mm512_setzero_si512();
   }
@@ -396,6 +397,7 @@ LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512) void internal_libxs_ozaki_pa
   __m512i bsum2 = _mm512_setzero_si512();
   int mi, kb;
   int kk;
+  LIBXS_UNUSED(N); /* a panel is LIBXS_OZAKI_BLOCK_N wide */
   for (mi = 0; mi < M; ++mi) {
     acc[mi] = (0 != beta) ? _mm512_loadu_si512((__m512i*)(c + mi * ldc)) : _mm512_setzero_si512();
   }
@@ -1145,6 +1147,9 @@ LIBXS_API_INLINE LIBXS_INTRINSICS(LIBXS_X86_AVX512) void internal_libxs_ozaki2_t
 {
   int kb, mi;
   int pidx;
+#if !defined(INTERNAL_OZAKI2_BUUD)
+  LIBXS_UNUSED(tarch);
+#endif
   LIBXS_PRAGMA_LOOP_COUNT(1, INTERNAL_OZAKI2_NMODULI_CAP, INTERNAL_OZAKI2_NMODULI_AVG)
   for (pidx = 0; pidx < nmoduli; ++pidx) {
     const unsigned int pi = internal_libxs_ozaki2_moduli[pidx];

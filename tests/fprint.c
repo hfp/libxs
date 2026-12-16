@@ -444,7 +444,7 @@ int main(void)
     libxs_fprint_t fp;
     int i, k, c;
     for (i = 0; i < 41; ++i) {
-      sine[i] = sin(2 * 3.14159265358979323846 * i / 40.0);
+      sine[i] = sin(2.0 * M_PI * i / 40.0);
       step[i] = (0.37 <= i / 40.0 ? 1.0 : 0.0);
       seed = seed * 1103515245U + 12345U;
       noise[i] = (double)(seed >> 16 & 0x7FFF) / 0x7FFF - 0.5;

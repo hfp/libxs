@@ -16,7 +16,6 @@
 #include "bracket.h"
 
 #define BRACKET_PATH_MAX 1024
-#define BRACKET_PI 3.14159265358979323846
 #define BRACKET_PHASE 0.37
 #define BRACKET_NOISE 0.1
 #define BRACKET_CELLS 4
@@ -275,13 +274,13 @@ static double gaussian(void)
 {
   const double u1 = 1.0 - libxs_rng_f64();
   const double u2 = libxs_rng_f64();
-  return sqrt(-2.0 * log(u1)) * cos(2.0 * BRACKET_PI * u2);
+  return sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
 }
 
 
 static double cosine_lr(double lr, int step, int nsteps)
 {
-  return 0.5 * lr * (1.0 + cos(BRACKET_PI * (double)step / (double)nsteps));
+  return 0.5 * lr * (1.0 + cos(M_PI * (double)step / (double)nsteps));
 }
 
 
@@ -1650,7 +1649,7 @@ static double rot_objective(double degrees, const void* data)
 {
   const rotdata_t *const ctx = (const rotdata_t*)data;
   double ab[2 * BRACKET_CELLMAX], lo;
-  const int nc = rot_cells(ctx->data, ctx->n, degrees * BRACKET_PI / 180, ctx->cells,
+  const int nc = rot_cells(ctx->data, ctx->n, degrees * M_PI / 180, ctx->cells,
     ctx->mask, &lo);
   return rot_rank1(ctx->cells, ctx->mask, nc, ab, ab + BRACKET_CELLMAX, 20);
 }
@@ -1694,7 +1693,7 @@ static int rot_train(rot_t* model, const double data[], int n, int units, int in
         degrees = refined;
       }
     }
-    model->angle = degrees * BRACKET_PI / 180;
+    model->angle = degrees * M_PI / 180;
     nc = rot_cells(data, n, model->angle, cells, mask, &lo);
     ht = 1.0 / nc;
     footprint = fabs(cos(model->angle)) + fabs(sin(model->angle));
@@ -1995,7 +1994,7 @@ static int run_2d(const train_t* train, const setup_t* setup, unsigned int seed)
   }
   if (EXIT_SUCCESS == result && 0 != selected(setup, "turned")) {
     result = run_checker(train, setup, seed, "turned", checker_value,
-      setup->angle * BRACKET_PI / 180, work);
+      setup->angle * M_PI / 180, work);
   }
   if (EXIT_SUCCESS == result && 0 != selected(setup, "disc")) {
     result = run_checker(train, setup, seed, "disc", disc_value, 0, work);
@@ -2185,7 +2184,7 @@ static int run_checker(const train_t* train, const setup_t* setup, unsigned int 
       result = report(&study, target, variants[k], model, eval,
         libxs_timer_duration(start, libxs_timer_tick()), model_image);
       if (6 <= k && 8 > k) {
-        printf("  %s %s angle=%.3f\n", target, variants[k], rot.angle * 180 / BRACKET_PI);
+        printf("  %s %s angle=%.3f\n", target, variants[k], rot.angle * 180 / M_PI);
       }
     }
     if (EXIT_SUCCESS == result) { /* metrics are taken; the image shows the target's range */
