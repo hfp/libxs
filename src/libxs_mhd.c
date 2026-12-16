@@ -9,7 +9,15 @@
 ******************************************************************************/
 #include <libxs/libxs_mhd.h>
 #include <libxs/libxs_mem.h>
+#include <libxs/libxs_sync.h>
 #include "libxs_crc32.h"
+
+#if !defined(_WIN32)
+# include <termios.h>
+# include <unistd.h>
+# include <fcntl.h>
+# include <poll.h>
+#endif
 
 #if !defined(LIBXS_MHD_MAX_LINELENGTH)
 # define LIBXS_MHD_MAX_LINELENGTH 1024
@@ -1327,9 +1335,86 @@ LIBXS_API_INLINE int internal_libxs_term_sixel(FILE* out, const unsigned char* d
         }
       }
     }
-    fputs("\033\\\n", out);
+    fputs("\033\\", out);
     free(band);
     result = EXIT_SUCCESS;
+  }
+  return result;
+}
+
+
+#if !defined(_WIN32)
+/* Cell height in pixels as the terminal reports it (CSI 16 t), zero without an answer within 100 ms. */
+LIBXS_API_INLINE int internal_libxs_term_query(void)
+{
+  const int fd = open("/dev/tty", O_RDWR | O_NOCTTY);
+  int result = 0;
+  if (0 <= fd) {
+    struct termios saved;
+    /* a process in the background would be stopped (SIGTTOU) when changing the terminal */
+    if (tcgetpgrp(fd) == getpgrp() && 0 == tcgetattr(fd, &saved)) {
+      struct termios raw = saved;
+      raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO); /* the reply is neither line-buffered nor shown */
+      raw.c_cc[VMIN] = 0;
+      raw.c_cc[VTIME] = 0;
+      if (0 == tcsetattr(fd, TCSANOW, &raw)) {
+        const char* found = NULL;
+        char reply[64];
+        size_t n = 0;
+        reply[0] = '\0';
+        if (5 == write(fd, "\033[16t", 5)) {
+          struct pollfd p;
+          ssize_t m = 1;
+          p.fd = fd;
+          p.events = POLLIN;
+          p.revents = 0;
+          /* the reply (ESC[6;height;widtht) may follow keys typed ahead */
+          while (0 < m && n < sizeof(reply) - 1 && (NULL == found || NULL == strchr(found, 't'))
+            && 0 < poll(&p, 1, 100))
+          {
+            m = read(fd, reply + n, sizeof(reply) - 1 - n);
+            if (0 < m) n += (size_t)m;
+            reply[n] = '\0';
+            found = strstr(reply, "\033[6;");
+          }
+        }
+        if (NULL != found && NULL != strchr(found, 't')) result = LIBXS_MAX(atoi(found + 4), 0);
+        tcsetattr(fd, TCSANOW, &saved);
+      }
+    }
+    close(fd);
+  }
+  return result;
+}
+#endif
+
+
+/* Cell height in pixels (zero: unknown): LIBXS_TERM_CELL ("H" or "WxH", zero disables), else asked if ask. */
+LIBXS_API_INLINE int internal_libxs_term_cell(FILE* out, int ask)
+{
+  static int cell = 0, busy = 0; /* cell: zero if not asked yet, negative without an answer (not asked again) */
+  const char *const env = getenv("LIBXS_TERM_CELL");
+  int result;
+  if (NULL != env && '\0' != *env) {
+    const char *const x = strchr(env, 'x');
+    result = LIBXS_MAX(atoi(NULL != x ? (x + 1) : env), 0);
+  }
+  else {
+    result = (int)LIBXS_ATOMIC_LOAD(&cell, LIBXS_ATOMIC_RELAXED);
+#if !defined(_WIN32)
+    if (0 != ask && 0 <= result && 0 != isatty(fileno(out))) {
+      if (1 == LIBXS_ATOMIC_ADD_FETCH(&busy, 1, LIBXS_ATOMIC_SEQ_CST)) { /* one asks, the others take what is known */
+        result = internal_libxs_term_query();
+        if (0 >= result) result = -1;
+        LIBXS_ATOMIC_STORE(&cell, result, LIBXS_ATOMIC_RELAXED);
+      }
+      LIBXS_ATOMIC_SUB_FETCH(&busy, 1, LIBXS_ATOMIC_SEQ_CST);
+    }
+#else
+    LIBXS_UNUSED(out);
+    LIBXS_UNUSED(ask);
+#endif
+    result = LIBXS_MAX(result, 0);
   }
   return result;
 }
@@ -1376,11 +1461,20 @@ LIBXS_API int libxs_term_write(FILE* stream, const size_t size[], const size_t p
         }
       }
     }
-    if (0 != sixel) { /* a still image: the rows it spans are unknown (zero) */
+    if (0 != sixel) { /* rows it spans: by cell height (asked at the start of an animation), else a still image */
+      const int cell = internal_libxs_term_cell(out, NULL == info || 0 >= info->rewind);
+      const int span = (0 < cell ? (int)((LIBXS_UP(rows, 6) + (size_t)cell - 1) / (size_t)cell) : 0);
+      if (0 < span) { /* rows reserved (may scroll), cursor saved at the top: same place, whatever the terminal */
+        if (NULL != info && 0 < info->rewind) fprintf(out, "\033[%iA", info->rewind);
+        for (r = 0; r < (size_t)span; ++r) fputc('\n', out);
+        fprintf(out, "\033[%iA\0337", span);
+      }
       if (EXIT_SUCCESS == internal_libxs_term_sixel(out, (const unsigned char*)data, stride, ncomponents, type,
         width, height, cols, rows, lo, hi))
       {
-        result = 0;
+        if (0 < span) fprintf(out, "\0338\033[%iB\r", span); /* below the image */
+        else fputc('\n', out);
+        result = span;
       }
     }
     else {

@@ -179,9 +179,15 @@ failure.
 `LIBXS_TERM_SIXEL` prints Sixel graphics instead, one pixel per image pixel in
 256 colors, for terminals that support it (e.g., Windows Terminal, or VS Code
 with `terminal.integrated.enableImages`). Then `info->columns` counts pixels
-(zero: the width of the image), and the image is a still one: `info->rewind`
-is ignored, and the function returns zero since the rows it spans depend on
-the terminal. The environment variable `LIBXS_TERM` selects the mode at
+(zero: the width of the image). The rows an image spans depend on the height
+of a character cell in pixels: `LIBXS_TERM_CELL` sets it (`20` or `10x20`;
+zero turns overdrawing off), otherwise the terminal is asked once per image or
+animation (`info->rewind` of zero), with a reply expected within 100 ms. A
+terminal without an answer is not asked again. With a known cell height, the
+function returns the rows the image spans and `info->rewind` overdraws it as in
+the other modes; otherwise the image is a still one, `info->rewind` is
+ignored, and the function returns zero. The query is safe from several
+threads: one asks, the others take what is known. The environment variable `LIBXS_TERM` selects the mode at
 runtime (`rgb24`, `rgb256`, `ascii`, `sixel`, or the number of the mode) and
 overrides `info->mode`, except a request for plain characters. If it selects
 Sixel for a caller that asked for another mode, the caller's `info->columns`

@@ -48,6 +48,9 @@ int main(void)
   libxs_term_info_t info;
   char out[512];
   int result = EXIT_SUCCESS;
+  static char term[] = "LIBXS_TERM=", cell[] = "LIBXS_TERM_CELL=", cell20[] = "LIBXS_TERM_CELL=20";
+  LIBXS_PUTENV(term); /* the caller's mode applies */
+  LIBXS_PUTENV(cell); /* not a terminal: no cell height */
   memset(&info, 0, sizeof(info));
   info.columns = 4;
   info.mode = LIBXS_TERM_ASCII;
@@ -145,6 +148,16 @@ int main(void)
       result = EXIT_FAILURE;
     }
     if (EXIT_SUCCESS == result) result = check("sixel (repeat)", out, "\033P0;1;0q\"1;1;8;1#16;2;0;0;0#16!8@$\033\\\n");
+    /* with a known cell height: rows reserved, cursor saved, image, cursor below it */
+    LIBXS_PUTENV(cell20);
+    info.rewind = 1;
+    if (EXIT_SUCCESS == result && 1 != print(out, sizeof(out), row, 1, LIBXS_DATATYPE_U8, black, &info)) {
+      result = EXIT_FAILURE;
+    }
+    if (EXIT_SUCCESS == result) {
+      result = check("sixel (rewind)", out, "\033[1A\n\033[1A\0337\033P0;1;0q\"1;1;8;1#16;2;0;0;0#16!8@$\033\\\0338\033[1B\r");
+    }
+    LIBXS_PUTENV(cell);
   }
   /* two channels are not an image */
   if (EXIT_SUCCESS == result && 0 <= print(out, sizeof(out), cshape, 2, LIBXS_DATATYPE_U8, rgb, NULL)) {

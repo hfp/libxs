@@ -83,7 +83,7 @@ LIBXS_EXTERN_C typedef enum libxs_term_mode_t {
   LIBXS_TERM_RGB256,
   /** No escape sequences: one character of a gray ramp per cell, e.g., for a log. */
   LIBXS_TERM_ASCII,
-  /** Sixel graphics: one pixel per image pixel (256 colors), a still image (no rewind). */
+  /** Sixel graphics: one pixel per image pixel (256 colors); rewind needs the cell height (LIBXS_TERM_CELL or asked). */
   LIBXS_TERM_SIXEL
 } libxs_term_mode_t;
 
@@ -94,7 +94,7 @@ LIBXS_EXTERN_C typedef struct libxs_term_info_t {
    * Sixel: pixels (zero: all); ignored if LIBXS_TERM selects Sixel for another mode.
    */
   int columns;
-  /** Rows to move the cursor up first, e.g., what the previous call returned (overdraw); not for ASCII or Sixel. */
+  /** Rows to move the cursor up first, e.g., what the previous call returned (overdraw); not for ASCII. */
   int rewind;
   /** Encoding; the environment variable LIBXS_TERM (name or number) overrides it, except ASCII. */
   libxs_term_mode_t mode;
@@ -243,7 +243,7 @@ LIBXS_API int libxs_png_write(
  * types are taken as for libxs_png_write: 1 (grayscale), 3 (RGB), or 4 (RGBA, alpha
  * ignored); a non-finite value shows as the low end of the range.
  * Returns the number of rows printed (to rewind the next frame), zero for Sixel
- * (rows unknown), negative on failure.
+ * if the cell height is unknown (a still image), negative on failure.
  */
 LIBXS_API int libxs_term_write(
   /* Output (NULL: stdout). */
