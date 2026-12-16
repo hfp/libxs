@@ -172,8 +172,20 @@ characters (`LIBXS_TERM_ASCII`). `info->rewind` moves the cursor up by that
 many rows first, which overdraws the previous frame (not in ASCII mode, which
 prints no escape sequences). Values are scaled as for `libxs_png_write`, over
 `info->range` if one is fixed; alpha is ignored, and a non-finite value shows
-as the low end of the range. NULL for `info` takes the defaults. Returns the number of rows printed (to
-rewind the next frame), or a negative value on failure.
+as the low end of the range. NULL for `info` takes the defaults. Returns the
+number of rows printed (to rewind the next frame), or a negative value on
+failure.
+
+`LIBXS_TERM_SIXEL` prints Sixel graphics instead, one pixel per image pixel in
+256 colors, for terminals that support it (e.g., Windows Terminal, or VS Code
+with `terminal.integrated.enableImages`). Then `info->columns` counts pixels
+(zero: the width of the image), and the image is a still one: `info->rewind`
+is ignored, and the function returns zero since the rows it spans depend on
+the terminal. The environment variable `LIBXS_TERM` selects the mode at
+runtime (`rgb24`, `rgb256`, `ascii`, `sixel`, or the number of the mode) and
+overrides `info->mode`, except a request for plain characters. If it selects
+Sixel for a caller that asked for another mode, the caller's `info->columns`
+(character cells) are ignored and the image is shown at full resolution.
 
 From Fortran (`USE libxs`), the generic `libxs_term_write` prints to stdout. It
 takes a contiguous array of `REAL(8)`, `REAL(4)`, `INTEGER(4)`, or `INTEGER(8)`

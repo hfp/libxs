@@ -98,6 +98,7 @@
         PUBLIC :: libxs_mhd_write, libxs_png_write
         PUBLIC :: libxs_term_write
         PUBLIC :: LIBXS_TERM_RGB24, LIBXS_TERM_RGB256, LIBXS_TERM_ASCII
+        PUBLIC :: LIBXS_TERM_SIXEL
         PUBLIC :: libxs_vpack, libxs_vunpack, libxs_vpack_bound
         PUBLIC :: libxs_vpack_maxbits
         PUBLIC :: libxs_aligned
@@ -222,7 +223,8 @@
         INTEGER(C_INT), PARAMETER ::                                    &
      &    LIBXS_TERM_RGB24  = 0,                                        &
      &    LIBXS_TERM_RGB256 = 1,                                        &
-     &    LIBXS_TERM_ASCII  = 2
+     &    LIBXS_TERM_ASCII  = 2,                                        &
+     &    LIBXS_TERM_SIXEL  = 3
 
         !> GEMM batch flags (bitfield).
         !> LIBXS_GEMM_FLAG_OWNJIT marks the config owning the JIT handle.

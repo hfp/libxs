@@ -130,6 +130,22 @@ int main(void)
         "\033[38;5;231m\033[48;5;231m\342\226\200\342\226\200\033[0m\n");
     }
   }
+  if (EXIT_SUCCESS == result) { /* Sixel: one pixel per image pixel, colors declared once (the cube on even steps) */
+    static const unsigned char black[] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    const size_t row[] = { 8, 1 };
+    info.columns = 0; /* all pixels */
+    info.mode = LIBXS_TERM_SIXEL;
+    if (0 != print(out, sizeof(out), cshape, 3, LIBXS_DATATYPE_U8, rgb, &info)) result = EXIT_FAILURE;
+    if (EXIT_SUCCESS == result) {
+      result = check("sixel", out, "\033P0;1;0q\"1;1;2;2"
+        "#21;2;0;0;100#21A$#46;2;0;100;0#46?@$#196;2;100;0;0#196@$#231;2;100;100;100#231?A$\033\\\n");
+    }
+    /* a run of equal sixels is written with a repeat count */
+    if (EXIT_SUCCESS == result && 0 != print(out, sizeof(out), row, 1, LIBXS_DATATYPE_U8, black, &info)) {
+      result = EXIT_FAILURE;
+    }
+    if (EXIT_SUCCESS == result) result = check("sixel (repeat)", out, "\033P0;1;0q\"1;1;8;1#16;2;0;0;0#16!8@$\033\\\n");
+  }
   /* two channels are not an image */
   if (EXIT_SUCCESS == result && 0 <= print(out, sizeof(out), cshape, 2, LIBXS_DATATYPE_U8, rgb, NULL)) {
     result = EXIT_FAILURE;

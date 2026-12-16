@@ -1236,6 +1236,105 @@ LIBXS_API_INLINE void internal_libxs_term_average(int rgb[3], const unsigned cha
 }
 
 
+/* Code of the 256-color palette (6x6x6 cube and gray ramp) for a color (0 to 255 per channel). */
+LIBXS_API_INLINE int internal_libxs_term_code(const int v[3])
+{
+  const int vmin = LIBXS_MIN(LIBXS_MIN(v[0], v[1]), v[2]), vmax = LIBXS_MAX(LIBXS_MAX(v[0], v[1]), v[2]);
+  int result;
+  if (vmax - vmin < 10 && 8 <= vmin && vmax <= 238) { /* gray ramp: 8 + 10 i */
+    result = 232 + LIBXS_MIN(((v[0] + v[1] + v[2]) / 3 - 8 + 5) / 10, 23);
+  }
+  else result = 16 + 36 * ((v[0] * 5 + 127) / 255) + 6 * ((v[1] * 5 + 127) / 255) + (v[2] * 5 + 127) / 255;
+  return result;
+}
+
+
+/* Mode of libxs_term_write: LIBXS_TERM (name or number) overrides the caller, except plain text (ASCII). */
+LIBXS_API_INLINE libxs_term_mode_t internal_libxs_term_mode(const libxs_term_info_t* info)
+{
+  libxs_term_mode_t result = (NULL != info ? info->mode : LIBXS_TERM_RGB24);
+  const char *const env = (LIBXS_TERM_ASCII != result ? getenv("LIBXS_TERM") : NULL);
+  if (NULL != env) {
+    if (0 == strcmp("rgb24", env) || 0 == strcmp("0", env)) result = LIBXS_TERM_RGB24;
+    else if (0 == strcmp("rgb256", env) || 0 == strcmp("1", env)) result = LIBXS_TERM_RGB256;
+    else if (0 == strcmp("ascii", env) || 0 == strcmp("2", env)) result = LIBXS_TERM_ASCII;
+    else if (0 == strcmp("sixel", env) || 0 == strcmp("3", env)) result = LIBXS_TERM_SIXEL;
+  }
+  return result;
+}
+
+
+/* Sixel of column x in a band of nrows: bit r is set if row r has the given palette code. */
+LIBXS_API_INLINE int internal_libxs_term_sixel_bits(const unsigned char band[], size_t cols, size_t nrows,
+  size_t x, int code)
+{
+  int result = 0;
+  size_t r;
+  for (r = 0; r < nrows; ++r) {
+    if (code == band[r * cols + x]) result |= 1 << r;
+  }
+  return result;
+}
+
+
+/* Sixel image of cols x rows pixels, each the average of the data it covers, in bands of six rows. */
+LIBXS_API_INLINE int internal_libxs_term_sixel(FILE* out, const unsigned char* data, size_t stride,
+  size_t ncomponents, libxs_data_t type, size_t width, size_t height, size_t cols, size_t rows, double lo, double hi)
+{
+  unsigned char* const band = (unsigned char*)malloc(6 * cols);
+  int result = EXIT_FAILURE;
+  if (NULL != band) {
+    unsigned char defined[256], used[256];
+    size_t b, r, c, x, n;
+    int code;
+    memset(defined, 0, sizeof(defined));
+    /* pixels a band leaves unset stay transparent (P2=1); raster attributes: square pixels, size */
+    fprintf(out, "\033P0;1;0q\"1;1;%lu;%lu", (unsigned long)cols, (unsigned long)rows);
+    for (b = 0; b < rows; b += 6) {
+      const size_t nrows = LIBXS_MIN(rows - b, 6);
+      memset(used, 0, sizeof(used));
+      for (r = 0; r < nrows; ++r) {
+        const size_t y0 = (b + r) * height / rows, y1 = LIBXS_MAX((b + r + 1) * height / rows, y0 + 1);
+        for (c = 0; c < cols; ++c) {
+          const size_t x0 = c * width / cols, x1 = LIBXS_MAX((c + 1) * width / cols, x0 + 1);
+          int rgb[3];
+          internal_libxs_term_average(rgb, data, stride, ncomponents, type, x0, x1, y0, y1, lo, hi);
+          code = internal_libxs_term_code(rgb);
+          band[r * cols + c] = (unsigned char)code;
+          used[code] = 1;
+        }
+      }
+      if (0 != b) fputc('-', out); /* next band */
+      for (code = 0; code < 256; ++code) {
+        if (0 != used[code]) {
+          size_t end = cols; /* trailing columns without the color are left out */
+          while (0 < end && 0 == internal_libxs_term_sixel_bits(band, cols, nrows, end - 1, code)) --end;
+          if (0 == defined[code]) { /* the cube on even steps (not the levels of xterm) */
+            const int gray = (232 <= code ? (((8 + 10 * (code - 232)) * 100 + 127) / 255) : -1);
+            fprintf(out, "#%i;2;%i;%i;%i", code, 0 <= gray ? gray : ((code - 16) / 36) * 20,
+              0 <= gray ? gray : ((code - 16) / 6 % 6) * 20, 0 <= gray ? gray : ((code - 16) % 6) * 20);
+            defined[code] = 1;
+          }
+          fprintf(out, "#%i", code);
+          for (x = 0; x < end; x += n) { /* run-length: a repeat count from four on */
+            const int bits = internal_libxs_term_sixel_bits(band, cols, nrows, x, code);
+            n = 1;
+            while (x + n < end && bits == internal_libxs_term_sixel_bits(band, cols, nrows, x + n, code)) ++n;
+            if (3 < n) fprintf(out, "!%lu%c", (unsigned long)n, 63 + bits);
+            else for (c = 0; c < n; ++c) fputc(63 + bits, out);
+          }
+          fputc('$', out); /* back to the start of the band */
+        }
+      }
+    }
+    fputs("\033\\\n", out);
+    free(band);
+    result = EXIT_SUCCESS;
+  }
+  return result;
+}
+
+
 LIBXS_API int libxs_term_write(FILE* stream, const size_t size[], const size_t pitch[],
   size_t ncomponents, libxs_data_t type, const void* data, const libxs_term_info_t* info)
 {
@@ -1247,10 +1346,14 @@ LIBXS_API int libxs_term_write(FILE* stream, const size_t size[], const size_t p
     && (1 == ncomponents || 3 == ncomponents || 4 == ncomponents) && (NULL == pitch || size[0] <= pitch[0]))
   {
     const size_t width = size[0], height = size[1], stride = ncomponents * typesize * (NULL != pitch ? pitch[0] : width);
-    const libxs_term_mode_t mode = (NULL != info ? info->mode : LIBXS_TERM_RGB24);
-    const size_t request = (size_t)(NULL != info && 0 < info->columns ? info->columns : 80);
+    const libxs_term_mode_t mode = internal_libxs_term_mode(info);
+    const int sixel = (LIBXS_TERM_SIXEL == mode);
+    /* Sixel: columns are pixels if the caller asked for Sixel; cells (mode from LIBXS_TERM) give full resolution */
+    const int pixels = (0 != sixel && NULL != info && LIBXS_TERM_SIXEL == info->mode && 0 < info->columns);
+    const size_t request = (0 != pixels ? (size_t)info->columns
+      : (0 != sixel ? width : (NULL != info && 0 < info->columns ? (size_t)info->columns : 80)));
     const size_t cols = LIBXS_MIN(request, width);
-    const size_t rows = LIBXS_MAX((size_t)((double)height * cols / width / 2 + 0.5), 1);
+    const size_t rows = LIBXS_MAX((size_t)((double)height * cols / width / (0 != sixel ? 1 : 2) + 0.5), 1);
     /* an odd height at full resolution leaves the last half-cell blank */
     const size_t halves = LIBXS_MIN(2 * rows, height);
     int found = 0;
@@ -1273,62 +1376,65 @@ LIBXS_API int libxs_term_write(FILE* stream, const size_t size[], const size_t p
         }
       }
     }
-    /* a log (ASCII) cannot be overdrawn: no escape sequence */
-    if (NULL != info && 0 < info->rewind && LIBXS_TERM_ASCII != mode) {
-      fprintf(out, "\033[%iA", info->rewind);
-    }
-    for (r = 0; r < rows; ++r) {
-      int last[2] = { -1, -1 }; /* colors in effect (foreground, background): the reset ends each row */
-      for (c = 0; c < cols; ++c) {
-        const size_t x0 = c * width / cols, x1 = LIBXS_MAX((c + 1) * width / cols, x0 + 1);
-        const int blank = (halves <= 2 * r + 1); /* lower half beyond the image */
-        int rgb[2][3];
-        for (k = 0; k < 2; ++k) { /* upper and lower half of the cell */
-          if (0 == k || 0 == blank) {
-            const size_t y0 = LIBXS_MIN((2 * r + k) * height / halves, height - 1);
-            const size_t y1 = LIBXS_MAX((2 * r + k + 1) * height / halves, y0 + 1);
-            internal_libxs_term_average(rgb[k], (const unsigned char*)data, stride, ncomponents, type,
-              x0, x1, y0, y1, lo, hi);
-          }
-          else memcpy(rgb[k], rgb[0], sizeof(rgb[0])); /* luma of the upper half alone */
-        }
-        if (LIBXS_TERM_ASCII == mode) {
-          const int luma = (299 * (rgb[0][0] + rgb[1][0]) + 587 * (rgb[0][1] + rgb[1][1])
-                          + 114 * (rgb[0][2] + rgb[1][2])) / 2000;
-          fputc(ramp[luma * (int)(sizeof(ramp) - 2) / 255], out);
-        }
-        else { /* a color is only written if it differs from the one in effect */
-          int key[2];
-          for (k = 0; k < 2; ++k) {
-            const int* const v = rgb[k];
-            if (1 == k && 0 != blank) key[k] = -2; /* default background */
-            else if (LIBXS_TERM_RGB256 == mode) {
-              const int vmin = LIBXS_MIN(LIBXS_MIN(v[0], v[1]), v[2]), vmax = LIBXS_MAX(LIBXS_MAX(v[0], v[1]), v[2]);
-              if (vmax - vmin < 10 && 8 <= vmin && vmax <= 238) { /* gray ramp: 8 + 10 i */
-                key[k] = 232 + LIBXS_MIN(((v[0] + v[1] + v[2]) / 3 - 8 + 5) / 10, 23);
-              }
-              else key[k] = 16 + 36 * ((v[0] * 5 + 127) / 255) + 6 * ((v[1] * 5 + 127) / 255) + (v[2] * 5 + 127) / 255;
-            }
-            else key[k] = (v[0] << 16) | (v[1] << 8) | v[2];
-          }
-          if (key[0] != last[0]) {
-            if (LIBXS_TERM_RGB256 == mode) fprintf(out, "\033[38;5;%im", key[0]);
-            else fprintf(out, "\033[38;2;%i;%i;%im", rgb[0][0], rgb[0][1], rgb[0][2]);
-            last[0] = key[0];
-          }
-          if (key[1] != last[1]) {
-            if (-2 == key[1]) fputs("\033[49m", out);
-            else if (LIBXS_TERM_RGB256 == mode) fprintf(out, "\033[48;5;%im", key[1]);
-            else fprintf(out, "\033[48;2;%i;%i;%im", rgb[1][0], rgb[1][1], rgb[1][2]);
-            last[1] = key[1];
-          }
-          fputs("\342\226\200", out);
-        }
+    if (0 != sixel) { /* a still image: the rows it spans are unknown (zero) */
+      if (EXIT_SUCCESS == internal_libxs_term_sixel(out, (const unsigned char*)data, stride, ncomponents, type,
+        width, height, cols, rows, lo, hi))
+      {
+        result = 0;
       }
-      fputs(LIBXS_TERM_ASCII != mode ? "\033[0m\n" : "\n", out);
+    }
+    else {
+      /* a log (ASCII) cannot be overdrawn: no escape sequence */
+      if (NULL != info && 0 < info->rewind && LIBXS_TERM_ASCII != mode) {
+        fprintf(out, "\033[%iA", info->rewind);
+      }
+      for (r = 0; r < rows; ++r) {
+        int last[2] = { -1, -1 }; /* colors in effect (foreground, background): the reset ends each row */
+        for (c = 0; c < cols; ++c) {
+          const size_t x0 = c * width / cols, x1 = LIBXS_MAX((c + 1) * width / cols, x0 + 1);
+          const int blank = (halves <= 2 * r + 1); /* lower half beyond the image */
+          int rgb[2][3];
+          for (k = 0; k < 2; ++k) { /* upper and lower half of the cell */
+            if (0 == k || 0 == blank) {
+              const size_t y0 = LIBXS_MIN((2 * r + k) * height / halves, height - 1);
+              const size_t y1 = LIBXS_MAX((2 * r + k + 1) * height / halves, y0 + 1);
+              internal_libxs_term_average(rgb[k], (const unsigned char*)data, stride, ncomponents, type,
+                x0, x1, y0, y1, lo, hi);
+            }
+            else memcpy(rgb[k], rgb[0], sizeof(rgb[0])); /* luma of the upper half alone */
+          }
+          if (LIBXS_TERM_ASCII == mode) {
+            const int luma = (299 * (rgb[0][0] + rgb[1][0]) + 587 * (rgb[0][1] + rgb[1][1])
+                            + 114 * (rgb[0][2] + rgb[1][2])) / 2000;
+            fputc(ramp[luma * (int)(sizeof(ramp) - 2) / 255], out);
+          }
+          else { /* a color is only written if it differs from the one in effect */
+            int key[2];
+            for (k = 0; k < 2; ++k) {
+              const int* const v = rgb[k];
+              if (1 == k && 0 != blank) key[k] = -2; /* default background */
+              else if (LIBXS_TERM_RGB256 == mode) key[k] = internal_libxs_term_code(v);
+              else key[k] = (v[0] << 16) | (v[1] << 8) | v[2];
+            }
+            if (key[0] != last[0]) {
+              if (LIBXS_TERM_RGB256 == mode) fprintf(out, "\033[38;5;%im", key[0]);
+              else fprintf(out, "\033[38;2;%i;%i;%im", rgb[0][0], rgb[0][1], rgb[0][2]);
+              last[0] = key[0];
+            }
+            if (key[1] != last[1]) {
+              if (-2 == key[1]) fputs("\033[49m", out);
+              else if (LIBXS_TERM_RGB256 == mode) fprintf(out, "\033[48;5;%im", key[1]);
+              else fprintf(out, "\033[48;2;%i;%i;%im", rgb[1][0], rgb[1][1], rgb[1][2]);
+              last[1] = key[1];
+            }
+            fputs("\342\226\200", out);
+          }
+        }
+        fputs(LIBXS_TERM_ASCII != mode ? "\033[0m\n" : "\n", out);
+      }
+      result = (int)rows;
     }
     fflush(out);
-    result = (int)rows;
   }
   return result;
 }
