@@ -109,6 +109,27 @@ int main(void)
     if (2 != print(out, sizeof(out), shape, 1, LIBXS_DATATYPE_F32, values, &info)) result = EXIT_FAILURE;
     if (EXIT_SUCCESS == result) result = check("ascii (non-finite)", out, " \n=\n");
   }
+  if (EXIT_SUCCESS == result) { /* repeated colors are written once per row (the reset ends a row) */
+    static const unsigned char white[] = { 255, 255, 255, 255, 255, 255, 255, 255 };
+    const size_t shape[] = { 2, 4 };
+    info.columns = 2;
+    info.mode = LIBXS_TERM_RGB24;
+    if (2 != print(out, sizeof(out), shape, 1, LIBXS_DATATYPE_U8, white, &info)) result = EXIT_FAILURE;
+    if (EXIT_SUCCESS == result) {
+      result = check("rgb24 (repeated)", out,
+        "\033[38;2;255;255;255m\033[48;2;255;255;255m\342\226\200\342\226\200\033[0m\n"
+        "\033[38;2;255;255;255m\033[48;2;255;255;255m\342\226\200\342\226\200\033[0m\n");
+    }
+    info.mode = LIBXS_TERM_RGB256;
+    if (EXIT_SUCCESS == result && 2 != print(out, sizeof(out), shape, 1, LIBXS_DATATYPE_U8, white, &info)) {
+      result = EXIT_FAILURE;
+    }
+    if (EXIT_SUCCESS == result) {
+      result = check("rgb256 (repeated)", out,
+        "\033[38;5;231m\033[48;5;231m\342\226\200\342\226\200\033[0m\n"
+        "\033[38;5;231m\033[48;5;231m\342\226\200\342\226\200\033[0m\n");
+    }
+  }
   /* two channels are not an image */
   if (EXIT_SUCCESS == result && 0 <= print(out, sizeof(out), cshape, 2, LIBXS_DATATYPE_U8, rgb, NULL)) {
     result = EXIT_FAILURE;

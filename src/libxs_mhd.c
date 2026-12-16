@@ -1278,6 +1278,7 @@ LIBXS_API int libxs_term_write(FILE* stream, const size_t size[], const size_t p
       fprintf(out, "\033[%iA", info->rewind);
     }
     for (r = 0; r < rows; ++r) {
+      int last[2] = { -1, -1 }; /* colors in effect (foreground, background): the reset ends each row */
       for (c = 0; c < cols; ++c) {
         const size_t x0 = c * width / cols, x1 = LIBXS_MAX((c + 1) * width / cols, x0 + 1);
         const int blank = (halves <= 2 * r + 1); /* lower half beyond the image */
@@ -1296,25 +1297,32 @@ LIBXS_API int libxs_term_write(FILE* stream, const size_t size[], const size_t p
                           + 114 * (rgb[0][2] + rgb[1][2])) / 2000;
           fputc(ramp[luma * (int)(sizeof(ramp) - 2) / 255], out);
         }
-        else if (LIBXS_TERM_RGB256 == mode) {
-          int code[2];
-          for (k = 0; k < 2; ++k) { /* the code of a blank half goes unused */
+        else { /* a color is only written if it differs from the one in effect */
+          int key[2];
+          for (k = 0; k < 2; ++k) {
             const int* const v = rgb[k];
-            const int vmin = LIBXS_MIN(LIBXS_MIN(v[0], v[1]), v[2]), vmax = LIBXS_MAX(LIBXS_MAX(v[0], v[1]), v[2]);
-            if (vmax - vmin < 10 && 8 <= vmin && vmax <= 238) { /* gray ramp: 8 + 10 i */
-              code[k] = 232 + LIBXS_MIN(((v[0] + v[1] + v[2]) / 3 - 8 + 5) / 10, 23);
+            if (1 == k && 0 != blank) key[k] = -2; /* default background */
+            else if (LIBXS_TERM_RGB256 == mode) {
+              const int vmin = LIBXS_MIN(LIBXS_MIN(v[0], v[1]), v[2]), vmax = LIBXS_MAX(LIBXS_MAX(v[0], v[1]), v[2]);
+              if (vmax - vmin < 10 && 8 <= vmin && vmax <= 238) { /* gray ramp: 8 + 10 i */
+                key[k] = 232 + LIBXS_MIN(((v[0] + v[1] + v[2]) / 3 - 8 + 5) / 10, 23);
+              }
+              else key[k] = 16 + 36 * ((v[0] * 5 + 127) / 255) + 6 * ((v[1] * 5 + 127) / 255) + (v[2] * 5 + 127) / 255;
             }
-            else code[k] = 16 + 36 * ((v[0] * 5 + 127) / 255) + 6 * ((v[1] * 5 + 127) / 255) + (v[2] * 5 + 127) / 255;
+            else key[k] = (v[0] << 16) | (v[1] << 8) | v[2];
           }
-          if (0 == blank) fprintf(out, "\033[38;5;%im\033[48;5;%im\342\226\200", code[0], code[1]);
-          else fprintf(out, "\033[38;5;%im\033[49m\342\226\200", code[0]);
-        }
-        else if (0 == blank) {
-          fprintf(out, "\033[38;2;%i;%i;%im\033[48;2;%i;%i;%im\342\226\200", rgb[0][0], rgb[0][1], rgb[0][2],
-            rgb[1][0], rgb[1][1], rgb[1][2]);
-        }
-        else { /* default background */
-          fprintf(out, "\033[38;2;%i;%i;%im\033[49m\342\226\200", rgb[0][0], rgb[0][1], rgb[0][2]);
+          if (key[0] != last[0]) {
+            if (LIBXS_TERM_RGB256 == mode) fprintf(out, "\033[38;5;%im", key[0]);
+            else fprintf(out, "\033[38;2;%i;%i;%im", rgb[0][0], rgb[0][1], rgb[0][2]);
+            last[0] = key[0];
+          }
+          if (key[1] != last[1]) {
+            if (-2 == key[1]) fputs("\033[49m", out);
+            else if (LIBXS_TERM_RGB256 == mode) fprintf(out, "\033[48;5;%im", key[1]);
+            else fprintf(out, "\033[48;2;%i;%i;%im", rgb[1][0], rgb[1][1], rgb[1][2]);
+            last[1] = key[1];
+          }
+          fputs("\342\226\200", out);
         }
       }
       fputs(LIBXS_TERM_ASCII != mode ? "\033[0m\n" : "\n", out);
