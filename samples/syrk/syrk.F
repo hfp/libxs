@@ -16,19 +16,38 @@
      &    libxs_matdiff_t, libxs_matdiff, libxs_matdiff_clear,          &
      &    libxs_timer_tick, libxs_timer_duration,                       &
      &    libxs_init, libxs_finalize,                                   &
-     &    C_LOC, C_PTR, C_NULL_PTR, C_INT
+     &    C_LOC
         USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: OUTPUT_UNIT
 #if defined(__MPI)
-        USE :: LIBXS_JIT, ONLY: libxs_pdist_t
+        USE :: LIBXS_JIT, ONLY: libxs_pdist_t, C_PTR, C_NULL_PTR, C_INT
 #endif
 !$      USE :: OMP_LIB, ONLY: omp_get_max_threads
+!$      USE :: LIBXS_JIT, ONLY: C_INT
         IMPLICIT NONE
 #if defined(__MPI)
         INCLUDE 'mpif.h'
 #endif
 
-        ! implicit interface: the compiler passes the hidden lengths
-        EXTERNAL :: DSYRK, DSYR2K
+        ! no BIND(C): the compiler passes the hidden lengths
+        INTERFACE
+          SUBROUTINE DSYRK(uplo, trans, n, k, alpha, a, lda,            &
+     &      beta, c, ldc)
+            IMPLICIT NONE
+            CHARACTER(1), INTENT(IN) :: uplo, trans
+            INTEGER, INTENT(IN) :: n, k, lda, ldc
+            DOUBLE PRECISION, INTENT(IN) :: alpha, beta, a(lda, *)
+            DOUBLE PRECISION, INTENT(INOUT) :: c(ldc, *)
+          END SUBROUTINE
+          SUBROUTINE DSYR2K(uplo, trans, n, k, alpha, a, lda, b, ldb,   &
+     &      beta, c, ldc)
+            IMPLICIT NONE
+            CHARACTER(1), INTENT(IN) :: uplo, trans
+            INTEGER, INTENT(IN) :: n, k, lda, ldb, ldc
+            DOUBLE PRECISION, INTENT(IN) :: alpha, beta,                &
+     &        a(lda, *), b(ldb, *)
+            DOUBLE PRECISION, INTENT(INOUT) :: c(ldc, *)
+          END SUBROUTINE
+        END INTERFACE
 
         INTEGER, PARAMETER :: T = KIND(0D0)
         ! seconds of a timed line unless nrepeat is given
@@ -129,7 +148,7 @@
 
         CALL RANDOM_NUMBER(a)
         CALL RANDOM_NUMBER(b)
-        at = TRANSPOSE(a)
+        at(:,:) = TRANSPOSE(a)
 
         IF (0 .EQ. libxs_syrk_dispatch(plan, LIBXS_DATATYPE_F64,        &
      &    'L', 'N', n, k, n, 0, n)                                      &
