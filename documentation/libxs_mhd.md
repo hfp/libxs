@@ -165,12 +165,14 @@ int libxs_term_write(FILE* stream,
 
 Print the same kind of image to a terminal (`stream`, NULL: stdout), scaled
 down to `info->columns` character cells per row (zero: 80), each the average of
-the pixels it covers. `info->mode` selects 24-bit color (`LIBXS_TERM_RGB24`,
-default) or 256 colors (`LIBXS_TERM_RGB256`), both with two pixels per cell, or
-plain characters (`LIBXS_TERM_ASCII`). `info->rewind` moves the cursor up by
-that many rows first, which overdraws the previous frame. Values are scaled as
-for `libxs_png_write`, over `info->range` if one is fixed; alpha is ignored.
-NULL for `info` takes the defaults. Returns the number of rows printed (to
+the pixels it covers. An image narrower than that is not scaled up: one cell
+per pixel. `info->mode` selects 24-bit color (`LIBXS_TERM_RGB24`, default) or
+256 colors (`LIBXS_TERM_RGB256`), both with two pixels per cell, or plain
+characters (`LIBXS_TERM_ASCII`). `info->rewind` moves the cursor up by that
+many rows first, which overdraws the previous frame (not in ASCII mode, which
+prints no escape sequences). Values are scaled as for `libxs_png_write`, over
+`info->range` if one is fixed; alpha is ignored, and a non-finite value shows
+as the low end of the range. NULL for `info` takes the defaults. Returns the number of rows printed (to
 rewind the next frame), or a negative value on failure.
 
 From Fortran (`USE libxs`), the generic `libxs_term_write` prints to stdout. It

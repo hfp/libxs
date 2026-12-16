@@ -87,9 +87,9 @@ LIBXS_EXTERN_C typedef enum libxs_term_mode_t {
 
 /** Optional parameters for libxs_term_write; zero-initialized, the defaults apply. */
 LIBXS_EXTERN_C typedef struct libxs_term_info_t {
-  /** Character cells per row of output (zero: 80), at most one per pixel. */
+  /** Character cells per row of output (zero or negative: 80), at most one per pixel. */
   int columns;
-  /** Rows to move the cursor up first, e.g., what the previous call returned (overdraw). */
+  /** Rows to move the cursor up first, e.g., what the previous call returned (overdraw); not in ASCII mode. */
   int rewind;
   libxs_term_mode_t mode;
   /** Value range as for libxs_mhd_write_info_t (zero-initialized: found in the data). */
@@ -232,8 +232,10 @@ LIBXS_API int libxs_png_write(
 
 /**
  * Print a two-dimensional image to a terminal (stream), scaled down to the given
- * columns, every cell the average of the pixels it covers. Channels and types are
- * taken as for libxs_png_write: 1 (grayscale), 3 (RGB), or 4 (RGBA, alpha ignored).
+ * columns, every cell the average of the pixels it covers. An image narrower than
+ * the columns is not scaled up: one cell per pixel (full resolution). Channels and
+ * types are taken as for libxs_png_write: 1 (grayscale), 3 (RGB), or 4 (RGBA, alpha
+ * ignored); a non-finite value shows as the low end of the range.
  * Returns the number of rows printed (to rewind the next frame), negative on failure.
  */
 LIBXS_API int libxs_term_write(

@@ -1211,7 +1211,7 @@ LIBXS_API_INLINE double internal_libxs_mhd_value(const void* data, libxs_data_t 
 }
 
 
-/* Average color (0 to 255 per channel) of the pixels [x0, x1) x [y0, y1). */
+/* Average color (0 to 255 per channel) of the pixels [x0, x1) x [y0, y1); a non-finite value counts as lo. */
 LIBXS_API_INLINE void internal_libxs_term_average(int rgb[3], const unsigned char* data, size_t stride,
   size_t ncomponents, libxs_data_t type, size_t x0, size_t x1, size_t y0, size_t y1, double lo, double hi)
 {
@@ -1224,7 +1224,8 @@ LIBXS_API_INLINE void internal_libxs_term_average(int rgb[3], const unsigned cha
       const unsigned char* const pixel = data + y * stride + x * ncomponents * typesize;
       for (c = 0; c < 3; ++c) {
         const size_t k = (3 <= ncomponents ? c : 0);
-        sum[c] += internal_libxs_mhd_value(pixel + k * typesize, type);
+        const double v = internal_libxs_mhd_value(pixel + k * typesize, type);
+        sum[c] += (LIBXS_NOTNAN(v - v) ? v : lo);
       }
     }
   }
@@ -1250,33 +1251,45 @@ LIBXS_API int libxs_term_write(FILE* stream, const size_t size[], const size_t p
     const size_t request = (size_t)(NULL != info && 0 < info->columns ? info->columns : 80);
     const size_t cols = LIBXS_MIN(request, width);
     const size_t rows = LIBXS_MAX((size_t)((double)height * cols / width / 2 + 0.5), 1);
+    /* an odd height at full resolution leaves the last half-cell blank */
+    const size_t halves = LIBXS_MIN(2 * rows, height);
+    int found = 0;
     double lo = 0, hi = 255;
     size_t r, c, k, y;
     if (NULL != info && info->range[0] < info->range[1]) {
       lo = info->range[0];
       hi = info->range[1];
     }
-    else if (LIBXS_DATATYPE_U8 != type) { /* scan the data, all channels alike */
+    else if (LIBXS_DATATYPE_U8 != type) { /* scan the data: color channels alike, finite values */
       for (y = 0; y < height; ++y) {
         const unsigned char* const row = (const unsigned char*)data + y * stride;
         for (c = 0; c < width * ncomponents; ++c) {
           const double v = internal_libxs_mhd_value(row + c * typesize, type);
-          if (0 == y && 0 == c) lo = hi = v;
-          else if (v < lo) lo = v;
-          else if (hi < v) hi = v;
+          if (3 != c % ncomponents && LIBXS_NOTNAN(v - v)) {
+            if (0 == found) { lo = hi = v; found = 1; }
+            else if (v < lo) lo = v;
+            else if (hi < v) hi = v;
+          }
         }
       }
     }
-    if (NULL != info && 0 < info->rewind) fprintf(out, "\033[%iA", info->rewind);
+    /* a log (ASCII) cannot be overdrawn: no escape sequence */
+    if (NULL != info && 0 < info->rewind && LIBXS_TERM_ASCII != mode) {
+      fprintf(out, "\033[%iA", info->rewind);
+    }
     for (r = 0; r < rows; ++r) {
       for (c = 0; c < cols; ++c) {
         const size_t x0 = c * width / cols, x1 = LIBXS_MAX((c + 1) * width / cols, x0 + 1);
+        const int blank = (halves <= 2 * r + 1); /* lower half beyond the image */
         int rgb[2][3];
         for (k = 0; k < 2; ++k) { /* upper and lower half of the cell */
-          const size_t y0 = LIBXS_MIN((2 * r + k) * height / (2 * rows), height - 1);
-          const size_t y1 = LIBXS_MAX((2 * r + k + 1) * height / (2 * rows), y0 + 1);
-          internal_libxs_term_average(rgb[k], (const unsigned char*)data, stride, ncomponents, type,
-            x0, x1, y0, y1, lo, hi);
+          if (0 == k || 0 == blank) {
+            const size_t y0 = LIBXS_MIN((2 * r + k) * height / halves, height - 1);
+            const size_t y1 = LIBXS_MAX((2 * r + k + 1) * height / halves, y0 + 1);
+            internal_libxs_term_average(rgb[k], (const unsigned char*)data, stride, ncomponents, type,
+              x0, x1, y0, y1, lo, hi);
+          }
+          else memcpy(rgb[k], rgb[0], sizeof(rgb[0])); /* luma of the upper half alone */
         }
         if (LIBXS_TERM_ASCII == mode) {
           const int luma = (299 * (rgb[0][0] + rgb[1][0]) + 587 * (rgb[0][1] + rgb[1][1])
@@ -1285,7 +1298,7 @@ LIBXS_API int libxs_term_write(FILE* stream, const size_t size[], const size_t p
         }
         else if (LIBXS_TERM_RGB256 == mode) {
           int code[2];
-          for (k = 0; k < 2; ++k) {
+          for (k = 0; k < 2; ++k) { /* the code of a blank half goes unused */
             const int* const v = rgb[k];
             const int vmin = LIBXS_MIN(LIBXS_MIN(v[0], v[1]), v[2]), vmax = LIBXS_MAX(LIBXS_MAX(v[0], v[1]), v[2]);
             if (vmax - vmin < 10 && 8 <= vmin && vmax <= 238) { /* gray ramp: 8 + 10 i */
@@ -1293,11 +1306,15 @@ LIBXS_API int libxs_term_write(FILE* stream, const size_t size[], const size_t p
             }
             else code[k] = 16 + 36 * ((v[0] * 5 + 127) / 255) + 6 * ((v[1] * 5 + 127) / 255) + (v[2] * 5 + 127) / 255;
           }
-          fprintf(out, "\033[38;5;%im\033[48;5;%im\342\226\200", code[0], code[1]);
+          if (0 == blank) fprintf(out, "\033[38;5;%im\033[48;5;%im\342\226\200", code[0], code[1]);
+          else fprintf(out, "\033[38;5;%im\033[49m\342\226\200", code[0]);
         }
-        else {
+        else if (0 == blank) {
           fprintf(out, "\033[38;2;%i;%i;%im\033[48;2;%i;%i;%im\342\226\200", rgb[0][0], rgb[0][1], rgb[0][2],
             rgb[1][0], rgb[1][1], rgb[1][2]);
+        }
+        else { /* default background */
+          fprintf(out, "\033[38;2;%i;%i;%im\033[49m\342\226\200", rgb[0][0], rgb[0][1], rgb[0][2]);
         }
       }
       fputs(LIBXS_TERM_ASCII != mode ? "\033[0m\n" : "\n", out);

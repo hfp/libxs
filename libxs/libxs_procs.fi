@@ -1713,9 +1713,10 @@
         END FUNCTION
 
         !> Print to stdout (see libxs_term_write).
-        FUNCTION internal_term_write_ptr(data, datatype, shape,         &
-     &  ncomponents, columns, rewind, mode, range) RESULT(rows)
+        FUNCTION internal_term_write_ptr(data, nelems, datatype,        &
+     &  shape, ncomponents, columns, rewind, mode, range) RESULT(rows)
           TYPE(C_PTR), INTENT(IN) :: data
+          INTEGER(C_SIZE_T), INTENT(IN) :: nelems
           INTEGER(C_INT), INTENT(IN) :: datatype
           INTEGER, INTENT(IN) :: shape(:)
           INTEGER, INTENT(IN), OPTIONAL :: ncomponents, columns
@@ -1730,12 +1731,16 @@
             extent = INT(shape, KIND=C_SIZE_T)
             nc = 1
             IF (PRESENT(ncomponents)) nc = INT(ncomponents, C_SIZE_T)
-            IF (PRESENT(columns)) info%columns = INT(columns, C_INT)
-            IF (PRESENT(rewind)) info%rewind = INT(rewind, C_INT)
-            IF (PRESENT(mode)) info%mode = INT(mode, C_INT)
-            IF (PRESENT(range)) info%range = range
-            rows = internal_term_write(C_NULL_PTR, C_LOC(extent),       &
-     &        C_NULL_PTR, nc, datatype, data, C_LOC(info))
+            ! the C side reads width x height x channels elements
+            IF (extent(1) * extent(2) * nc .LE. nelems) THEN
+              IF (PRESENT(columns)) info%columns = INT(columns, C_INT)
+              IF (PRESENT(rewind)) info%rewind = INT(rewind, C_INT)
+              IF (PRESENT(mode)) info%mode = INT(mode, C_INT)
+              IF (PRESENT(range)) info%range = range
+              rows = internal_term_write(C_NULL_PTR,                    &
+     &          C_LOC(extent), C_NULL_PTR, nc, datatype, data,          &
+     &          C_LOC(info))
+            END IF
           END IF
         END FUNCTION
 
@@ -1750,6 +1755,7 @@
           REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: range(2)
           INTEGER(C_INT) :: rows
           rows = internal_term_write_ptr(C_LOC(data),                   &
+     &      SIZE(data, KIND=C_SIZE_T),                                  &
      &      LIBXS_DATATYPE_F64, shape, ncomponents, columns,            &
      &      rewind, mode, range)
         END FUNCTION
@@ -1765,6 +1771,7 @@
           REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: range(2)
           INTEGER(C_INT) :: rows
           rows = internal_term_write_ptr(C_LOC(data),                   &
+     &      SIZE(data, KIND=C_SIZE_T),                                  &
      &      LIBXS_DATATYPE_F32, shape, ncomponents, columns,            &
      &      rewind, mode, range)
         END FUNCTION
@@ -1780,6 +1787,7 @@
           REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: range(2)
           INTEGER(C_INT) :: rows
           rows = internal_term_write_ptr(C_LOC(data),                   &
+     &      SIZE(data, KIND=C_SIZE_T),                                  &
      &      LIBXS_DATATYPE_I32, shape, ncomponents, columns,            &
      &      rewind, mode, range)
         END FUNCTION
@@ -1795,6 +1803,7 @@
           REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: range(2)
           INTEGER(C_INT) :: rows
           rows = internal_term_write_ptr(C_LOC(data),                   &
+     &      SIZE(data, KIND=C_SIZE_T),                                  &
      &      LIBXS_DATATYPE_I64, shape, ncomponents, columns,            &
      &      rewind, mode, range)
         END FUNCTION

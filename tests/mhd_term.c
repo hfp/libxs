@@ -77,6 +77,38 @@ int main(void)
   if (EXIT_SUCCESS == result) {
     result = check("rgb256", out, "\033[38;5;196m\033[48;5;21m\342\226\200\033[38;5;46m\033[48;5;231m\342\226\200\033[0m\n");
   }
+  if (EXIT_SUCCESS == result) { /* odd height at full resolution: the last half-cell is blank */
+    static const unsigned char column[] = { 255, 0, 255 };
+    const size_t shape[] = { 1, 3 }, pixel[] = { 1, 1 };
+    info.columns = 4;
+    info.rewind = 3; /* ASCII mode prints no escape sequence */
+    info.mode = LIBXS_TERM_ASCII;
+    if (2 != print(out, sizeof(out), shape, 1, LIBXS_DATATYPE_U8, column, &info)) result = EXIT_FAILURE;
+    if (EXIT_SUCCESS == result) result = check("ascii (odd height)", out, "=\n@\n");
+    info.rewind = 0;
+    info.mode = LIBXS_TERM_RGB24;
+    if (EXIT_SUCCESS == result && 1 != print(out, sizeof(out), pixel, 3, LIBXS_DATATYPE_U8, rgb, &info)) {
+      result = EXIT_FAILURE;
+    }
+    if (EXIT_SUCCESS == result) result = check("rgb24 (odd height)", out, "\033[38;2;255;0;0m\033[49m\342\226\200\033[0m\n");
+  }
+  if (EXIT_SUCCESS == result) { /* alpha does not widen the range found in the data */
+    static const float rgba[] = { 0, 0, 0, 1, 0.5f, 0.5f, 0.5f, 1 };
+    const size_t shape[] = { 1, 2 };
+    if (1 != print(out, sizeof(out), shape, 4, LIBXS_DATATYPE_F32, rgba, &info)) result = EXIT_FAILURE;
+    if (EXIT_SUCCESS == result) {
+      result = check("rgba (range)", out, "\033[38;2;0;0;0m\033[48;2;255;255;255m\342\226\200\033[0m\n");
+    }
+  }
+  if (EXIT_SUCCESS == result) { /* a non-finite value shows as the low end of the range */
+    volatile float zero = 0;
+    float values[4];
+    const size_t shape[] = { 1, 4 };
+    values[0] = zero / zero; values[1] = 0; values[2] = 1; values[3] = 1 / zero;
+    info.mode = LIBXS_TERM_ASCII;
+    if (2 != print(out, sizeof(out), shape, 1, LIBXS_DATATYPE_F32, values, &info)) result = EXIT_FAILURE;
+    if (EXIT_SUCCESS == result) result = check("ascii (non-finite)", out, " \n=\n");
+  }
   /* two channels are not an image */
   if (EXIT_SUCCESS == result && 0 <= print(out, sizeof(out), cshape, 2, LIBXS_DATATYPE_U8, rgb, NULL)) {
     result = EXIT_FAILURE;
