@@ -1633,10 +1633,11 @@
         END FUNCTION
 
         !> Write a PNG file (see libxs_png_write).
-        FUNCTION internal_png_write_ptr(filename, data, datatype,       &
-     &  shape, range) RESULT(status)
+        FUNCTION internal_png_write_ptr(filename, data, nelems,         &
+     &  datatype, shape, range) RESULT(status)
           CHARACTER(LEN=*), INTENT(IN) :: filename
           TYPE(C_PTR), INTENT(IN) :: data
+          INTEGER(C_SIZE_T), INTENT(IN) :: nelems
           INTEGER(C_INT), INTENT(IN) :: datatype
           INTEGER, INTENT(IN) :: shape(:)
           REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: range(2)
@@ -1646,17 +1647,20 @@
           status = 1
           IF (2 .EQ. SIZE(shape)) THEN
             extent = INT(shape, KIND=C_SIZE_T)
-            wrinfo%handler_info = C_NULL_PTR
-            wrinfo%handler = C_NULL_FUNPTR
-            wrinfo%handler_context = C_NULL_PTR
-            wrinfo%extension_header = C_NULL_PTR
-            wrinfo%extension = C_NULL_PTR
-            wrinfo%extension_size = 0
-            wrinfo%range = 0
-            IF (PRESENT(range)) wrinfo%range = range
-            status = internal_png_write(TRIM(filename) // C_NULL_CHAR,  &
-     &        C_LOC(extent), C_NULL_PTR, 1_C_SIZE_T, datatype, data,    &
-     &        C_LOC(wrinfo))
+            ! the C side reads width x height elements
+            IF (extent(1) * extent(2) .LE. nelems) THEN
+              wrinfo%handler_info = C_NULL_PTR
+              wrinfo%handler = C_NULL_FUNPTR
+              wrinfo%handler_context = C_NULL_PTR
+              wrinfo%extension_header = C_NULL_PTR
+              wrinfo%extension = C_NULL_PTR
+              wrinfo%extension_size = 0
+              wrinfo%range = 0
+              IF (PRESENT(range)) wrinfo%range = range
+              status = internal_png_write(TRIM(filename)                &
+     &          // C_NULL_CHAR, C_LOC(extent), C_NULL_PTR,              &
+     &          1_C_SIZE_T, datatype, data, C_LOC(wrinfo))
+            END IF
           END IF
         END FUNCTION
 
@@ -1670,6 +1674,7 @@
           REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: range(2)
           INTEGER(C_INT) :: status
           status = internal_png_write_ptr(filename, C_LOC(data),        &
+     &      SIZE(data, KIND=C_SIZE_T),                                  &
      &      LIBXS_DATATYPE_F64, shape, range)
         END FUNCTION
 
@@ -1683,6 +1688,7 @@
           REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: range(2)
           INTEGER(C_INT) :: status
           status = internal_png_write_ptr(filename, C_LOC(data),        &
+     &      SIZE(data, KIND=C_SIZE_T),                                  &
      &      LIBXS_DATATYPE_F32, shape, range)
         END FUNCTION
 
@@ -1696,6 +1702,7 @@
           REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: range(2)
           INTEGER(C_INT) :: status
           status = internal_png_write_ptr(filename, C_LOC(data),        &
+     &      SIZE(data, KIND=C_SIZE_T),                                  &
      &      LIBXS_DATATYPE_I32, shape, range)
         END FUNCTION
 
@@ -1709,6 +1716,7 @@
           REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: range(2)
           INTEGER(C_INT) :: status
           status = internal_png_write_ptr(filename, C_LOC(data),        &
+     &      SIZE(data, KIND=C_SIZE_T),                                  &
      &      LIBXS_DATATYPE_I64, shape, range)
         END FUNCTION
 
