@@ -1541,10 +1541,11 @@
         END SUBROUTINE
 
         !> Write an MHD file (see libxs_mhd_write).
-        FUNCTION internal_mhd_write_ptr(filename, data, datatype,       &
-     &  shape, extension) RESULT(status)
+        FUNCTION internal_mhd_write_ptr(filename, data, nelems,         &
+     &  datatype, shape, extension) RESULT(status)
           CHARACTER(LEN=*), INTENT(IN) :: filename
           TYPE(C_PTR), INTENT(IN) :: data
+          INTEGER(C_SIZE_T), INTENT(IN) :: nelems
           INTEGER(C_INT), INTENT(IN) :: datatype
           INTEGER, INTENT(IN) :: shape(:)
           INTEGER(C_INT8_T), INTENT(IN), CONTIGUOUS, TARGET,            &
@@ -1571,9 +1572,13 @@
               wrinfo%extension_size = SIZE(extension, KIND=C_SIZE_T)
             END IF
           END IF
-          status = internal_mhd_write(TRIM(filename) // C_NULL_CHAR,    &
-     &      C_NULL_PTR, C_LOC(extent), C_NULL_PTR, info, data,          &
-     &      C_LOC(wrinfo))
+          status = 1
+          ! the C side reads the product of the extents
+          IF (PRODUCT(extent) .LE. nelems) THEN
+            status = internal_mhd_write(TRIM(filename)                  &
+     &        // C_NULL_CHAR, C_NULL_PTR, C_LOC(extent), C_NULL_PTR,    &
+     &        info, data, C_LOC(wrinfo))
+          END IF
         END FUNCTION
 
         !> Write an array as MHD file (libxs_mhd_write).
@@ -1587,6 +1592,7 @@
      &      OPTIONAL :: extension(:)
           INTEGER(C_INT) :: status
           status = internal_mhd_write_ptr(filename, C_LOC(data),        &
+     &      SIZE(data, KIND=C_SIZE_T),                                  &
      &      LIBXS_DATATYPE_F64, shape, extension)
         END FUNCTION
 
@@ -1601,6 +1607,7 @@
      &      OPTIONAL :: extension(:)
           INTEGER(C_INT) :: status
           status = internal_mhd_write_ptr(filename, C_LOC(data),        &
+     &      SIZE(data, KIND=C_SIZE_T),                                  &
      &      LIBXS_DATATYPE_F32, shape, extension)
         END FUNCTION
 
@@ -1615,6 +1622,7 @@
      &      OPTIONAL :: extension(:)
           INTEGER(C_INT) :: status
           status = internal_mhd_write_ptr(filename, C_LOC(data),        &
+     &      SIZE(data, KIND=C_SIZE_T),                                  &
      &      LIBXS_DATATYPE_I32, shape, extension)
         END FUNCTION
 
@@ -1629,6 +1637,7 @@
      &      OPTIONAL :: extension(:)
           INTEGER(C_INT) :: status
           status = internal_mhd_write_ptr(filename, C_LOC(data),        &
+     &      SIZE(data, KIND=C_SIZE_T),                                  &
      &      LIBXS_DATATYPE_I64, shape, extension)
         END FUNCTION
 
