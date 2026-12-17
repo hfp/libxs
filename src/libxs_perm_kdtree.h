@@ -442,6 +442,93 @@ LIBXS_API int libxs_kdtree_descend(const libxs_kdtree_node_t nodes[], const doub
 }
 
 
+LIBXS_API int libxs_kdtree_bvh(int node[], float nodebox[], int items[], int* nnodes,
+  const float box[], int n, int leaf)
+{
+  int result = ((NULL != nnodes && 0 <= n && (0 == n || (NULL != node && NULL != nodebox && NULL != items
+    && NULL != box))) ? EXIT_SUCCESS : EXIT_FAILURE);
+  int pool_pts = 0, pool_work = 0, pool_tree = 0, nn = 0, i, j;
+  double* const pts = ((EXIT_SUCCESS == result && 0 < n)
+    ? (double*)internal_libxs_scratch_malloc(sizeof(double) * 3 * n, &pool_pts) : NULL);
+  int* const work = ((EXIT_SUCCESS == result && 0 < n)
+    ? (int*)internal_libxs_scratch_malloc(sizeof(int) * (3 * (size_t)n + 1), &pool_work) : NULL);
+  libxs_kdtree_node_t* const tree = ((EXIT_SUCCESS == result && 0 < n)
+    ? (libxs_kdtree_node_t*)internal_libxs_scratch_malloc(sizeof(libxs_kdtree_node_t) * (2 * (size_t)n - 1), &pool_tree)
+    : NULL);
+  if (EXIT_SUCCESS == result && 0 < n && (NULL == pts || NULL == work || NULL == tree)) result = EXIT_FAILURE;
+  if (EXIT_SUCCESS == result && 0 < n) {
+    int *const idx = work, *const assign = work + n, *const start = work + 2 * n, nleaves;
+    libxs_kdtree_config_t config;
+    for (i = 0; i < n; ++i) { /* centers of the boxes */
+      for (j = 0; j < 3; ++j) pts[3 * i + j] = 0.5 * ((double)box[6 * i + j] + box[6 * i + 3 + j]);
+      idx[i] = i;
+    }
+    memset(&config, 0, sizeof(config));
+    config.split = libxs_kdtree_split_middle;
+    config.nodes = tree;
+    config.min_leaf = leaf;
+    nleaves = libxs_kdtree_partition(pts, idx, n, 3, 3, assign, &config);
+    nn = 2 * nleaves - 1;
+    memset(start, 0, sizeof(int) * (nleaves + 1)); /* boxes grouped by leaf */
+    for (i = 0; i < n; ++i) ++start[assign[i] + 1];
+    for (i = 0; i < nleaves; ++i) start[i + 1] += start[i];
+    for (i = 0; i < n; ++i) items[start[assign[i]]++] = i;
+    for (i = nleaves; 0 < i; --i) start[i] = start[i - 1]; /* filling advanced each start to the next leaf's */
+    start[0] = 0;
+    for (j = 0; j < 8; ++j) node[j] = -1; /* root: nothing after it */
+    for (i = 0; i < nn; ++i) { /* preorder: the nodes after a node's subtree are known before its children's */
+      int* const x = node + LIBXS_KDTREE_BVH * i;
+      if (0 <= tree[i].dim) { /* left child next, the right one at next */
+        const int left = i + 1, right = tree[i].next;
+        for (j = 0; j < 8; ++j) { /* a ray of negative direction along the axis enters the right child first */
+          const int nearer = (((j >> tree[i].dim) & 1) ? right : left), farther = (left + right) - nearer;
+          node[LIBXS_KDTREE_BVH * nearer + j] = farther;
+          node[LIBXS_KDTREE_BVH * farther + j] = x[j];
+        }
+        x[8] = x[9] = 0;
+        x[10] = tree[i].dim;
+        x[11] = right;
+      }
+      else {
+        x[8] = start[tree[i].next];
+        x[9] = start[tree[i].next + 1] - start[tree[i].next];
+        x[10] = x[11] = -1;
+      }
+    }
+    for (i = nn - 1; 0 <= i; --i) { /* boxes bottom-up: children follow their parent */
+      float* const b = nodebox + 6 * i;
+      const int* const x = node + LIBXS_KDTREE_BVH * i;
+      if (0 <= tree[i].dim) {
+        const float *const l = b + 6, *const r = nodebox + 6 * tree[i].next;
+        for (j = 0; j < 3; ++j) {
+          b[j] = LIBXS_MIN(l[j], r[j]);
+          b[3 + j] = LIBXS_MAX(l[3 + j], r[3 + j]);
+        }
+      }
+      else {
+        int k;
+        for (j = 0; j < 3; ++j) {
+          b[j] = box[6 * items[x[8]] + j];
+          b[3 + j] = box[6 * items[x[8]] + 3 + j];
+        }
+        for (k = x[8] + 1; k < x[8] + x[9]; ++k) {
+          const float* const a = box + 6 * items[k];
+          for (j = 0; j < 3; ++j) {
+            b[j] = LIBXS_MIN(b[j], a[j]);
+            b[3 + j] = LIBXS_MAX(b[3 + j], a[3 + j]);
+          }
+        }
+      }
+    }
+  }
+  internal_libxs_scratch_free(tree, pool_tree);
+  internal_libxs_scratch_free(work, pool_work);
+  internal_libxs_scratch_free(pts, pool_pts);
+  if (NULL != nnodes) *nnodes = (EXIT_SUCCESS == result ? nn : 0);
+  return result;
+}
+
+
 LIBXS_API_INLINE int internal_libxs_kdtree_find(
   const internal_libxs_kdtree_ctx_t* ctx,
   int lo, int hi, int depth, double best_d2, int best_idx)

@@ -19,6 +19,8 @@
 #define LIBXS_UNSHUFFLE_INDEX(J, N, CINV, B) \
   ((size_t)(CINV) * (((size_t)(N) - 1 - (size_t)(B) % (size_t)(N) \
     + (size_t)(N) - (size_t)(J)) % (size_t)(N)) % (size_t)(N))
+/** ints per node of a tree of boxes (libxs_kdtree_bvh) */
+#define LIBXS_KDTREE_BVH 12
 
 
 /** Sorting method for libxs_sort_smooth. */
@@ -308,6 +310,22 @@ LIBXS_API int libxs_kdtree_partition(
  * does not lead forward (no tree of partition).
  */
 LIBXS_API int libxs_kdtree_descend(const libxs_kdtree_node_t nodes[], const double point[]);
+
+/**
+ * Tree of bounding boxes for a ray to walk without a stack, nearest first: n
+ * boxes (6 floats each: least x, y, z, then largest x, y, z) split by their
+ * centers at the middle of the largest extent (libxs_kdtree_split_middle) down
+ * to leaves of at most leaf boxes (unless they coincide). Writes nnodes nodes
+ * (at most 2n - 1) in preorder, the root first: LIBXS_KDTREE_BVH ints each in
+ * node, i.e., for each octant of ray directions (signs of x, y, z as bits 0, 1,
+ * 2) the node after its subtree (-1: none), the first and the number of its
+ * items (0: a split), the axis of the split and the right child (-1: leaf).
+ * For each octant, the child nearer along the axis follows its parent. Each
+ * node's box is in nodebox (6 floats), and items holds the boxes' indices
+ * grouped by leaf (n ints).
+ */
+LIBXS_API int libxs_kdtree_bvh(int node[], float nodebox[], int items[], int* nnodes,
+  const float box[], int n, int leaf);
 
 /**
  * Find the nearest point to query[0..ndims-1] within squared Euclidean

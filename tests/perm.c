@@ -411,6 +411,84 @@ static int visit_check(const double* pts, int* idx, int n, int ndims, int tdims,
 }
 
 
+/* Where a ray (inverse direction) enters a box, or a negative value where it misses. */
+static double bvh_enter(const float box[6], const double eye[3], const double inv[3])
+{
+  double t0 = 0, t1 = 1E30;
+  int k;
+  for (k = 0; k < 3; ++k) {
+    const double a = (box[k] - eye[k]) * inv[k], b = (box[3 + k] - eye[k]) * inv[k];
+    t0 = LIBXS_MAX(t0, LIBXS_MIN(a, b));
+    t1 = LIBXS_MIN(t1, LIBXS_MAX(a, b));
+  }
+  return (t0 <= t1 ? t0 : -1);
+}
+
+
+/* Tree of boxes (libxs_kdtree_bvh): each box once, leaves small, and a walk without a stack meets every box a ray hits. */
+static int bvh_check(int n, int leaf, unsigned int seed)
+{
+  float* const box = (float*)malloc(sizeof(float) * 6 * n);
+  float* const nodebox = (float*)malloc(sizeof(float) * 6 * (2 * n - 1));
+  int* const node = (int*)malloc(sizeof(int) * LIBXS_KDTREE_BVH * (2 * n - 1));
+  int* const items = (int*)malloc(sizeof(int) * n);
+  int* const seen = (int*)malloc(sizeof(int) * n);
+  int result = ((NULL != box && NULL != nodebox && NULL != node && NULL != items && NULL != seen) ? 0 : 1);
+  int nnodes = 0, i, j, r;
+  srand(seed);
+  for (i = 0; i < n && 0 == result; ++i) { /* boxes of random place and size, a few coincide */
+    for (j = 0; j < 3; ++j) {
+      const float c = (float)rand() / RAND_MAX, e = 0.05f * (float)rand() / RAND_MAX;
+      box[6 * i + j] = (0 < i && 0 == i % 17) ? box[6 * (i - 1) + j] : (c - e);
+      box[6 * i + 3 + j] = (0 < i && 0 == i % 17) ? box[6 * (i - 1) + 3 + j] : (c + e);
+    }
+  }
+  if (0 == result && EXIT_SUCCESS != libxs_kdtree_bvh(node, nodebox, items, &nnodes, box, n, leaf)) result = 1;
+  if (0 == result && (1 > nnodes || 2 * n - 1 < nnodes)) result = 2;
+  for (i = 0; i < n && 0 == result; ++i) seen[i] = 0;
+  for (i = 0; i < nnodes && 0 == result; ++i) { /* every box in one leaf */
+    const int* const x = node + LIBXS_KDTREE_BVH * i;
+    for (j = x[8]; j < x[8] + x[9] && 0 == result; ++j) {
+      if (0 <= items[j] && items[j] < n) ++seen[items[j]];
+      else result = 3;
+    }
+  }
+  for (i = 0; i < n && 0 == result; ++i) if (1 != seen[i]) result = 4;
+  for (r = 0; r < 200 && 0 == result; ++r) { /* rays from outside towards random points, all octants */
+    double eye[3], dir[3], inv[3];
+    int octant = 0, nd, k;
+    for (j = 0; j < 3; ++j) {
+      eye[j] = 2.0 * rand() / RAND_MAX - 0.5;
+      dir[j] = (double)rand() / RAND_MAX - eye[j];
+      if (0 == dir[j]) dir[j] = 1E-9;
+      inv[j] = 1 / dir[j];
+      if (0 > dir[j]) octant |= 1 << j;
+    }
+    for (i = 0; i < n; ++i) seen[i] = 0;
+    for (nd = 0; 0 <= nd;) { /* the walk */
+      const int* const x = node + LIBXS_KDTREE_BVH * nd;
+      if (0 <= bvh_enter(nodebox + 6 * nd, eye, inv)) {
+        if (0 < x[9]) {
+          for (k = x[8]; k < x[8] + x[9]; ++k) seen[items[k]] = 1;
+          nd = x[octant];
+        }
+        else nd = (((octant >> x[10]) & 1) ? x[11] : (nd + 1));
+      }
+      else nd = x[octant];
+    }
+    for (i = 0; i < n && 0 == result; ++i) { /* every box the ray enters was met */
+      if (0 <= bvh_enter(box + 6 * i, eye, inv) && 0 == seen[i]) result = 5;
+    }
+  }
+  free(box);
+  free(nodebox);
+  free(node);
+  free(items);
+  free(seen);
+  return result;
+}
+
+
 /* Splits at the middle position along axis 0 (no reordering) and records the leaves passed in:
  * seen[0] calls, seen[1] the last count, seen[2] decreases. */
 static int split_count(int* dim, int* pos, double* threshold, const double* pts, int* idx,
@@ -1040,6 +1118,23 @@ int main(void)
     h2 = libxs_kdtree2d_nearest(pts, idx, used, 3, 0.0, 0.0, 1.0);
     if (h2 != 1) {
       FPRINTF(stderr, "ERROR line #%i: kdtree2d used h2=%d\n", __LINE__, h2);
+      exit(EXIT_FAILURE);
+    }
+  }
+  /* kdtree_bvh: tree of boxes walked without a stack */
+  { const int leaves[] = {1, 4, 9}, sizes[] = {1, 2, 37, 500};
+    int i, j, check;
+    for (i = 0; i < 4; ++i) {
+      for (j = 0; j < 3; ++j) {
+        check = bvh_check(sizes[i], leaves[j], 25u + (unsigned int)i);
+        if (0 != check) {
+          FPRINTF(stderr, "ERROR line #%i: kdtree_bvh n=%i leaf=%i failed (%i)\n", __LINE__, sizes[i], leaves[j], check);
+          exit(EXIT_FAILURE);
+        }
+      }
+    }
+    if (EXIT_SUCCESS != libxs_kdtree_bvh(NULL, NULL, NULL, &i, NULL, 0, 4) || 0 != i) {
+      FPRINTF(stderr, "ERROR line #%i: kdtree_bvh of no boxes\n", __LINE__);
       exit(EXIT_FAILURE);
     }
   }

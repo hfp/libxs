@@ -299,6 +299,25 @@ logic as build, but produces cluster assignments instead of a
 query-tree index. As for build, idx must hold the identity on entry.
 
 ```C
+#define LIBXS_KDTREE_BVH 12
+int libxs_kdtree_bvh(int node[], float nodebox[], int items[], int* nnodes,
+  const float box[], int n, int leaf);
+```
+
+Tree of bounding boxes for rays (e.g., a ray caster on a GPU): n boxes
+of 6 floats (least x, y, z, then largest x, y, z) are split by their
+centers at the middle of the largest extent, down to leaves of at most
+`leaf` boxes. A ray walks it without a stack and nearest first: the
+nodes (at most 2n-1, `nnodes`) are in preorder, `LIBXS_KDTREE_BVH` ints
+each: for each octant of ray directions (signs of x, y, z as bits 0, 1,
+2) the node after its subtree (-1: none), the first and the number of
+its items (0: a split), the axis of the split and the right child (-1:
+leaf). For each octant, the child nearer along the axis follows its
+parent. `nodebox` holds each node's box, and `items` the boxes' indices
+grouped by leaf. LIBXSTREAM walks such a tree on the device
+(`libxstream_tree.h`).
+
+```C
 int libxs_kdtree_descend(const libxs_kdtree_node_t nodes[],
   const double point[]);
 ```
