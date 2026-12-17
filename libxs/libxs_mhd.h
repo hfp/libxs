@@ -84,14 +84,16 @@ LIBXS_EXTERN_C typedef enum libxs_term_mode_t {
   /** No escape sequences: one character of a gray ramp per cell, e.g., for a log. */
   LIBXS_TERM_ASCII,
   /** Sixel graphics: one pixel per image pixel (256 colors); rewind needs the cell height (LIBXS_TERM_CELL or asked). */
-  LIBXS_TERM_SIXEL
+  LIBXS_TERM_SIXEL,
+  /** Sixel if the terminal reports it (asked), otherwise 24-bit color; columns count cells. */
+  LIBXS_TERM_AUTO
 } libxs_term_mode_t;
 
 /** Optional parameters for libxs_term_write; zero-initialized, the defaults apply. */
 LIBXS_EXTERN_C typedef struct libxs_term_info_t {
   /**
    * Character cells per row of output (zero or negative: 80), at most one per pixel.
-   * Sixel: pixels (zero: all); ignored if LIBXS_TERM selects Sixel for another mode.
+   * Sixel: pixels (zero: all); ignored if Sixel is selected by LIBXS_TERM or LIBXS_TERM_AUTO.
    */
   int columns;
   /** Rows to move the cursor up first, e.g., what the previous call returned (overdraw); not for ASCII. */

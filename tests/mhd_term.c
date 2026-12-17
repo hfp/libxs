@@ -72,6 +72,15 @@ int main(void)
       "\033[38;2;255;0;0m\033[48;2;0;0;255m\342\226\200"
       "\033[38;2;0;255;0m\033[48;2;255;255;255m\342\226\200\033[0m\n");
   }
+  if (EXIT_SUCCESS == result) { /* auto: not a terminal (not asked), hence no Sixel but 24-bit color */
+    info.mode = LIBXS_TERM_AUTO;
+    if (1 != print(out, sizeof(out), cshape, 3, LIBXS_DATATYPE_U8, rgb, &info)) result = EXIT_FAILURE;
+  }
+  if (EXIT_SUCCESS == result) {
+    result = check("auto", out, "\033[3A"
+      "\033[38;2;255;0;0m\033[48;2;0;0;255m\342\226\200"
+      "\033[38;2;0;255;0m\033[48;2;255;255;255m\342\226\200\033[0m\n");
+  }
   if (EXIT_SUCCESS == result) {
     info.rewind = 0;
     info.mode = LIBXS_TERM_RGB256;
