@@ -272,8 +272,8 @@ LIBXS_API int libxs_bspline_bezier(double out[], int* nseg,
           double* const q = w + (size_t)j * dim;
           if (j > k - s) memcpy(q, q - dim, sizeof(double) * dim);
           else {
-            const double a = (t - u[j]) / (u[j + p] - u[j]);
-            for (c = 0; c < dim; ++c) q[c] = a * q[c] + (1 - a) * q[c - dim];
+            const double alpha = (t - u[j]) / (u[j + p] - u[j]);
+            for (c = 0; c < dim; ++c) q[c] = alpha * q[c] + (1 - alpha) * q[c - dim];
           }
         }
         memmove(u + k + 2, u + k + 1, sizeof(double) * (size - k - 1));
