@@ -239,5 +239,7 @@ after the other, concatenate to the encoding of the whole, e.g., chunks of
 3072 bytes give lines of 4096 characters.
 
 From Fortran (`USE libxs`), the generic `libxs_base64_encode` takes a string,
-or a contiguous array of `CHARACTER(C_CHAR)` or `INTEGER(C_INT8_T)`, and
-returns the encoding as an allocatable string.
+or a contiguous array of `CHARACTER(C_CHAR)` or `INTEGER(C_INT8_T)`. Given only
+the data, it returns the encoding as a string of exactly its length. Given a
+string `out` first, it returns the length of the encoding and fills `out` if it
+is long enough (blank-padded, untouched otherwise). LIBXS allocates nothing.

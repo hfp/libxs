@@ -577,60 +577,122 @@
      &      ps, batchsize, tid, ntasks)
         END SUBROUTINE
 
-        !> Base64 of nbytes at data (internal): the encoding, without a terminator.
-        FUNCTION internal_base64_encode(data, nbytes)
+        !> Base64 of m bytes at data into out(pos+1:), advancing pos.
+        SUBROUTINE internal_base64_piece(out, pos, data, m)
+          CHARACTER(LEN=*), INTENT(INOUT) :: out
+          INTEGER(C_SIZE_T), INTENT(INOUT) :: pos
           TYPE(C_PTR), INTENT(IN) :: data
-          INTEGER(C_SIZE_T), INTENT(IN) :: nbytes
-          CHARACTER(LEN=:), ALLOCATABLE :: internal_base64_encode
-          CHARACTER(C_CHAR), ALLOCATABLE, TARGET :: buffer(:)
+          INTEGER(C_SIZE_T), INTENT(IN) :: m
+          CHARACTER(C_CHAR), TARGET ::                                  &
+     &      buffer(4_C_SIZE_T * internal_base64_chunk / 3_C_SIZE_T     &
+     &      + 1_C_SIZE_T)
           INTEGER(C_SIZE_T) :: n, i
-          n = libxs_base64_encode_c(C_NULL_PTR, 0_C_SIZE_T,             &
-     &      data, nbytes)
-          ALLOCATE(buffer(n + 1))
           n = libxs_base64_encode_c(C_LOC(buffer),                      &
-     &      INT(SIZE(buffer), KIND=C_SIZE_T), data, nbytes)
-          ALLOCATE(CHARACTER(LEN=n) :: internal_base64_encode)
-          DO i = 1, n
-            internal_base64_encode(i:i) = buffer(i)
+     &      INT(SIZE(buffer), KIND=C_SIZE_T), data, m)
+          DO i = 1_C_SIZE_T, n
+            out(pos + i:pos + i) = buffer(i)
           END DO
-        END FUNCTION
+          pos = pos + n
+        END SUBROUTINE
 
-        !> Base64 of an array of characters.
-        FUNCTION libxs_base64_encode_char(data)
-          CHARACTER(C_CHAR), INTENT(IN), CONTIGUOUS,                    &
-     &      TARGET :: data(:)
-          CHARACTER(LEN=:), ALLOCATABLE :: libxs_base64_encode_char
-          IF (0 .LT. SIZE(data)) THEN
-            libxs_base64_encode_char = internal_base64_encode(          &
-     &        C_LOC(data), INT(SIZE(data), KIND=C_SIZE_T))
-          ELSE
-            libxs_base64_encode_char = ''
-          END IF
-        END FUNCTION
+        !> Base64 of nbytes characters into out(1:), piece by piece.
+        SUBROUTINE internal_base64_chars(out, data, nbytes)
+          CHARACTER(LEN=*), INTENT(INOUT) :: out
+          CHARACTER(C_CHAR), INTENT(IN), TARGET :: data(*)
+          INTEGER(C_SIZE_T), INTENT(IN) :: nbytes
+          INTEGER(C_SIZE_T) :: i, pos
+          pos = 0_C_SIZE_T
+          DO i = 1_C_SIZE_T, nbytes, internal_base64_chunk
+            CALL internal_base64_piece(out, pos, C_LOC(data(i)),        &
+     &        MIN(internal_base64_chunk, nbytes - i + 1_C_SIZE_T))
+          END DO
+        END SUBROUTINE
 
-        !> Base64 of an array of bytes.
-        FUNCTION libxs_base64_encode_i8(data)
-          INTEGER(C_INT8_T), INTENT(IN), CONTIGUOUS,                    &
-     &      TARGET :: data(:)
-          CHARACTER(LEN=:), ALLOCATABLE :: libxs_base64_encode_i8
-          IF (0 .LT. SIZE(data)) THEN
-            libxs_base64_encode_i8 = internal_base64_encode(            &
-     &        C_LOC(data), INT(SIZE(data), KIND=C_SIZE_T))
-          ELSE
-            libxs_base64_encode_i8 = ''
-          END IF
-        END FUNCTION
+        !> Base64 of nbytes bytes into out(1:), piece by piece.
+        SUBROUTINE internal_base64_bytes(out, data, nbytes)
+          CHARACTER(LEN=*), INTENT(INOUT) :: out
+          INTEGER(C_INT8_T), INTENT(IN), TARGET :: data(*)
+          INTEGER(C_SIZE_T), INTENT(IN) :: nbytes
+          INTEGER(C_SIZE_T) :: i, pos
+          pos = 0_C_SIZE_T
+          DO i = 1_C_SIZE_T, nbytes, internal_base64_chunk
+            CALL internal_base64_piece(out, pos, C_LOC(data(i)),        &
+     &        MIN(internal_base64_chunk, nbytes - i + 1_C_SIZE_T))
+          END DO
+        END SUBROUTINE
 
-        !> Base64 of a string (all of its characters).
+        !> Base64 of a string, as a string of the encoding's length.
         FUNCTION libxs_base64_encode_str(string)
           CHARACTER(LEN=*), INTENT(IN) :: string
-          CHARACTER(LEN=:), ALLOCATABLE :: libxs_base64_encode_str
-          CHARACTER(C_CHAR) :: chars(LEN(string))
-          INTEGER :: i
-          DO i = 1, LEN(string)
-            chars(i) = string(i:i)
-          END DO
-          libxs_base64_encode_str = libxs_base64_encode_char(chars)
+          CHARACTER(LEN=4 * ((LEN(string) + 2) / 3))                    &
+     &      :: libxs_base64_encode_str
+          CALL internal_base64_chars(libxs_base64_encode_str, string,   &
+     &      INT(LEN(string), KIND=C_SIZE_T))
+        END FUNCTION
+
+        !> Base64 of an array of characters,
+        !> as a string of the encoding's length.
+        FUNCTION libxs_base64_encode_char(data)
+          CHARACTER(C_CHAR), INTENT(IN), CONTIGUOUS :: data(:)
+          CHARACTER(LEN=4 * ((SIZE(data) + 2) / 3))                     &
+     &      :: libxs_base64_encode_char
+          CALL internal_base64_chars(libxs_base64_encode_char, data,    &
+     &      INT(SIZE(data), KIND=C_SIZE_T))
+        END FUNCTION
+
+        !> Base64 of an array of bytes,
+        !> as a string of the encoding's length.
+        FUNCTION libxs_base64_encode_i8(data)
+          INTEGER(C_INT8_T), INTENT(IN), CONTIGUOUS :: data(:)
+          CHARACTER(LEN=4 * ((SIZE(data) + 2) / 3))                     &
+     &      :: libxs_base64_encode_i8
+          CALL internal_base64_bytes(libxs_base64_encode_i8, data,      &
+     &      INT(SIZE(data), KIND=C_SIZE_T))
+        END FUNCTION
+
+        !> Base64 of a string into out if it fits
+        !> (blank-padded, untouched otherwise): length of the encoding.
+        FUNCTION libxs_base64_encode_str_out(out, string) RESULT(n)
+          CHARACTER(LEN=*), INTENT(INOUT) :: out
+          CHARACTER(LEN=*), INTENT(IN) :: string
+          INTEGER(C_SIZE_T) :: n
+          n = 4_C_SIZE_T * ((INT(LEN(string), KIND=C_SIZE_T)            &
+     &      + 2_C_SIZE_T) / 3_C_SIZE_T)
+          IF (n .LE. LEN(out, KIND=C_SIZE_T)) THEN
+            out(n + 1_C_SIZE_T:) = ' '
+            CALL internal_base64_chars(out, string,                     &
+     &        INT(LEN(string), KIND=C_SIZE_T))
+          END IF
+        END FUNCTION
+
+        !> Base64 of an array of characters into out if it fits
+        !> (blank-padded, untouched otherwise): length of the encoding.
+        FUNCTION libxs_base64_encode_char_out(out, data) RESULT(n)
+          CHARACTER(LEN=*), INTENT(INOUT) :: out
+          CHARACTER(C_CHAR), INTENT(IN), CONTIGUOUS :: data(:)
+          INTEGER(C_SIZE_T) :: n
+          n = 4_C_SIZE_T * ((INT(SIZE(data), KIND=C_SIZE_T)             &
+     &      + 2_C_SIZE_T) / 3_C_SIZE_T)
+          IF (n .LE. LEN(out, KIND=C_SIZE_T)) THEN
+            out(n + 1_C_SIZE_T:) = ' '
+            CALL internal_base64_chars(out, data,                       &
+     &        INT(SIZE(data), KIND=C_SIZE_T))
+          END IF
+        END FUNCTION
+
+        !> Base64 of an array of bytes into out if it fits
+        !> (blank-padded, untouched otherwise): length of the encoding.
+        FUNCTION libxs_base64_encode_i8_out(out, data) RESULT(n)
+          CHARACTER(LEN=*), INTENT(INOUT) :: out
+          INTEGER(C_INT8_T), INTENT(IN), CONTIGUOUS :: data(:)
+          INTEGER(C_SIZE_T) :: n
+          n = 4_C_SIZE_T * ((INT(SIZE(data), KIND=C_SIZE_T)             &
+     &      + 2_C_SIZE_T) / 3_C_SIZE_T)
+          IF (n .LE. LEN(out, KIND=C_SIZE_T)) THEN
+            out(n + 1_C_SIZE_T:) = ' '
+            CALL internal_base64_bytes(out, data,                       &
+     &        INT(SIZE(data), KIND=C_SIZE_T))
+          END IF
         END FUNCTION
 
         ! hash variants by element type

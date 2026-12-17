@@ -2031,14 +2031,21 @@
           MODULE PROCEDURE libxs_malloc_bytes
         END INTERFACE
 
-        !> Hash value for a given array.
-        !> Base64 of a string or array (see libxs_base64_encode).
+        !> Base64 of a string or array (see libxs_base64_encode): as a
+        !> string of the encoding's length, or into a caller's string.
         INTERFACE libxs_base64_encode
           MODULE PROCEDURE libxs_base64_encode_str
           MODULE PROCEDURE libxs_base64_encode_char
           MODULE PROCEDURE libxs_base64_encode_i8
+          MODULE PROCEDURE libxs_base64_encode_str_out
+          MODULE PROCEDURE libxs_base64_encode_char_out
+          MODULE PROCEDURE libxs_base64_encode_i8_out
         END INTERFACE
 
+        !> Bytes encoded per piece (internal): a multiple of three.
+        INTEGER(C_SIZE_T), PARAMETER :: internal_base64_chunk = 3072
+
+        !> Hash value for a given array.
         INTERFACE libxs_hash
           MODULE PROCEDURE libxs_hash_xchar, libxs_hash_xi8
           MODULE PROCEDURE libxs_hash_xi32, libxs_hash_xi64

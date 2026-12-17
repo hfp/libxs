@@ -8,8 +8,11 @@ libxs_barrett_pow36
 libxs_barrett_rcp
 libxs_base64_encode
 libxs_base64_encode_char
+libxs_base64_encode_char_out
 libxs_base64_encode_i8
+libxs_base64_encode_i8_out
 libxs_base64_encode_str
+libxs_base64_encode_str_out
 libxs_bezier_angle
 libxs_bezier_elevate
 libxs_bezier_eval
