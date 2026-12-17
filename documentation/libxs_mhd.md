@@ -189,16 +189,23 @@ the other modes; otherwise the image is a still one, `info->rewind` is
 ignored, and the function returns zero. The query is safe from several
 threads: one asks, the others take what is known.
 
-`LIBXS_TERM_AUTO` prints Sixel graphics if the terminal reports them (attribute
-4 of its device attributes), otherwise 24-bit color. The terminal is asked
-together with the cell height (one round trip, which its reply to the device
-attributes ends), and only if the output is a terminal; the answer is kept for
-the frames of an animation. The environment variable `LIBXS_TERM` selects the
-mode at runtime (`rgb24`, `rgb256`, `ascii`, `sixel`, `auto`, or the number of
-the mode) and overrides `info->mode`, except a request for plain characters. If
-Sixel is selected this way or by `LIBXS_TERM_AUTO`, the caller's
-`info->columns` (character cells) are ignored and the image is shown at full
-resolution.
+`LIBXS_TERM_KITTY` prints the image with the kitty graphics protocol (e.g.,
+kitty, Ghostty, or WezTerm): one pixel per image pixel in 24-bit color, sent in
+base64 (`libxs_base64_encode`). Columns, rows, and rewinding are as for Sixel.
+The frames of an animation (`info->rewind`) replace the image instead of adding
+one per frame.
+
+`LIBXS_TERM_AUTO` prints kitty graphics if the terminal answers a query for
+them, otherwise Sixel if the terminal reports it (attribute 4 of its device
+attributes), otherwise 24-bit color. The terminal is asked together with the
+cell height (one round trip, which its reply to the device attributes ends),
+and only if the output is a terminal; the answer is kept for the frames of an
+animation. The environment variable `LIBXS_TERM` selects the mode at runtime
+(`rgb24`, `rgb256`, `ascii`, `sixel`, `auto`, `kitty`, or the number of the
+mode) and overrides `info->mode`, except a request for plain characters. If
+Sixel or kitty graphics are selected this way or by `LIBXS_TERM_AUTO`, the
+caller's `info->columns` (character cells) are ignored and the image is shown
+at full resolution.
 
 From Fortran (`USE libxs`), the generic `libxs_term_write` prints to stdout. It
 takes a contiguous array of `REAL(8)`, `REAL(4)`, `INTEGER(4)`, or `INTEGER(8)`

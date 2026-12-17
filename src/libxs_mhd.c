@@ -10,6 +10,7 @@
 #include <libxs/libxs_mhd.h>
 #include <libxs/libxs_mem.h>
 #include <libxs/libxs_sync.h>
+#include <libxs/libxs_str.h>
 #include "libxs_crc32.h"
 
 #if !defined(_WIN32)
@@ -1268,6 +1269,7 @@ LIBXS_API_INLINE libxs_term_mode_t internal_libxs_term_mode(const libxs_term_inf
     else if (0 == strcmp("ascii", env) || 0 == strcmp("2", env)) result = LIBXS_TERM_ASCII;
     else if (0 == strcmp("sixel", env) || 0 == strcmp("3", env)) result = LIBXS_TERM_SIXEL;
     else if (0 == strcmp("auto", env) || 0 == strcmp("4", env)) result = LIBXS_TERM_AUTO;
+    else if (0 == strcmp("kitty", env) || 0 == strcmp("5", env)) result = LIBXS_TERM_KITTY;
   }
   return result;
 }
@@ -1344,13 +1346,55 @@ LIBXS_API_INLINE int internal_libxs_term_sixel(FILE* out, const unsigned char* d
 }
 
 
+/**
+ * Kitty graphics: image of cols x rows pixels in 24-bit color, each the average of the data it covers,
+ * in chunks of 4096 base64 characters. An image sent again with the same id replaces it (animation).
+ */
+LIBXS_API_INLINE int internal_libxs_term_kitty(FILE* out, const unsigned char* data, size_t stride,
+  size_t ncomponents, libxs_data_t type, size_t width, size_t height, size_t cols, size_t rows, double lo, double hi,
+  unsigned int id)
+{
+  unsigned char chunk[3072]; /* a multiple of three bytes: whole base64 groups */
+  char text[4097];
+  const size_t total = 3 * cols * rows;
+  size_t sent = 0, n = 0, r, c;
+  int result = EXIT_SUCCESS;
+  for (r = 0; r < rows && EXIT_SUCCESS == result; ++r) {
+    const size_t y0 = r * height / rows, y1 = LIBXS_MAX((r + 1) * height / rows, y0 + 1);
+    for (c = 0; c < cols && EXIT_SUCCESS == result; ++c) {
+      const size_t x0 = c * width / cols, x1 = LIBXS_MAX((c + 1) * width / cols, x0 + 1);
+      int rgb[3];
+      internal_libxs_term_average(rgb, data, stride, ncomponents, type, x0, x1, y0, y1, lo, hi);
+      chunk[n + 0] = (unsigned char)rgb[0];
+      chunk[n + 1] = (unsigned char)rgb[1];
+      chunk[n + 2] = (unsigned char)rgb[2];
+      n += 3;
+      if (sizeof(chunk) == n || total == sent + n) { /* m=1: more chunks follow; quiet (q=2): no reply */
+        const int more = (total != sent + n);
+        if (0 == sent) {
+          fprintf(out, "\033_Ga=T,f=24,s=%lu,v=%lu,i=%u,q=2,m=%i;", (unsigned long)cols, (unsigned long)rows, id, more);
+        }
+        else fprintf(out, "\033_Gm=%i;", more);
+        if (sizeof(text) > libxs_base64_encode(text, sizeof(text), chunk, n)) fputs(text, out);
+        else result = EXIT_FAILURE;
+        fputs("\033\\", out);
+        sent += n;
+        n = 0;
+      }
+    }
+  }
+  return result;
+}
+
+
 #if !defined(_WIN32)
 /**
- * Cell height in pixels as the terminal reports it (CSI 16 t), zero without an answer, and whether it reports
- * Sixel (attribute 4 of its device attributes, CSI c). Their reply ends the wait (most terminals answer it),
+ * Cell height in pixels as the terminal reports it (CSI 16 t), zero without an answer, and its graphics:
+ * 1 if it reports Sixel (attribute 4 of its device attributes, CSI c), 2 if it answers a query of kitty
+ * graphics (APC G). The reply to the device attributes ends the wait (most terminals answer it),
  * otherwise a reply is expected within 100 ms.
  */
-LIBXS_API_INLINE int internal_libxs_term_query(int* sixel)
+LIBXS_API_INLINE int internal_libxs_term_query(int* graphics)
 {
   const int fd = open("/dev/tty", O_RDWR | O_NOCTTY);
   int result = 0;
@@ -1364,16 +1408,17 @@ LIBXS_API_INLINE int internal_libxs_term_query(int* sixel)
       raw.c_cc[VTIME] = 0;
       if (0 == tcsetattr(fd, TCSANOW, &raw)) {
         const char *found = NULL, *attrs = NULL;
-        char reply[128];
+        static const char query[] = "\033[16t\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\033\\\033[c";
+        char reply[256];
         size_t n = 0;
         reply[0] = '\0';
-        if (8 == write(fd, "\033[16t\033[c", 8)) {
+        if ((ssize_t)(sizeof(query) - 1) == write(fd, query, sizeof(query) - 1)) {
           struct pollfd p;
           ssize_t m = 1;
           p.fd = fd;
           p.events = POLLIN;
           p.revents = 0;
-          /* replies (ESC[6;height;widtht, then ESC[?...c) may follow keys typed ahead */
+          /* replies (ESC[6;height;widtht, ESC_Gi=31;OK, then ESC[?...c) may follow keys typed ahead */
           while (0 < m && n < sizeof(reply) - 1 && (NULL == attrs || NULL == strchr(attrs, 'c'))
             && 0 < poll(&p, 1, 100))
           {
@@ -1385,12 +1430,13 @@ LIBXS_API_INLINE int internal_libxs_term_query(int* sixel)
           }
         }
         if (NULL != found && NULL != strchr(found, 't')) result = LIBXS_MAX(atoi(found + 4), 0);
+        if (NULL != strstr(reply, "\033_Gi=31;OK")) *graphics |= 2;
         if (NULL != attrs && NULL != strchr(attrs, 'c')) { /* attributes separated by semicolons */
           const char* a = attrs + 3;
           while ('c' != *a && '\0' != *a) {
             char* end = NULL;
             const long value = strtol(a, &end, 10);
-            if (4 == value && end != a) *sixel = 1;
+            if (4 == value && end != a) *graphics |= 1;
             a = (end != a ? end : a + 1);
             if (';' == *a) ++a;
           }
@@ -1407,22 +1453,23 @@ LIBXS_API_INLINE int internal_libxs_term_query(int* sixel)
 
 /**
  * Cell height in pixels (zero: unknown): LIBXS_TERM_CELL ("H" or "WxH", zero disables), else asked if ask.
- * With sixel given, whether the terminal reports Sixel (asked if ask, even with LIBXS_TERM_CELL).
+ * With graphics given, those of the terminal (see internal_libxs_term_query; asked if ask, even with
+ * LIBXS_TERM_CELL).
  */
-LIBXS_API_INLINE int internal_libxs_term_cell(FILE* out, int ask, int* sixel)
+LIBXS_API_INLINE int internal_libxs_term_cell(FILE* out, int ask, int* graphics)
 {
-  /* cell: zero if not asked yet, negative without an answer (not asked again); graphics: Sixel reported */
-  static int cell = 0, graphics = 0, busy = 0;
+  /* cell: zero if not asked yet, negative without an answer (not asked again); known: graphics reported */
+  static int cell = 0, known = 0, busy = 0;
   const char *const env = getenv("LIBXS_TERM_CELL");
   const int given = (NULL != env && '\0' != *env);
   int result = (int)LIBXS_ATOMIC_LOAD(&cell, LIBXS_ATOMIC_RELAXED);
 #if !defined(_WIN32)
-  if (0 != ask && 0 <= result && (0 == given || NULL != sixel) && 0 != isatty(fileno(out))) {
+  if (0 != ask && 0 <= result && (0 == given || NULL != graphics) && 0 != isatty(fileno(out))) {
     if (1 == LIBXS_ATOMIC_ADD_FETCH(&busy, 1, LIBXS_ATOMIC_SEQ_CST)) { /* one asks, the others take what is known */
       int reported = 0;
       result = internal_libxs_term_query(&reported);
       if (0 >= result) result = -1;
-      LIBXS_ATOMIC_STORE(&graphics, reported, LIBXS_ATOMIC_RELAXED);
+      LIBXS_ATOMIC_STORE(&known, reported, LIBXS_ATOMIC_RELAXED);
       LIBXS_ATOMIC_STORE(&cell, result, LIBXS_ATOMIC_RELAXED);
     }
     LIBXS_ATOMIC_SUB_FETCH(&busy, 1, LIBXS_ATOMIC_SEQ_CST);
@@ -1431,12 +1478,26 @@ LIBXS_API_INLINE int internal_libxs_term_cell(FILE* out, int ask, int* sixel)
   LIBXS_UNUSED(out);
   LIBXS_UNUSED(ask);
 #endif
-  if (NULL != sixel) *sixel = (int)LIBXS_ATOMIC_LOAD(&graphics, LIBXS_ATOMIC_RELAXED);
+  if (NULL != graphics) *graphics = (int)LIBXS_ATOMIC_LOAD(&known, LIBXS_ATOMIC_RELAXED);
   if (0 != given) {
     const char *const x = strchr(env, 'x');
     result = atoi(NULL != x ? (x + 1) : env);
   }
   return LIBXS_MAX(result, 0);
+}
+
+
+/* Id of a kitty image: a new one at the start of an image or animation (ask), else the current (a frame replaces it). */
+LIBXS_API_INLINE unsigned int internal_libxs_term_id(int ask)
+{
+  static unsigned int id = 0;
+  unsigned int result;
+  if (0 != ask) { /* this process's ids: its id in the upper bits (unlikely another's) */
+    result = LIBXS_ATOMIC_ADD_FETCH(&id, 1, LIBXS_ATOMIC_SEQ_CST);
+    result = ((libxs_pid() & 0xFFFFu) << 16) | (result & 0xFFFFu);
+  }
+  else result = ((libxs_pid() & 0xFFFFu) << 16) | (LIBXS_ATOMIC_LOAD(&id, LIBXS_ATOMIC_RELAXED) & 0xFFFFu);
+  return (0 != result ? result : 1);
 }
 
 
@@ -1456,10 +1517,11 @@ LIBXS_API int libxs_term_write(FILE* stream, const size_t size[], const size_t p
     const libxs_term_mode_t asked = internal_libxs_term_mode(info);
     int reported = 0;
     const int known = (LIBXS_TERM_AUTO == asked ? internal_libxs_term_cell(out, ask, &reported) : 0);
-    const libxs_term_mode_t mode = (LIBXS_TERM_AUTO != asked ? asked : (0 != reported ? LIBXS_TERM_SIXEL : LIBXS_TERM_RGB24));
-    const int sixel = (LIBXS_TERM_SIXEL == mode);
-    /* Sixel: columns are pixels if the caller asked for Sixel; cells (LIBXS_TERM or auto) give full resolution */
-    const int pixels = (0 != sixel && NULL != info && LIBXS_TERM_SIXEL == info->mode && 0 < info->columns);
+    const libxs_term_mode_t mode = (LIBXS_TERM_AUTO != asked ? asked
+      : (0 != (2 & reported) ? LIBXS_TERM_KITTY : (0 != (1 & reported) ? LIBXS_TERM_SIXEL : LIBXS_TERM_RGB24)));
+    const int sixel = (LIBXS_TERM_SIXEL == mode || LIBXS_TERM_KITTY == mode); /* pixels, not cells */
+    /* graphics: columns are pixels if the caller asked for the mode; cells (LIBXS_TERM or auto) give full resolution */
+    const int pixels = (0 != sixel && NULL != info && mode == info->mode && 0 < info->columns);
     const size_t request = (0 != pixels ? (size_t)info->columns
       : (0 != sixel ? width : (NULL != info && 0 < info->columns ? (size_t)info->columns : 80)));
     const size_t cols = LIBXS_MIN(request, width);
@@ -1488,14 +1550,18 @@ LIBXS_API int libxs_term_write(FILE* stream, const size_t size[], const size_t p
     }
     if (0 != sixel) { /* rows it spans: by cell height (asked at the start of an animation), else a still image */
       const int cell = (LIBXS_TERM_AUTO != asked ? internal_libxs_term_cell(out, ask, NULL) : known);
-      const int span = (0 < cell ? (int)((LIBXS_UP(rows, 6) + (size_t)cell - 1) / (size_t)cell) : 0);
+      const size_t height_px = (LIBXS_TERM_SIXEL == mode ? LIBXS_UP(rows, 6) : rows); /* Sixel: bands of six */
+      const int span = (0 < cell ? (int)((height_px + (size_t)cell - 1) / (size_t)cell) : 0);
       if (0 < span) { /* rows reserved (may scroll), cursor saved at the top: same place, whatever the terminal */
         if (NULL != info && 0 < info->rewind) fprintf(out, "\033[%iA", info->rewind);
         for (r = 0; r < (size_t)span; ++r) fputc('\n', out);
         fprintf(out, "\033[%iA\0337", span);
       }
-      if (EXIT_SUCCESS == internal_libxs_term_sixel(out, (const unsigned char*)data, stride, ncomponents, type,
-        width, height, cols, rows, lo, hi))
+      if (EXIT_SUCCESS == (LIBXS_TERM_SIXEL == mode
+        ? internal_libxs_term_sixel(out, (const unsigned char*)data, stride, ncomponents, type,
+            width, height, cols, rows, lo, hi)
+        : internal_libxs_term_kitty(out, (const unsigned char*)data, stride, ncomponents, type,
+            width, height, cols, rows, lo, hi, internal_libxs_term_id(ask))))
       {
         if (0 < span) fprintf(out, "\0338\033[%iB\r", span); /* below the image */
         else fputc('\n', out);

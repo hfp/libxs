@@ -8,6 +8,7 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 #include <libxs/libxs_mhd.h>
+#include <libxs/libxs_sync.h>
 #include <string.h>
 
 
@@ -167,6 +168,43 @@ int main(void)
       result = check("sixel (rewind)", out, "\033[1A\n\033[1A\0337\033P0;1;0q\"1;1;8;1#16;2;0;0;0#16!8@$\033\\\0338\033[1B\r");
     }
     LIBXS_PUTENV(cell);
+  }
+  if (EXIT_SUCCESS == result) { /* kitty: 24-bit pixels in base64, an image id of this process (replaced by a frame) */
+    static char big[8192];
+    const unsigned int pid = (libxs_pid() & 0xFFFFu) << 16;
+    const size_t wide[] = { 1100, 1 };
+    unsigned char* const black = (unsigned char*)calloc(1100, 1);
+    char want[512];
+    size_t n;
+    info.columns = 0; /* all pixels */
+    info.rewind = 0;
+    info.mode = LIBXS_TERM_KITTY;
+    if (0 != print(out, sizeof(out), cshape, 3, LIBXS_DATATYPE_U8, rgb, &info)) result = EXIT_FAILURE;
+    sprintf(want, "\033_Ga=T,f=24,s=2,v=2,i=%u,q=2,m=0;/wAAAP8AAAD/////\033\\\n", pid | 1);
+    if (EXIT_SUCCESS == result) result = check("kitty", out, want);
+    LIBXS_PUTENV(cell20);
+    info.rewind = 1;
+    if (EXIT_SUCCESS == result && 1 != print(out, sizeof(out), cshape, 3, LIBXS_DATATYPE_U8, rgb, &info)) {
+      result = EXIT_FAILURE;
+    }
+    sprintf(want, "\033[1A\n\033[1A\0337\033_Ga=T,f=24,s=2,v=2,i=%u,q=2,m=0;/wAAAP8AAAD/////\033\\\0338\033[1B\r",
+      pid | 1);
+    if (EXIT_SUCCESS == result) result = check("kitty (frame)", out, want);
+    LIBXS_PUTENV(cell);
+    info.rewind = 0; /* 3300 bytes: chunks of 4096 characters (m=1: more follow) */
+    if (EXIT_SUCCESS == result && (NULL == black || 0 != print(big, sizeof(big), wide, 1, LIBXS_DATATYPE_U8, black, &info))) {
+      result = EXIT_FAILURE;
+    }
+    if (EXIT_SUCCESS == result) {
+      n = (size_t)sprintf(want, "\033_Ga=T,f=24,s=1100,v=1,i=%u,q=2,m=1;", pid | 2);
+      if (0 != strncmp(big, want, n) || 4096 != strspn(big + n, "A") || 0 != strncmp(big + n + 4096, "\033\\\033_Gm=0;", 9)
+        || 304 != strspn(big + n + 4105, "A") || 0 != strcmp(big + n + 4409, "\033\\\n"))
+      {
+        fprintf(stderr, "kitty (chunks): unexpected output\n");
+        result = EXIT_FAILURE;
+      }
+    }
+    free(black);
   }
   /* two channels are not an image */
   if (EXIT_SUCCESS == result && 0 <= print(out, sizeof(out), cshape, 2, LIBXS_DATATYPE_U8, rgb, NULL)) {
