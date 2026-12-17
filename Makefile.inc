@@ -2189,6 +2189,9 @@ ifeq (0,$(COMPATIBLE))
     endif
   endif
   endif
+  # no errno from math functions: sqrt and the like become an instruction rather than a libm call
+  NOERRNO_CFLAG := $(filter-out $(WERROR_CFLAG),$(call ctest,$(CC),-fno-math-errno $(WERROR_CFLAG)))
+  CFLAGS += $(NOERRNO_CFLAG)
   ifneq (Darwin,$(UNAME))
     ifneq (0,$(HARDEN)) # not defined: enabled
       ifneq (,$(strip $(HARDEN))) # explicit

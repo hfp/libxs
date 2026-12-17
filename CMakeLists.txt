@@ -254,6 +254,15 @@ if(LIBXS_C_HAS_OPENMP_SIMD)
 endif()
 unset(_libxs_simd_flag)
 
+# No errno from math functions: sqrt and the like become an instruction rather than a libm call.
+check_c_compiler_flag("-fno-math-errno" LIBXS_C_HAS_NO_MATH_ERRNO)
+if(LIBXS_C_HAS_NO_MATH_ERRNO)
+  target_compile_options(
+    libxs
+    PRIVATE $<$<COMPILE_LANGUAGE:C>:-fno-math-errno>
+  )
+endif()
+
 target_include_directories(
   libxs
   PUBLIC "${LIBXS_PUBLIC_INCLUDE_DIRS}"
