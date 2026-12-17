@@ -190,7 +190,7 @@
         PUBLIC :: libxs_predict_save, libxs_predict_load
         PUBLIC :: libxs_predict_load_csv
         PUBLIC :: libxs_predict_load_csv_opts
-        PUBLIC :: libxs_strtoken
+        PUBLIC :: libxs_strtoken, libxs_base64_encode
 
         PUBLIC :: C_DOUBLE, C_FLOAT, C_INT, C_LONG_LONG, C_INT64_T
         PUBLIC :: C_DOUBLE_COMPLEX, C_FLOAT_COMPLEX
@@ -760,6 +760,15 @@
             IMPORT :: C_CHAR, C_INT64_T
             CHARACTER(C_CHAR), INTENT(IN) :: string(*)
             INTEGER(C_INT64_T) :: libxs_hash_string
+          END FUNCTION
+
+          ! internal (use libxs_base64_encode instead)
+          FUNCTION libxs_base64_encode_c(out, outsize, data, size)      &
+     &    BIND(C, NAME="libxs_base64_encode")
+            IMPORT :: C_SIZE_T, C_PTR
+            TYPE(C_PTR), INTENT(IN), VALUE :: out, data
+            INTEGER(C_SIZE_T), INTENT(IN), VALUE :: outsize, size
+            INTEGER(C_SIZE_T) :: libxs_base64_encode_c
           END FUNCTION
 
           ! internal (use libxs_hash instead)
@@ -2023,6 +2032,13 @@
         END INTERFACE
 
         !> Hash value for a given array.
+        !> Base64 of a string or array (see libxs_base64_encode).
+        INTERFACE libxs_base64_encode
+          MODULE PROCEDURE libxs_base64_encode_str
+          MODULE PROCEDURE libxs_base64_encode_char
+          MODULE PROCEDURE libxs_base64_encode_i8
+        END INTERFACE
+
         INTERFACE libxs_hash
           MODULE PROCEDURE libxs_hash_xchar, libxs_hash_xi8
           MODULE PROCEDURE libxs_hash_xi32, libxs_hash_xi64

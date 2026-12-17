@@ -577,6 +577,62 @@
      &      ps, batchsize, tid, ntasks)
         END SUBROUTINE
 
+        !> Base64 of nbytes at data (internal): the encoding, without a terminator.
+        FUNCTION internal_base64_encode(data, nbytes)
+          TYPE(C_PTR), INTENT(IN) :: data
+          INTEGER(C_SIZE_T), INTENT(IN) :: nbytes
+          CHARACTER(LEN=:), ALLOCATABLE :: internal_base64_encode
+          CHARACTER(C_CHAR), ALLOCATABLE, TARGET :: buffer(:)
+          INTEGER(C_SIZE_T) :: n, i
+          n = libxs_base64_encode_c(C_NULL_PTR, 0_C_SIZE_T,             &
+     &      data, nbytes)
+          ALLOCATE(buffer(n + 1))
+          n = libxs_base64_encode_c(C_LOC(buffer),                      &
+     &      INT(SIZE(buffer), KIND=C_SIZE_T), data, nbytes)
+          ALLOCATE(CHARACTER(LEN=n) :: internal_base64_encode)
+          DO i = 1, n
+            internal_base64_encode(i:i) = buffer(i)
+          END DO
+        END FUNCTION
+
+        !> Base64 of an array of characters.
+        FUNCTION libxs_base64_encode_char(data)
+          CHARACTER(C_CHAR), INTENT(IN), CONTIGUOUS,                    &
+     &      TARGET :: data(:)
+          CHARACTER(LEN=:), ALLOCATABLE :: libxs_base64_encode_char
+          IF (0 .LT. SIZE(data)) THEN
+            libxs_base64_encode_char = internal_base64_encode(          &
+     &        C_LOC(data), INT(SIZE(data), KIND=C_SIZE_T))
+          ELSE
+            libxs_base64_encode_char = ''
+          END IF
+        END FUNCTION
+
+        !> Base64 of an array of bytes.
+        FUNCTION libxs_base64_encode_i8(data)
+          INTEGER(C_INT8_T), INTENT(IN), CONTIGUOUS,                    &
+     &      TARGET :: data(:)
+          CHARACTER(LEN=:), ALLOCATABLE :: libxs_base64_encode_i8
+          IF (0 .LT. SIZE(data)) THEN
+            libxs_base64_encode_i8 = internal_base64_encode(            &
+     &        C_LOC(data), INT(SIZE(data), KIND=C_SIZE_T))
+          ELSE
+            libxs_base64_encode_i8 = ''
+          END IF
+        END FUNCTION
+
+        !> Base64 of a string (all of its characters).
+        FUNCTION libxs_base64_encode_str(string)
+          CHARACTER(LEN=*), INTENT(IN) :: string
+          CHARACTER(LEN=:), ALLOCATABLE :: libxs_base64_encode_str
+          CHARACTER(C_CHAR) :: chars(LEN(string))
+          INTEGER :: i
+          DO i = 1, LEN(string)
+            chars(i) = string(i:i)
+          END DO
+          libxs_base64_encode_str = libxs_base64_encode_char(chars)
+        END FUNCTION
+
         ! hash variants by element type
         PURE FUNCTION libxs_hash_xchar(key, seed)
           CHARACTER(C_CHAR), INTENT(IN), CONTIGUOUS,                    &

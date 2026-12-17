@@ -237,3 +237,7 @@ length of the encoding, four characters per started group of three bytes.
 NULL asks for the length. Pieces of a multiple of three bytes, encoded one
 after the other, concatenate to the encoding of the whole, e.g., chunks of
 3072 bytes give lines of 4096 characters.
+
+From Fortran (`USE libxs`), the generic `libxs_base64_encode` takes a string,
+or a contiguous array of `CHARACTER(C_CHAR)` or `INTEGER(C_INT8_T)`, and
+returns the encoding as an allocatable string.
