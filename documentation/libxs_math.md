@@ -562,10 +562,11 @@ boundary around zero). A piece is split
 only while the hull of its control points contains the point, and the result is
 exact up to rounding. It fails if the curve passes through the point.
 
-`libxs_bspline_bezier` converts a B-spline with a clamped knot vector (degree =
-nknots - ncontrol - 1) into `nseg` Bezier segments by knot insertion. The
-segments share their end points: segment s starts at point s * degree of `out`,
-which holds degree * nseg + 1 points. Knots closer than `tol` (relative to the
+`libxs_bspline_bezier` converts a B-spline (degree = nknots - ncontrol - 1) into
+`nseg` Bezier segments over [knots[degree], knots[ncontrol]] by knot insertion;
+the knot vector may be clamped or not. The segments share their end points:
+segment s starts at point s * degree of `out`, which holds degree * nseg + 1
+points. Knots closer than `tol` (relative to the
 parameter range) are merged. With `out` NULL, only `nseg` is given.
 
 A tensor-product patch is handled as curves: in the slow direction, a curve

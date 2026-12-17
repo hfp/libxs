@@ -432,12 +432,13 @@ LIBXS_API int libxs_bezier_angle(double* angle,
   const double ctrl[], int degree, int dim, const double point[]);
 
 /**
- * B-spline (clamped knot vector, degree = nknots - ncontrol - 1) to Bezier form
- * by knot insertion: nseg segments that share their end points, i.e., segment s
- * starts at point s * degree of out, which holds degree * nseg + 1 points. Knots
- * closer than tol (relative to the parameter range) are merged. With out NULL,
- * only nseg is given (to size out). With knots NULL, the knot vector is clamped
- * and uniform. Fails for an unclamped knot vector.
+ * B-spline (degree = nknots - ncontrol - 1) to Bezier form by knot insertion:
+ * nseg segments over [knots[degree], knots[ncontrol]] that share their end
+ * points, i.e., segment s starts at point s * degree of out, which holds
+ * degree * nseg + 1 points. The knot vector may be clamped or not. Knots closer
+ * than tol (relative to the parameter range) are merged. With out NULL, only
+ * nseg is given (to size out). With knots NULL, the knot vector is clamped and
+ * uniform.
  */
 LIBXS_API int libxs_bspline_bezier(double out[], int* nseg,
   const double knots[], int nknots, const double ctrl[], int ncontrol, int dim, double tol);

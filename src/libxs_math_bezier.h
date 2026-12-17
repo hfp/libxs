@@ -229,9 +229,11 @@ LIBXS_API int libxs_bspline_bezier(double out[], int* nseg,
   const int p = nknots - ncontrol - 1;
   int result = ((NULL != nseg && NULL != ctrl && 0 < p && 0 < dim) ? EXIT_SUCCESS : EXIT_FAILURE);
   int i, k, s, n = 0, j, c, pool = 0;
-  double* u = NULL;
-  if (EXIT_SUCCESS == result) { /* merged copy of the knots, with room for the insertions */
-    u = (double*)LIBXS_MATH_MALLOC(sizeof(double) * (size_t)nknots * (p + 1), pool);
+  double *u = NULL, *w = NULL;
+  if (EXIT_SUCCESS == result) { /* merged copy of the knots and room for the points, both with room for the insertions */
+    const size_t room = (size_t)nknots * (p + 1);
+    u = (double*)LIBXS_MATH_MALLOC(sizeof(double) * room * (1 + (NULL != out ? dim : 0)), pool);
+    if (NULL != u && NULL != out) w = u + room;
     if (NULL != u && NULL == knots) { /* clamped uniform knots */
       const int m = nknots - 2 * p - 1;
       for (i = 0; i < nknots; ++i) u[i] = (double)(i <= p ? 0 : (i - p < m ? i - p : m));
@@ -242,37 +244,32 @@ LIBXS_API int libxs_bspline_bezier(double out[], int* nseg,
       for (i = 1; i < nknots; ++i) u[i] = (knots[i] - u[i - 1] <= eps ? u[i - 1] : knots[i]);
     }
     else if (NULL != u) u[0] = u[nknots - 1] = 0; /* fails below */
-    if (NULL != u && u[0] < u[nknots - 1]) {
-      for (i = 1; i <= p && EXIT_SUCCESS == result; ++i) { /* clamped */
-        if (u[i] != u[0] || u[nknots - 1 - i] != u[nknots - 1]) result = EXIT_FAILURE;
-      }
+    if (NULL != u && u[0] < u[nknots - 1] && u[p] < u[nknots - 1 - p]) { /* domain [u_p, u_ncontrol] */
+      const double a = u[p], b = u[nknots - 1 - p];
       for (i = 1, n = 1; i < nknots && EXIT_SUCCESS == result; ++i) {
         if (u[i] < u[i - 1]) result = EXIT_FAILURE; /* not ascending */
-        else if (p < i && i < nknots - p - 1 && u[i] != u[i - 1]) ++n; /* distinct interior knot */
+        else if (a < u[i] && u[i] < b && u[i] != u[i - 1]) ++n; /* distinct knot inside the domain */
       }
-      if (EXIT_SUCCESS == result) { /* the insertions must end at degree * nseg + 1 points (out holds no more) */
-        int extra = 0;
-        for (i = p + 1; i < nknots - p - 1 && EXIT_SUCCESS == result; i += s) {
-          for (s = 1; i + s < nknots - p - 1 && u[i + s] == u[i];) ++s;
-          if (s <= p) extra += p - s;
-          else result = EXIT_FAILURE; /* discontinuous: the segments would not share end points */
-        }
-        if (ncontrol + extra != p * n + 1) result = EXIT_FAILURE;
+      for (i = 0; i < nknots && EXIT_SUCCESS == result; i += s) { /* inside: discontinuous beyond multiplicity p */
+        for (s = 1; i + s < nknots && u[i + s] == u[i];) ++s;
+        if ((a < u[i] && u[i] < b) ? (p < s) : (p + 1 < s)) result = EXIT_FAILURE;
       }
       *nseg = n;
     }
     else result = EXIT_FAILURE;
   }
-  if (EXIT_SUCCESS == result && NULL != out) {
-    int npoints = ncontrol, size = nknots;
-    memmove(out, ctrl, sizeof(double) * ncontrol * dim);
-    for (i = p + 1; i < size - p - 1;) { /* insert each interior knot up to multiplicity p (Boehm) */
+  if (EXIT_SUCCESS == result && NULL != w) {
+    const double a = u[p], b = u[nknots - 1 - p];
+    int npoints = ncontrol, size = nknots, first = p;
+    memcpy(w, ctrl, sizeof(double) * ncontrol * dim);
+    while (0 < first && u[first - 1] == a) --first; /* first index of a */
+    for (i = first; i < size && u[i] <= b;) { /* insert each knot of [a, b] up to multiplicity p (Boehm) */
       const double t = u[i];
       for (s = 0; i + s < size && t == u[i + s];) ++s;
       if (s < p) {
         k = i + s - 1; /* last index of t */
         for (j = npoints; j > k - p; --j) { /* downwards: points j - 1 and j are still the old ones */
-          double* const q = out + (size_t)j * dim;
+          double* const q = w + (size_t)j * dim;
           if (j > k - s) memcpy(q, q - dim, sizeof(double) * dim);
           else {
             const double a = (t - u[j]) / (u[j + p] - u[j]);
@@ -286,7 +283,11 @@ LIBXS_API int libxs_bspline_bezier(double out[], int* nseg,
       }
       else i += s;
     }
-    if (npoints != p * n + 1) result = EXIT_FAILURE;
+    for (k = first; k + 1 < size && u[k + 1] == a;) ++k; /* last index of a: point k - p is the curve at a */
+    if (p <= k && k - p + p * n + 1 <= npoints) {
+      memcpy(out, w + (size_t)(k - p) * dim, sizeof(double) * (p * n + 1) * dim);
+    }
+    else result = EXIT_FAILURE;
   }
   LIBXS_MATH_FREE(u, pool);
   return result;

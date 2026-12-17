@@ -79,7 +79,7 @@ int main(void)
   static const double bctrl[] = { 0, 0, 1, 2, 2, -1, 3, 0, 4, 3, 5, 1, 6, 4, 7, 2, 8, 0 };
   const int n = 4, nknots = 13, ncontrol = 9;
   double left[5 * DIM], right[5 * DIM], seg[6 * DIM], value[DIM], deriv[DIM], bez[16 * DIM];
-  int result = EXIT_SUCCESS, i, c, nseg = 0;
+  int result = EXIT_SUCCESS, i, c, k, nseg = 0;
   for (i = 0; i < (int)(sizeof(ts) / sizeof(*ts)) && EXIT_SUCCESS == result; ++i) {
     const double t = ts[i], h = 1E-6;
     result = libxs_bezier_eval(value, deriv, ctrl, n, DIM, t);
@@ -148,12 +148,24 @@ int main(void)
       }
     }
   }
-  /* an unclamped knot vector is rejected */
-  if (EXIT_SUCCESS == result) {
-    static const double open[] = { 0, 1, 2, 3, 4, 5, 6, 7 };
-    if (EXIT_SUCCESS == libxs_bspline_bezier(NULL, &nseg, open, 8, bctrl, 4, DIM, 0)) {
-      fprintf(stderr, "bspline: unclamped knots accepted\n");
+  /* unclamped knot vectors (uniform, and doubled end knots): the curve over [knots[3], knots[9]] */
+  for (k = 0; k < 2 && EXIT_SUCCESS == result; ++k) {
+    static const double open[][13] = {
+      { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 }, { 0, 0, 0.5, 1, 2, 2.5, 3, 4, 5, 5.5, 6, 6, 6 }
+    };
+    double obez[19 * DIM];
+    result = libxs_bspline_bezier(obez, &nseg, open[k], 13, bctrl, ncontrol, DIM, 0);
+    if (EXIT_SUCCESS == result && 6 != nseg) {
+      fprintf(stderr, "bspline: %i unclamped segments, expected 6\n", nseg);
       result = EXIT_FAILURE;
+    }
+    for (i = 0; i < 6 * 8 && EXIT_SUCCESS == result; ++i) {
+      const int s = i / 8;
+      const double t = (i % 8) / 8.0, x0 = open[k][3 + s], x1 = open[k][4 + s];
+      for (c = 0; c < DIM && EXIT_SUCCESS == result; ++c) {
+        result = check("unclamped", ref_bezier(obez + s * 3 * DIM, 3, c, t),
+          ref_bspline(open[k], 13, bctrl, 3, c, x0 + (x1 - x0) * t));
+      }
     }
   }
   /* an interior knot of more than degree multiplicity (discontinuous) is rejected, before out is written */
