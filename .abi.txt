@@ -6,6 +6,7 @@ libxs_aligned
 libxs_barrett_pow18
 libxs_barrett_pow36
 libxs_barrett_rcp
+libxs_base64_encode
 libxs_bezier_angle
 libxs_bezier_elevate
 libxs_bezier_eval

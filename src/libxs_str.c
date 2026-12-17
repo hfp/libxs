@@ -458,6 +458,29 @@ LIBXS_API unsigned long libxs_utf8_decode(const unsigned char text[],
 }
 
 
+LIBXS_API size_t libxs_base64_encode(char out[], size_t outsize,
+  const void* data, size_t size)
+{
+  static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const unsigned char *const in = (const unsigned char*)data;
+  const size_t result = (size + 2) / 3 * 4;
+  if (NULL != out && result < outsize && (NULL != in || 0 == size)) {
+    size_t i = 0, j = 0;
+    for (; i < size; i += 3, j += 4) {
+      const unsigned long b = ((unsigned long)in[i] << 16)
+        | (i + 1 < size ? ((unsigned long)in[i + 1] << 8) : 0)
+        | (i + 2 < size ? (unsigned long)in[i + 2] : 0);
+      out[j + 0] = digits[(b >> 18) & 63];
+      out[j + 1] = digits[(b >> 12) & 63];
+      out[j + 2] = (i + 1 < size ? digits[(b >> 6) & 63] : '=');
+      out[j + 3] = (i + 2 < size ? digits[b & 63] : '=');
+    }
+    out[j] = '\0';
+  }
+  return result;
+}
+
+
 LIBXS_API int libxs_getenv_int(const char name[], int fallback)
 {
   const char *const env = (NULL != name ? getenv(name) : NULL);

@@ -15,7 +15,7 @@ of [LIBXSMM](https://github.com/libxsmm/libxsmm).
 | [Predict][dprd]  | `libxs_predict.h`  | Fingerprint-guided parameter prediction                                          |
 | [Malloc][dmal]   | `libxs_malloc.h`   | Pool allocator (steady state: no syscalls)                                       |
 | [Memory][dmem]   | `libxs_mem.h`      | Byte compare, matrix copy/transpose                                              |
-| [String][dstr]   | `libxs_str.h`      | Edit distance, substring, similarity                                             |
+| [String][dstr]   | `libxs_str.h`      | Edit distance, substring, similarity, Base64                                     |
 | [N-gram][dngr]   | `libxs_ngram.h`    | Variable-order n-gram counts and backoff                                         |
 | [Token][dtok]    | `libxs_token.h`    | Reversible metatokens and lexical IDs                                            |
 | [Timer][dtmr]    | `libxs_timer.h`    | High-resolution timing via calibrated TSC                                        |

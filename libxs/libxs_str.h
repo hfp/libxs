@@ -144,6 +144,15 @@ LIBXS_API size_t libxs_utf8_size(const unsigned char text[], size_t size,
 LIBXS_API unsigned long libxs_utf8_decode(const unsigned char text[],
   size_t size, int* width);
 
+/**
+ * Base64 (RFC 4648, padded) of the size bytes of data into out, terminated. Returns the length of
+ * the encoding (four characters per started group of three bytes, without the terminator). Out is
+ * written only if outsize holds that length and the terminator, so NULL asks for the length. Pieces
+ * of a multiple of three bytes, encoded one after the other, concatenate to the encoding of the whole.
+ */
+LIBXS_API size_t libxs_base64_encode(char out[], size_t outsize,
+  const void* data, size_t size);
+
 /* header-only: include implementation (deferred from libxs_macros.h) */
 #if defined(LIBXS_SOURCE) && !defined(LIBXS_SOURCE_H) \
  && !defined(LIBXS_PREDICT_H)

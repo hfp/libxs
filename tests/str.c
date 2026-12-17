@@ -164,6 +164,31 @@ static int check_agreement_and_coverage(void)
 }
 
 
+/* Base64 of the RFC 4648 test vectors, the length asked for, and a too small buffer left alone. */
+static int check_base64(void)
+{
+  static const char *const plain[] = { "", "f", "fo", "foo", "foob", "fooba", "foobar" };
+  static const char *const coded[] = { "", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy" };
+  char out[16];
+  int result = EXIT_SUCCESS, i;
+  for (i = 0; i < 7 && EXIT_SUCCESS == result; ++i) {
+    const size_t size = strlen(plain[i]), n = libxs_base64_encode(out, sizeof(out), plain[i], size);
+    if (n != strlen(coded[i]) || 0 != strcmp(out, coded[i]) || n != libxs_base64_encode(NULL, 0, plain[i], size)) {
+      fprintf(stderr, "base64 of \"%s\": \"%s\", expected \"%s\"\n", plain[i], out, coded[i]);
+      result = EXIT_FAILURE;
+    }
+  }
+  if (EXIT_SUCCESS == result) { /* no room for the terminator: nothing written */
+    out[0] = '\0';
+    if (8 != libxs_base64_encode(out, 8, "foobar", 6) || '\0' != out[0]) {
+      fprintf(stderr, "base64 wrote into a buffer without room\n");
+      result = EXIT_FAILURE;
+    }
+  }
+  return result;
+}
+
+
 int main(int argc, char* argv[])
 {
   int result = EXIT_SUCCESS;
@@ -172,5 +197,6 @@ int main(int argc, char* argv[])
   if (EXIT_SUCCESS == result) result = check_malformed();
   if (EXIT_SUCCESS == result) result = check_size_is_lenient();
   if (EXIT_SUCCESS == result) result = check_agreement_and_coverage();
+  if (EXIT_SUCCESS == result) result = check_base64();
   return result;
 }

@@ -223,3 +223,17 @@ int libxs_getenv_int(const char name[], int fallback);
 
 Integer value of the environment variable `name`, or `fallback`
 if the variable is unset or empty. The value is read like `atoi`.
+
+## Base64
+
+```C
+size_t libxs_base64_encode(char out[], size_t outsize,
+  const void* data, size_t size);
+```
+
+Base64 (RFC 4648, padded) of `size` bytes into `out`, terminated. Returns the
+length of the encoding, four characters per started group of three bytes.
+`out` is written only if `outsize` holds that length and the terminator, so
+NULL asks for the length. Pieces of a multiple of three bytes, encoded one
+after the other, concatenate to the encoding of the whole, e.g., chunks of
+3072 bytes give lines of 4096 characters.
