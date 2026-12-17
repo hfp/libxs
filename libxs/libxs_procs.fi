@@ -584,7 +584,7 @@
           TYPE(C_PTR), INTENT(IN) :: data
           INTEGER(C_SIZE_T), INTENT(IN) :: m
           CHARACTER(C_CHAR), TARGET ::                                  &
-     &      buffer(4_C_SIZE_T * internal_base64_chunk / 3_C_SIZE_T     &
+     &      buffer(4_C_SIZE_T * internal_base64_chunk / 3_C_SIZE_T      &
      &      + 1_C_SIZE_T)
           INTEGER(C_SIZE_T) :: n, i
           n = libxs_base64_encode_c(C_LOC(buffer),                      &
