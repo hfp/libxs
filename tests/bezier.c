@@ -45,6 +45,41 @@ static int winding(const double ctrl[], int ncurve, int dim, double x, double y)
 }
 
 
+/* Bernstein coefficients (degree nroots) of the product of (t - roots[k]). */
+static void bernstein_from_roots(double coef[], const double roots[], int nroots)
+{
+  int n, j;
+  coef[0] = 1;
+  for (n = 0; n < nroots; ++n) { /* times (1 - t) (-r) + t (1 - r) */
+    const double l0 = -roots[n], l1 = 1 - roots[n];
+    coef[n + 1] = coef[n] * l1;
+    for (j = n; 0 < j; --j) coef[j] = ((n + 1 - j) * coef[j] * l0 + j * coef[j - 1] * l1) / (n + 1);
+    coef[0] *= l0;
+  }
+}
+
+
+/* Roots of the product of (t - given[k]) against want (nwant of them, within tol); -1 if more than fit. */
+static int check_roots(const char* name, const double given[], int ngiven, const double want[], int nwant, double tol)
+{
+  double coef[16], roots[8];
+  int result = EXIT_SUCCESS, n = 8, i;
+  bernstein_from_roots(coef, given, ngiven);
+  result = libxs_bezier_roots(roots, &n, coef, ngiven, 1E-13);
+  if (EXIT_SUCCESS == result && n != nwant) {
+    fprintf(stderr, "roots (%s): %i roots, expected %i\n", name, n, nwant);
+    result = EXIT_FAILURE;
+  }
+  for (i = 0; i < n && EXIT_SUCCESS == result; ++i) {
+    if (tol < fabs(roots[i] - want[i])) {
+      fprintf(stderr, "roots (%s): root %i at %.17g, expected %.17g\n", name, i, roots[i], want[i]);
+      result = EXIT_FAILURE;
+    }
+  }
+  return result;
+}
+
+
 /* Reference: B-spline of degree p at t (de Boor), component c. */
 static double ref_bspline(const double knots[], int nknots, const double ctrl[], int p, int c, double t)
 {
@@ -222,6 +257,37 @@ int main(void)
       circle[5] = -h;
       if (-99 != winding(circle, 4, 3, 0, 0)) {
         fprintf(stderr, "angle: a negative weight is accepted\n");
+        result = EXIT_FAILURE;
+      }
+    }
+  }
+  if (EXIT_SUCCESS == result) { /* roots: outside [0, 1] left out, at the ends and halving points, close, triple */
+    const double given[] = { 0.9, -0.2, 0.36, 1.5, 0.1, 0.35 }, want[] = { 0.1, 0.35, 0.36, 0.9 };
+    const double ends[] = { 1, 0.25, 0, 0.5 }, endw[] = { 0, 0.25, 0.5, 1 };
+    const double triple[] = { 0.7, 0.3, 0.3, 0.3 }, triplew[] = { 0.3, 0.7 }, lin[] = { 0.3 };
+    double coef[8], roots[2];
+    int nr = 2;
+    result = check_roots("simple", given, 6, want, 4, 1E-12);
+    if (EXIT_SUCCESS == result) result = check_roots("ends", ends, 4, endw, 4, 1E-12);
+    if (EXIT_SUCCESS == result) result = check_roots("triple", triple, 4, triplew, 2, 1E-5);
+    if (EXIT_SUCCESS == result) result = check_roots("linear", lin, 1, lin, 1, 1E-15);
+    if (EXIT_SUCCESS == result) { /* more roots than fit: fails, and gives the number */
+      bernstein_from_roots(coef, given, 6);
+      if (EXIT_SUCCESS == libxs_bezier_roots(roots, &nr, coef, 6, 0) || 4 != nr) {
+        fprintf(stderr, "roots: more than fit is accepted (%i)\n", nr);
+        result = EXIT_FAILURE;
+      }
+      nr = 0;
+      if (EXIT_SUCCESS == result && (EXIT_SUCCESS != libxs_bezier_roots(NULL, &nr, coef, 6, 0) || 4 != nr)) {
+        fprintf(stderr, "roots: %i counted, expected 4\n", nr);
+        result = EXIT_FAILURE;
+      }
+    }
+    if (EXIT_SUCCESS == result) { /* zero polynomial */
+      coef[0] = coef[1] = coef[2] = 0;
+      nr = 2;
+      if (EXIT_SUCCESS == libxs_bezier_roots(roots, &nr, coef, 2, 0)) {
+        fprintf(stderr, "roots: the zero polynomial is accepted\n");
         result = EXIT_FAILURE;
       }
     }

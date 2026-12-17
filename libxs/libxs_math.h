@@ -422,6 +422,20 @@ LIBXS_API int libxs_bezier_elevate(double out[],
   const double ctrl[], int degree, int dim);
 
 /**
+ * Roots in [0, 1] of a polynomial in Bernstein form (degree + 1 coefficients),
+ * in increasing order and within tol (absolute, at least the machine epsilon):
+ * intervals are halved until their coefficients change sign at most once, and
+ * such a root is refined (Illinois, the point of least value). Roots closer
+ * than tol are one root. A root of odd multiplicity is found once, one of even
+ * multiplicity may be missed (no change of sign). On entry
+ * nroots is the capacity of roots, on exit the number of roots (all of them, if
+ * more than fit, which fails). With roots NULL, only the number is given.
+ * Fails for the zero polynomial.
+ */
+LIBXS_API int libxs_bezier_roots(double roots[], int* nroots,
+  const double coef[], int degree, double tol);
+
+/**
  * Angle (radians) a planar curve sweeps around point[2]: dim = 2 (x, y), or
  * dim = 3 for a rational curve (homogeneous x, y, w; all w > 0). The sum over
  * the pieces of a closed curve is 2 pi times its winding number around the

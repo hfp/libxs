@@ -16,6 +16,7 @@ libxs_base64_encode_str_out
 libxs_bezier_angle
 libxs_bezier_elevate
 libxs_bezier_eval
+libxs_bezier_roots
 libxs_bezier_segment
 libxs_bezier_split
 libxs_binom

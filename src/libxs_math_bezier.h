@@ -139,6 +139,108 @@ LIBXS_API int libxs_bezier_elevate(double out[],
 }
 
 
+/* Root at t (absolute tolerance tol) of a polynomial whose Bernstein coefficients w over [0, 1] change sign once. */
+LIBXS_API_INLINE double internal_libxs_bezier_root(double work[], const double w[], int degree, double tol)
+{
+  double x0 = 0, x1 = 1, f0 = 0, f1 = 0, x = 0.5, fx = -1;
+  int side = 0, i, it, k;
+  for (i = 0; i <= degree && 0 == f0; ++i) f0 = w[i]; /* a zero end (a root found before): sign of the side */
+  for (i = degree; 0 <= i && 0 == f1; --i) f1 = w[i];
+  for (it = 0; it < 128 && tol < x1 - x0; ++it) { /* Illinois (regula falsi) */
+    const double xs = x1 - f1 * (x1 - x0) / (f1 - f0);
+    const double xm = ((x0 < xs && xs < x1) ? xs : (0.5 * (x0 + x1)));
+    double fm;
+    if (x0 < xm && xm < x1) { /* de Casteljau at xm */
+      memcpy(work, w, sizeof(double) * (degree + 1));
+      for (k = 1; k <= degree; ++k) for (i = 0; i <= degree - k; ++i) work[i] += xm * (work[i + 1] - work[i]);
+      fm = work[0];
+      if (0 > fx || fabs(fm) < fx) { /* the point of least value: a step onto the root leaves bisection the rest */
+        x = xm;
+        fx = fabs(fm);
+      }
+      if (0 < fm * f0) {
+        x0 = xm;
+        f0 = fm;
+        if (1 == side) f1 *= 0.5;
+        side = 1;
+      }
+      else if (0 != fm) {
+        x1 = xm;
+        f1 = fm;
+        if (-1 == side) f0 *= 0.5;
+        side = -1;
+      }
+      else x0 = x1 = xm; /* exact root */
+    }
+    else x0 = x1; /* no point in between: done */
+  }
+  return x;
+}
+
+
+LIBXS_API int libxs_bezier_roots(double roots[], int* nroots,
+  const double coef[], int degree, double tol)
+{
+  int result = ((NULL != nroots && NULL != coef && 0 <= degree && (NULL == roots || 0 <= *nroots))
+    ? EXIT_SUCCESS : EXIT_FAILURE);
+  const int capacity = ((EXIT_SUCCESS == result && NULL != roots) ? *nroots : 0);
+  const double eps = LIBXS_MAX(tol, DBL_EPSILON);
+  double stack[2 * (2 * 64 + 1)], *w = NULL, last = -1; /* intervals still to visit (a, b), or a root (t, t) */
+  int top = 0, n = 0, pool = 0, i;
+  if (EXIT_SUCCESS == result) {
+    for (i = 0; i <= degree && 0 == coef[i]; ++i);
+    if (degree < i) result = EXIT_FAILURE; /* zero polynomial */
+  }
+  if (EXIT_SUCCESS == result) {
+    w = (double*)LIBXS_MATH_MALLOC(sizeof(double) * 2 * (degree + 1), pool);
+    if (NULL == w) result = EXIT_FAILURE;
+  }
+  if (EXIT_SUCCESS == result) { /* depth-first, the lower half first: roots in increasing order */
+    if (0 == coef[degree]) { stack[0] = stack[1] = 1; top = 1; } /* a root at 1: last */
+    stack[2 * top] = 0; stack[2 * top + 1] = 1; ++top;
+    if (0 == coef[0]) { stack[2 * top] = stack[2 * top + 1] = 0; ++top; } /* a root at 0: first */
+  }
+  while (0 < top && EXIT_SUCCESS == result) {
+    const double a = stack[2 * top - 2], b = stack[2 * top - 1];
+    double t = -1;
+    --top;
+    if (a < b) {
+      const double m = 0.5 * (a + b);
+      int var = 0, s = 0;
+      libxs_bezier_segment(w, coef, degree, 1, a, b);
+      for (i = 0; i <= degree; ++i) { /* sign changes of the coefficients (Descartes) */
+        const int si = (0 < w[i] ? 1 : (0 > w[i] ? -1 : 0));
+        if (0 != si) {
+          if (0 != s && si != s) ++var;
+          s = si;
+        }
+      }
+      if (1 == var) t = a + (b - a) * internal_libxs_bezier_root(w + degree + 1, w, degree, eps / (b - a));
+      else if (1 < var) {
+        if (b - a <= eps || m <= a || b <= m) t = m; /* roots closer than the tolerance: one */
+        else { /* the upper half, the root between (if any), then the lower half */
+          libxs_bezier_eval(&t, NULL, w, degree, 1, 0.5);
+          stack[2 * top] = m; stack[2 * top + 1] = b; ++top;
+          if (0 == t) { stack[2 * top] = stack[2 * top + 1] = m; ++top; }
+          stack[2 * top] = a; stack[2 * top + 1] = m; ++top;
+          t = -1;
+        }
+      }
+    }
+    else t = a; /* a root at the end of an interval */
+    if (0 <= t && (0 > last || eps < t - last)) { /* a root (rounding may give both halves the same) */
+      last = t;
+      if (n < capacity) roots[n] = t;
+      ++n;
+    }
+  }
+  if (NULL != roots && capacity < n) result = EXIT_FAILURE; /* all counted, the first ones kept */
+  LIBXS_MATH_FREE(w, pool);
+  if (NULL != nroots) *nroots = n;
+  return result;
+}
+
+
 /* Direction of a control point from the point (rational: projected), or 0 if w <= 0. */
 LIBXS_API_INLINE int internal_libxs_bezier_dir(double d[2], const double w[], int dim, const double point[])
 {

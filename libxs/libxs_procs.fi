@@ -2040,10 +2040,37 @@
      &      INT(SIZE(ctrl, 1), C_INT), C_LOC(point))
         END FUNCTION
 
-        !> B-spline (clamped knots, ctrl(dim, ncontrol)) as nseg Bezier
-        !> segments sharing end points: out(dim, degree*nseg+1), or only
-        !> nseg without out. Knots closer than tol (relative to the
-        !> parameter range, default zero) merge (libxs_bspline_bezier).
+        !> Roots in [0, 1] of a polynomial coef(0:degree) in Bernstein
+        !> form within tol (default: machine epsilon), increasing: up to
+        !> SIZE(roots), or only their number nroots without roots; fails
+        !> if more than fit (see libxs_bezier_roots).
+        FUNCTION libxs_bezier_roots(nroots, coef, tol, roots)           &
+     &  RESULT(status)
+          INTEGER(C_INT), INTENT(OUT) :: nroots
+          REAL(C_DOUBLE), INTENT(IN), CONTIGUOUS, TARGET :: coef(:)
+          REAL(C_DOUBLE), INTENT(IN), OPTIONAL :: tol
+          REAL(C_DOUBLE), INTENT(OUT), CONTIGUOUS, TARGET,              &
+     &      OPTIONAL :: roots(:)
+          INTEGER(C_INT) :: status
+          REAL(C_DOUBLE) :: tolerance
+          tolerance = 0
+          IF (PRESENT(tol)) tolerance = tol
+          IF (PRESENT(roots)) THEN
+            nroots = INT(SIZE(roots), C_INT)
+            status = internal_bezier_roots(C_LOC(roots), nroots,        &
+     &          C_LOC(coef), INT(SIZE(coef) - 1, C_INT), tolerance)
+          ELSE
+            nroots = 0
+            status = internal_bezier_roots(C_NULL_PTR, nroots,          &
+     &          C_LOC(coef), INT(SIZE(coef) - 1, C_INT), tolerance)
+          END IF
+        END FUNCTION
+
+        !> B-spline (knots clamped or not, ctrl(dim, ncontrol)) as nseg
+        !> Bezier segments sharing end points: out(dim, degree*nseg+1),
+        !> or only nseg without out. Knots closer than tol (relative to
+        !> the parameter range, default zero) merge (see
+        !> libxs_bspline_bezier).
         FUNCTION libxs_bspline_bezier(nseg, knots, ctrl, tol, out)      &
      &  RESULT(status)
           INTEGER(C_INT), INTENT(OUT) :: nseg

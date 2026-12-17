@@ -72,7 +72,7 @@
         PUBLIC :: libxs_fprint_bernstein_diff
         PUBLIC :: libxs_bezier_eval, libxs_bezier_split
         PUBLIC :: libxs_bezier_segment, libxs_bezier_elevate
-        PUBLIC :: libxs_bezier_angle
+        PUBLIC :: libxs_bezier_angle, libxs_bezier_roots
         PUBLIC :: libxs_bspline_bezier
         PUBLIC :: libxs_registry_create
         PUBLIC :: libxs_registry_destroy
@@ -2010,6 +2010,17 @@
             TYPE(C_PTR), INTENT(IN), VALUE :: angle, ctrl, point
             INTEGER(C_INT), INTENT(IN), VALUE :: degree, dim
             INTEGER(C_INT) :: internal_bezier_angle
+          END FUNCTION
+
+          ! internal (use libxs_bezier_roots)
+          FUNCTION internal_bezier_roots(roots, nroots, coef,           &
+     &    degree, tol) BIND(C, NAME="libxs_bezier_roots")
+            IMPORT :: C_PTR, C_INT, C_DOUBLE
+            TYPE(C_PTR), INTENT(IN), VALUE :: roots, coef
+            INTEGER(C_INT), INTENT(INOUT) :: nroots
+            INTEGER(C_INT), INTENT(IN), VALUE :: degree
+            REAL(C_DOUBLE), INTENT(IN), VALUE :: tol
+            INTEGER(C_INT) :: internal_bezier_roots
           END FUNCTION
 
           ! internal (use libxs_bspline_bezier)

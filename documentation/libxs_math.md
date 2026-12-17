@@ -538,6 +538,8 @@ int libxs_bezier_segment(double out[],
   const double ctrl[], int degree, int dim, double t0, double t1);
 int libxs_bezier_elevate(double out[],
   const double ctrl[], int degree, int dim);
+int libxs_bezier_roots(double roots[], int* nroots,
+  const double coef[], int degree, double tol);
 int libxs_bezier_angle(double* angle,
   const double ctrl[], int degree, int dim, const double point[]);
 int libxs_bspline_bezier(double out[], int* nseg,
@@ -551,6 +553,16 @@ the control points of the pieces before and after t (de Casteljau), either of
 which may be NULL or the input itself. `libxs_bezier_segment` gives the piece
 between t0 and t1 as a curve over [0, 1], and `libxs_bezier_elevate` the same
 curve with one degree more (degree + 2 points); both may work in place.
+
+`libxs_bezier_roots` finds the roots in [0, 1] of a polynomial in Bernstein
+form (degree + 1 coefficients, i.e., a curve with `dim = 1`), in increasing
+order and within `tol` (absolute, at least the machine epsilon). Intervals are
+halved until their coefficients change sign at most once, and such a root is
+refined. Roots closer than `tol` count once; a root of odd multiplicity is
+found once, while one of even multiplicity (no change of sign) may be missed.
+On entry, `nroots` is the capacity of `roots`, on exit the number of roots: all
+of them, if more than fit (which fails). With `roots` NULL, only the number is
+given. It fails for the zero polynomial.
 
 `libxs_bezier_angle` gives the angle a planar curve sweeps around a point:
 `dim = 2`, or `dim = 3` for a rational curve in homogeneous form (x, y, w with
@@ -578,7 +590,8 @@ From Fortran (`USE libxs`), a curve is an array `ctrl(dim, 0:degree)`, and the
 outputs are shaped likewise: `libxs_bezier_eval(value, ctrl, t[, deriv])`,
 `libxs_bezier_split(ctrl, t[, left][, right])`, `libxs_bezier_segment(out,
 ctrl, t0, t1)`, `libxs_bezier_elevate(out, ctrl)` with one more column,
-`libxs_bezier_angle(angle, ctrl, point)`, and
+`libxs_bezier_roots(nroots, coef[, tol][, roots])` with `coef(0:degree)` and
+up to `SIZE(roots)` roots, `libxs_bezier_angle(angle, ctrl, point)`, and
 `libxs_bspline_bezier(nseg, knots, ctrl[, tol][, out])`, which fails if `out`
 has fewer than degree * nseg + 1 columns. They return zero on success.
 
