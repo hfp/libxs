@@ -185,7 +185,7 @@ LIBXS_API int libxs_bezier_roots(double roots[], int* nroots,
     ? EXIT_SUCCESS : EXIT_FAILURE);
   const int capacity = ((EXIT_SUCCESS == result && NULL != roots) ? *nroots : 0);
   const double eps = LIBXS_MAX(tol, DBL_EPSILON);
-  double stack[2 * (2 * 64 + 1)], *w = NULL, last = -1; /* intervals still to visit (a, b), or a root (t, t) */
+  double stack[4 * (2 * 64 + 1)], *w = NULL, last = -1; /* intervals (a, b, f(a), f(b)) to visit, or a root (t, t) */
   int top = 0, n = 0, pool = 0, i;
   if (EXIT_SUCCESS == result) {
     for (i = 0; i <= degree && 0 == coef[i]; ++i);
@@ -197,17 +197,19 @@ LIBXS_API int libxs_bezier_roots(double roots[], int* nroots,
   }
   if (EXIT_SUCCESS == result) { /* depth-first, the lower half first: roots in increasing order */
     if (0 == coef[degree]) { stack[0] = stack[1] = 1; top = 1; } /* a root at 1: last */
-    stack[2 * top] = 0; stack[2 * top + 1] = 1; ++top;
-    if (0 == coef[0]) { stack[2 * top] = stack[2 * top + 1] = 0; ++top; } /* a root at 0: first */
+    stack[4 * top] = 0; stack[4 * top + 1] = 1; stack[4 * top + 2] = coef[0]; stack[4 * top + 3] = coef[degree]; ++top;
+    if (0 == coef[0]) { stack[4 * top] = stack[4 * top + 1] = 0; ++top; } /* a root at 0: first */
   }
   while (0 < top && EXIT_SUCCESS == result) {
-    const double a = stack[2 * top - 2], b = stack[2 * top - 1];
+    const double a = stack[4 * top - 4], b = stack[4 * top - 3];
     double t = -1;
     --top;
     if (a < b) {
       const double m = 0.5 * (a + b);
       int var = 0, s = 0;
       libxs_bezier_segment(w, coef, degree, 1, a, b);
+      w[0] = stack[4 * top + 2]; /* ends as both neighbors saw them: rounding cannot hide a sign change */
+      w[degree] = stack[4 * top + 3];
       for (i = 0; i <= degree; ++i) { /* sign changes of the coefficients (Descartes) */
         const int si = (0 < w[i] ? 1 : (0 > w[i] ? -1 : 0));
         if (0 != si) {
@@ -219,10 +221,11 @@ LIBXS_API int libxs_bezier_roots(double roots[], int* nroots,
       else if (1 < var) {
         if (b - a <= eps || m <= a || b <= m) t = m; /* roots closer than the tolerance: one */
         else { /* the upper half, the root between (if any), then the lower half */
-          libxs_bezier_eval(&t, NULL, w, degree, 1, 0.5);
-          stack[2 * top] = m; stack[2 * top + 1] = b; ++top;
-          if (0 == t) { stack[2 * top] = stack[2 * top + 1] = m; ++top; }
-          stack[2 * top] = a; stack[2 * top + 1] = m; ++top;
+          const double fa = w[0], fb = w[degree];
+          libxs_bezier_eval(&t, NULL, w, degree, 1, 0.5); /* f(m) once, for both halves */
+          stack[4 * top] = m; stack[4 * top + 1] = b; stack[4 * top + 2] = t; stack[4 * top + 3] = fb; ++top;
+          if (0 == t) { stack[4 * top] = stack[4 * top + 1] = m; ++top; }
+          stack[4 * top] = a; stack[4 * top + 1] = m; stack[4 * top + 2] = fa; stack[4 * top + 3] = t; ++top;
           t = -1;
         }
       }
