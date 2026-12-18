@@ -261,7 +261,7 @@ int main(void)
       }
     }
   }
-  if (EXIT_SUCCESS == result) { /* roots: outside [0, 1] left out, at the ends and halving points, close, triple */
+  if (EXIT_SUCCESS == result) { /* roots: outside [0, 1] left out, at the ends and halving points, close, triple, Rump, Wilkinson */
     const double given[] = { 0.9, -0.2, 0.36, 1.5, 0.1, 0.35 }, want[] = { 0.1, 0.35, 0.36, 0.9 };
     const double ends[] = { 1, 0.25, 0, 0.5 }, endw[] = { 0, 0.25, 0.5, 1 };
     const double triple[] = { 0.7, 0.3, 0.3, 0.3 }, triplew[] = { 0.3, 0.7 }, lin[] = { 0.3 };
@@ -289,6 +289,57 @@ int main(void)
       if (EXIT_SUCCESS == libxs_bezier_roots(roots, &nr, coef, 2, 0)) {
         fprintf(stderr, "roots: the zero polynomial is accepted\n");
         result = EXIT_FAILURE;
+      }
+    }
+    if (EXIT_SUCCESS == result) { /* Rump's polynomial (degree 9) of a root at a halving point: values cancel to noise */
+      static const double rump_half[] = {
+        -1.2664507829602483e+38, -9.8508105412827352e+37, -7.0367943919768448e+37, -4.2224593547064855e+37,
+        -1.4078054024913097e+37, 1.4071674916510479e+37, 4.2224593547049715e+37, 7.038070213656864e+37,
+        9.8540000954951468e+37, 1.2670249027210264e+38
+      };
+      static const double rump_38[] = {
+        -9.4989190165118667e+37, -6.6849028554027386e+37, -3.8705678097007682e+37, -1.0559138524261151e+37,
+        1.759059043403082e+37, 4.5743509047707022e+37, 7.3899617586626441e+37, 1.0205891632066824e+38,
+        1.3022140551973182e+38, 1.5838708545373669e+38
+      };
+      static const double rump_narrow[] = {
+        -1.2370483732179178e+35, -9.6214879556095419e+34, -6.872491874860398e+34, -4.1234954899317257e+34,
+        -1.3744988008234974e+34, 1.3744981924643112e+34, 4.1234954899317257e+34, 6.8724930915787707e+34,
+        9.6214909974054705e+34, 1.2370489207411852e+35
+      };
+      const double* const rump[] = { rump_half, rump_38, rump_narrow };
+      const double rumpw[] = { 0.5, 0.375, 0.5 };
+      int k;
+      for (k = 0; k < 3 && EXIT_SUCCESS == result; ++k) {
+        nr = 2;
+        if (EXIT_SUCCESS != libxs_bezier_roots(roots, &nr, rump[k], 9, 1E-13) || 1 != nr || 1E-12 < fabs(roots[0] - rumpw[k])) {
+          fprintf(stderr, "roots (Rump %i): %i roots, the first at %.17g, expected %.17g\n", k, nr, roots[0], rumpw[k]);
+          result = EXIT_FAILURE;
+        }
+      }
+    }
+    if (EXIT_SUCCESS == result) { /* Wilkinson's polynomial of degree 20, roots k/21 */
+      static const double wilk[] = { /* correctly rounded: a rounding of the builder moves roots by 1E-9 */
+        8.7445753072965504e-09, -2.4289165329040658e-08, 5.7835723049815771e-08, -1.2069835416641299e-07,
+        2.2396345167272908e-07, -3.7317943567254429e-07, 5.6229326967385456e-07, -7.699850397270919e-07,
+        9.6161013746874175e-07, -1.0978024735498947e-06, 1.1471928790446529e-06, -1.0978024735498947e-06,
+        9.6161013746874175e-07, -7.699850397270919e-07, 5.6229326967385456e-07, -3.7317943567254429e-07,
+        2.2396345167272908e-07, -1.2069835416641299e-07, 5.7835723049815771e-08, -2.4289165329040658e-08,
+        8.7445753072965504e-09
+      };
+      double wroot[20], wroots[24];
+      int k;
+      for (k = 0; k < 20; ++k) wroot[k] = (k + 1) / 21.0;
+      nr = 24;
+      if (EXIT_SUCCESS != libxs_bezier_roots(wroots, &nr, wilk, 20, 1E-13) || 20 != nr) {
+        fprintf(stderr, "roots (Wilkinson): %i roots, expected 20\n", nr);
+        result = EXIT_FAILURE;
+      }
+      for (k = 0; k < nr && EXIT_SUCCESS == result; ++k) {
+        if (1E-9 < fabs(wroots[k] - wroot[k])) {
+          fprintf(stderr, "roots (Wilkinson): root %i at %.17g, expected %.17g\n", k, wroots[k], wroot[k]);
+          result = EXIT_FAILURE;
+        }
       }
     }
   }
