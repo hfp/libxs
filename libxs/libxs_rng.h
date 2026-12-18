@@ -120,6 +120,13 @@ LIBXS_API unsigned int libxs_rng_u32(unsigned int n);
 LIBXS_API double libxs_rng_f64(void);
 
 /**
+ * Returns a single-precision value in the interval [0, 1) with
+ * full 24-bit mantissa resolution (never rounds up to 1).
+ * Thread-safe: each thread has independent PRNG state.
+ */
+LIBXS_API float libxs_rng_f32(void);
+
+/**
  * Fill a buffer with pseudo-random bytes.
  * Thread-safe: each thread has independent PRNG state.
  */

@@ -346,6 +346,7 @@ libxs_ring_peek
 libxs_ring_release
 libxs_ring_reserve
 libxs_ring_size
+libxs_rng_f32
 libxs_rng_f64
 libxs_rng_seq
 libxs_rng_set_seed

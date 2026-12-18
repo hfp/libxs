@@ -84,3 +84,11 @@ LIBXS_API double libxs_rng_f64(void)
   return (double)(internal_libxs_rng_splitmix64(&internal_libxs_rng_state) >> 11)
     * (1.0 / 9007199254740992.0); /* 1 / 2^53 */
 }
+
+
+LIBXS_API float libxs_rng_f32(void)
+{
+  /* top 24 bits give the full float mantissa; the result is in [0, 1) */
+  return (float)(internal_libxs_rng_splitmix64(&internal_libxs_rng_state) >> 40)
+    * (1.0f / 16777216.0f); /* 1 / 2^24 */
+}

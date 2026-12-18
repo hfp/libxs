@@ -8,6 +8,7 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 #include <libxs/libxs_perm.h>
+#include <libxs/libxs_rng.h>
 
 #if defined(_DEBUG)
 # define FPRINTF(STREAM, ...) do { fprintf(STREAM, __VA_ARGS__); } while(0)
@@ -435,10 +436,10 @@ static int bvh_check(int n, int leaf, unsigned int seed)
   int* const seen = (int*)malloc(sizeof(int) * n);
   int result = ((NULL != box && NULL != nodebox && NULL != node && NULL != items && NULL != seen) ? 0 : 1);
   int nnodes = 0, i, j, r;
-  srand(seed);
+  libxs_rng_set_seed(seed);
   for (i = 0; i < n && 0 == result; ++i) { /* boxes of random place and size, a few coincide */
     for (j = 0; j < 3; ++j) {
-      const float c = (float)rand() / RAND_MAX, e = 0.05f * (float)rand() / RAND_MAX;
+      const float c = libxs_rng_f32(), e = 0.05f * libxs_rng_f32();
       box[6 * i + j] = (0 < i && 0 == i % 17) ? box[6 * (i - 1) + j] : (c - e);
       box[6 * i + 3 + j] = (0 < i && 0 == i % 17) ? box[6 * (i - 1) + 3 + j] : (c + e);
     }
@@ -458,8 +459,8 @@ static int bvh_check(int n, int leaf, unsigned int seed)
     double eye[3], dir[3], inv[3];
     int octant = 0, nd, k;
     for (j = 0; j < 3; ++j) {
-      eye[j] = 2.0 * rand() / RAND_MAX - 0.5;
-      dir[j] = (double)rand() / RAND_MAX - eye[j];
+      eye[j] = 2.0 * libxs_rng_f64() - 0.5;
+      dir[j] = libxs_rng_f64() - eye[j];
       if (0 == dir[j]) dir[j] = 1E-9;
       inv[j] = 1 / dir[j];
       if (0 > dir[j]) octant |= 1 << j;

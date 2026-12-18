@@ -74,6 +74,14 @@ Return a double-precision value in \[0, 1) with full 53-bit
 mantissa resolution. Thread-safe.
 
 ```C
+float libxs_rng_f32(void);
+```
+
+Return a single-precision value in \[0, 1) with full 24-bit
+mantissa resolution. Unlike a double converted to float, it never
+rounds up to 1. Thread-safe.
+
+```C
 void libxs_rng_seq(void* data, size_t nbytes);
 ```
 

@@ -24,6 +24,9 @@ LIBXS_EXTERN_C int headeronly_aux(void)
     { const double f = libxs_rng_f64();
       if (0 > f || 1 < f) result = EXIT_FAILURE;
     }
+    { const float f = libxs_rng_f32();
+      if (0 > f || 1 <= f) result = EXIT_FAILURE;
+    }
   }
   { const unsigned int s = libxs_isqrt_u32(49);
     if (7 != s) result = EXIT_FAILURE;
