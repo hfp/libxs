@@ -309,7 +309,6 @@ int main(void)
       };
       const double* const rump[] = { rump_half, rump_38, rump_narrow };
       const double rumpw[] = { 0.5, 0.375, 0.5 };
-      int k;
       for (k = 0; k < 3 && EXIT_SUCCESS == result; ++k) {
         nr = 2;
         if (EXIT_SUCCESS != libxs_bezier_roots(roots, &nr, rump[k], 9, 1E-13) || 1 != nr || 1E-12 < fabs(roots[0] - rumpw[k])) {
@@ -328,7 +327,6 @@ int main(void)
         8.7445753072965504e-09
       };
       double wroot[20], wroots[24];
-      int k;
       for (k = 0; k < 20; ++k) wroot[k] = (k + 1) / 21.0;
       nr = 24;
       if (EXIT_SUCCESS != libxs_bezier_roots(wroots, &nr, wilk, 20, 1E-13) || 20 != nr) {
