@@ -8,10 +8,20 @@ permissions:
 # hence several of them: compare timings within a job, not across jobs. A driver
 # (script_url) replaces the direct run; it is called as
 #   driver.py --samples DIR --params-dir DIR --binary predict_params.x --out DIR [script_args]
-# and only runs if its SHA-256 matches script_sha256.
+# and only runs if its SHA-256 matches script_sha256. The series samples replace
+# predict_params.x with sample=series: each runs as the campaign runs it, once per
+# number of windows of the series ensemble (LIBXS_PREDICT_ENSEMBLE), in one job.
 on:
   workflow_dispatch:
     inputs:
+      sample:
+        description: "What runs"
+        type: choice
+        options: [params, series]
+        default: params
+      ensemble:
+        description: "Windows of the series ensemble, one run each (sample=series)"
+        default: "1 4 5"
       args:
         description: "Arguments of predict_params.x"
         default: "0.8 mix xgb"
@@ -49,6 +59,8 @@ jobs:
       matrix:
         job: [1, 2, 3, 4, 5, 6]
     env:
+      SAMPLE: ${{ github.event.inputs.sample }}
+      ENSEMBLE: ${{ github.event.inputs.ensemble }}
       PREDICT_ARGS: ${{ github.event.inputs.args }}
       FILE_URL: ${{ github.event.inputs.file_url }}
       HOLDOUT_URL: ${{ github.event.inputs.holdout_url }}
@@ -105,6 +117,7 @@ jobs:
         echo "XGBOOST_ROOT=${RUNNER_TEMP}/xgboost" >> "$GITHUB_ENV"
 
     - name: Build
+      if: env.SAMPLE != 'series'
       working-directory: samples/predict
       run: |
         make -j "$(nproc)" ${BUILD_FLAGS} predict_params.x
@@ -112,7 +125,58 @@ jobs:
           echo "ERROR: predict_params.x is not linked against XGBoost"; exit 1
         fi
 
+    # The arguments are the campaign's; the mean over the forecast steps per table.
+    - name: Run series
+      if: env.SAMPLE == 'series'
+      working-directory: samples/predict
+      shell: bash
+      run: |
+        make -j "$(nproc)" ${BUILD_FLAGS} predict_sunspots.x predict_discharge.x \
+          predict_soi.x predict_ett.x
+        mkdir -p output
+        export OMP_NUM_THREADS=${OMP_NUM_THREADS:-$(nproc)}
+        {
+          lscpu
+          "${CC:-cc}" --version
+          git rev-parse HEAD
+          echo "BUILD_FLAGS=${BUILD_FLAGS} OMP_NUM_THREADS=${OMP_NUM_THREADS}"
+          sha256sum predict_sunspots.x predict_discharge.x predict_soi.x predict_ett.x
+        } > output/system.txt
+        for N in ${ENSEMBLE}; do
+          if ! echo "${N}" | grep -qE '^[0-9]+$'; then
+            echo "ERROR: \"${N}\" is not a number of windows"; exit 1
+          fi
+          export LIBXS_PREDICT_ENSEMBLE=${N}
+          for CASE in sunspots discharge soi ett; do
+            case "${CASE}" in
+            sunspots) ARGS=(predict_sunspots.csv 0.8) ;;
+            discharge) ARGS=(predict_discharge.tsv 0.8) ;;
+            soi) ARGS=(predict_soi_tahiti.dat predict_soi_darwin.dat 0.8) ;;
+            ett) ARGS=(predict_ett.csv 1 none compress0.9) ;;
+            esac
+            START=$(date +%s.%N)
+            "./predict_${CASE}.x" "${ARGS[@]}" > "output/${CASE}_e${N}.txt" 2>&1
+            awk -v a="${START}" -v b="$(date +%s.%N)" \
+              'BEGIN { printf "Wall: %.1f s\n", b - a }' >> "output/${CASE}_e${N}.txt"
+          done
+        done
+        cd output
+        {
+          echo '### series ensemble'
+          echo '```'
+          for FILE in $(ls ./*_e*.txt | LC_ALL=C sort); do
+            echo "${FILE#./}: $(awk '
+              /^Forecast quality/ { on = 1; s = n = 0; next }
+              on && /^  t\+/ { s += $2; ++n; next }
+              on && !/^  step/ { if (n) printf "%.4g ", s / n; on = 0 }
+              /^ *(MSE|MAE)/ { printf "%s ", $0 }
+              /^Wall:/ { printf "| %s", $0 }' "${FILE}")"
+          done
+          echo '```'
+        } | tee -a "$GITHUB_STEP_SUMMARY"
+
     - name: Run
+      if: env.SAMPLE != 'series'
       working-directory: samples/predict
       shell: bash
       run: |
