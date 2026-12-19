@@ -4683,8 +4683,12 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe(
               for (t = cut; t + h <= cut + nval && t + h <= nts; ++t) {
                 const int we = qi.window;
                 if (t >= we) {
-                  for (j = 0; j < we * s; ++j) {
-                    x[j] = model->ts_buf[(size_t)(t - we) * s + j];
+                  int si;
+                  /* one series after the other, as the build lays out its windows */
+                  for (si = 0; si < s; ++si) {
+                    for (j = 0; j < we; ++j) {
+                      x[si * we + j] = model->ts_buf[(size_t)(t - we + j) * s + si];
+                    }
                   }
                   for (j = 0; j < a; ++j) {
                     x[we * s + j] = model->aux_buf[(size_t)(t - 1) * a + j];

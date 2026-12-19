@@ -36,6 +36,7 @@ set(
   predict_prob
   predict_reach
   predict_serial
+  predict_series
   predict_shape
   predict_unique
   predict_weights
