@@ -461,10 +461,11 @@ LIBXS_API void libxs_predict_set_series_deriv(libxs_predict_t* model,
 /**
  * Declare naux exogenous per-timestep features carried alongside the
  * series. They are not windowed and not transformed: each training
- * window uses the naux values sampled at its prediction origin, and
- * push accepts nseries + naux values per timestep. Useful for calendar
- * or other covariates (e.g. day-of-year). Default 0. Must be called
- * before push.
+ * window uses the naux values of its first forecast step, the step right
+ * after the window, and a query supplies them for the same step. push
+ * accepts nseries + naux values per timestep. Useful for calendar or
+ * other covariates known ahead (e.g. day-of-year). Default 0. Must be
+ * called before push.
  */
 LIBXS_API void libxs_predict_set_series_aux(libxs_predict_t* model,
   int naux);

@@ -301,7 +301,8 @@ several builds (see `LIBXS_PREDICT_WINDOW_FOLDS`).
   the target window as inputs (default 0). Call before push.
 - set_series_aux: naux exogenous per-timestep features (e.g.
   day-of-year), pushed after the series values and neither windowed
-  nor transformed (default 0). Call before push.
+  nor transformed (default 0). A window and a query take them from
+  the first forecast step, right after the window. Call before push.
 - set_series_level: read every window relative to the mean of its
   last nlevel values and give a forecast the query's level back.
   nlevel>0 applies it, negative is off, 0 (default) is decided at

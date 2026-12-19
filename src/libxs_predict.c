@@ -4690,8 +4690,9 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe(
                       x[si * we + j] = model->ts_buf[(size_t)(t - we + j) * s + si];
                     }
                   }
+                  /* sampled at the first forecast step, as the build samples them */
                   for (j = 0; j < a; ++j) {
-                    x[we * s + j] = model->aux_buf[(size_t)(t - 1) * a + j];
+                    x[we * s + j] = model->aux_buf[(size_t)t * a + j];
                   }
                   libxs_predict_eval(NULL, probe, x, y, NULL, 1);
                   for (j = 0; j < h; ++j) {

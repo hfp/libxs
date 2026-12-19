@@ -146,7 +146,7 @@ int main(int argc, char* argv[])
           libxs_predict_info_t info;
           int i;
           for (i = 0; i < window; ++i) inputs[i] = series[t - window + i];
-          if (0 != naux) inputs[window] = phase[t - 1];
+          if (0 != naux) inputs[window] = phase[t]; /* the first forecast step */
           libxs_predict_eval(NULL, model, inputs, outputs, &info, 1);
           for (h = 0; h < HORIZON; ++h) {
             const double err = LIBXS_FABS(outputs[h] - series[t + h]);
