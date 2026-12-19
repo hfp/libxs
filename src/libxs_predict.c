@@ -41,7 +41,7 @@
  * 1 (v1.0.0), so the reader gates each field on the version it appeared in.
  */
 #if !defined(LIBXS_PREDICT_VERSION)
-#  define LIBXS_PREDICT_VERSION 2
+#  define LIBXS_PREDICT_VERSION 3
 #endif
 #if !defined(LIBXS_PREDICT_KNN)
 #  define LIBXS_PREDICT_KNN 32
@@ -53,6 +53,10 @@
 /* Recent values a pyramid window keeps as they are; older ones enter as means over blocks doubling from this length. */
 #if !defined(LIBXS_PREDICT_PYRAMID)
 #  define LIBXS_PREDICT_PYRAMID 4
+#endif
+/* Windows a series ensemble takes at most (see libxs_predict_set_series_ensemble). */
+#if !defined(LIBXS_PREDICT_ENSMAX)
+#  define LIBXS_PREDICT_ENSMAX 16
 #endif
 /* Groups of inputs a focus is chosen among, a mask of them being one byte. */
 #define LIBXS_PREDICT_FOCUSGROUPS 8
@@ -618,6 +622,9 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   /** Window views: nbank requested, bank_w[] lags each view reads. */
   int nbank;
   int* bank_w;
+  /* Series ensemble: windows requested (zero in a member), the members besides the model. */
+  int nens, nmember;
+  libxs_predict_t** member;
   /**
    * Shape of a series window (see set_series_level, set_series_pyramid): the
    * requests (positive: as given, zero: the build's trial decides, negative:
@@ -865,6 +872,7 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
   libxs_predict_t* model, int nclusters, int order, double quality,
   int tid, int ntasks);
 LIBXS_API_INLINE void internal_libxs_predict_bank_all(libxs_predict_t* model);
+LIBXS_API_INLINE void internal_libxs_predict_ens_free(libxs_predict_t* model);
 
 
 /** Releases what one cluster holds (not the cluster itself). */
@@ -2858,6 +2866,7 @@ LIBXS_API libxs_predict_t* libxs_predict_create(int ninputs, int noutputs)
       model->diff_mode = -1;
       model->coord_sel = -1;
       model->nbank = 1;
+      model->nens = 1;
     }
   }
   return model;
@@ -2923,6 +2932,7 @@ LIBXS_API void libxs_predict_destroy(libxs_predict_t* model)
     free(model->hknn_po_groups);
     internal_libxs_predict_rf_free(model->rf);
     free(model->input_rep);
+    internal_libxs_predict_ens_free(model);
     free(model);
   }
 }
@@ -3055,6 +3065,13 @@ LIBXS_API void libxs_predict_set_series_bank(libxs_predict_t* model, int nbank)
 {
   LIBXS_ASSERT(NULL != model);
   model->nbank = (1 < nbank) ? nbank : 1;
+}
+
+
+LIBXS_API void libxs_predict_set_series_ensemble(libxs_predict_t* model, int nwindow)
+{
+  LIBXS_ASSERT(NULL != model);
+  if (NULL != model) model->nens = LIBXS_CLMP(nwindow, 1, LIBXS_PREDICT_ENSMAX);
 }
 
 
@@ -4899,6 +4916,196 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_diff_apply(
 }
 
 
+/**
+ * Period of the target: the first lag at which the autocorrelation of its steps
+ * peaks above noise, confirmed by a peak again within one lag of twice it. A lag
+ * that merely stands out once is not a period, and a level that many values long
+ * then reads the series wrongly. Zero where there is none.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_ts_period(
+  const libxs_predict_t* model, int wcap)
+{
+  const int s = model->nseries;
+  const int n = model->nts - 1;
+  const int tgt = model->target;
+  const int maxlag = LIBXS_MIN(2 * wcap + 2, n / 2);
+  int result = 0;
+  if (8 <= wcap && 8 <= maxlag) {
+    int acf_pool = 0;
+    double* const acf = (double*)LIBXS_PREDICT_MALLOC(
+      ((size_t)maxlag + n) * sizeof(double), acf_pool);
+    if (NULL != acf) {
+      double* const dx = acf + maxlag;
+      const int kmax = LIBXS_MIN(wcap + 1, maxlag - 1);
+      double mean = 0;
+      int i, k, done = 0;
+      for (i = 0; i < n; ++i) {
+        dx[i] = model->ts_buf[(size_t)(i + 1) * s + tgt] - model->ts_buf[(size_t)i * s + tgt];
+        mean += dx[i];
+      }
+      mean /= n;
+      for (i = 0; i < n; ++i) dx[i] -= mean;
+      internal_libxs_autocorr(dx, n, 1, acf, maxlag);
+      if (0 < acf[0]) {
+        const double bound = 2.0 / sqrt((double)n) * acf[0];
+        double top = 0;
+        for (k = 2; k < kmax; ++k) {
+          if (acf[k] > acf[k - 1] && acf[k] >= acf[k + 1] && acf[k] > top) top = acf[k];
+        }
+        for (k = 2; 0 == done && bound < top && k < kmax; ++k) {
+          if (acf[k] > acf[k - 1] && acf[k] >= acf[k + 1]
+            && acf[k] > bound && 2 * acf[k] >= top)
+          {
+            for (i = 2 * k - 1; i <= 2 * k + 1 && i < maxlag - 1; ++i) {
+              if (acf[i] > acf[i - 1] && acf[i] >= acf[i + 1] && acf[i] > bound) result = k;
+            }
+            done = 1;
+          }
+        }
+      }
+      LIBXS_PREDICT_FREE(acf, acf_pool);
+    }
+  }
+  return result;
+}
+
+
+/**
+ * A member of a series ensemble: configured as the model, with its own window and
+ * level, and pushed the series as the model holds it before expanding it.
+ */
+LIBXS_API_INLINE libxs_predict_t* internal_libxs_predict_ens_member(
+  const libxs_predict_t* model, int w, int level)
+{
+  const int s = model->nseries, a = model->naux, n = model->noutputs;
+  const int m = s * w + model->nderiv + a;
+  libxs_predict_t* result = libxs_predict_create(m, n);
+  int ok = (NULL != result && s + a <= LIBXS_PREDICT_HMAX) ? EXIT_SUCCESS : EXIT_FAILURE;
+  if (EXIT_SUCCESS == ok) {
+    result->nens = 0;
+    result->eval_mode = model->eval_mode;
+    result->central = model->central;
+    result->refine = model->refine;
+    result->smooth = model->smooth;
+    result->consistency = model->consistency;
+    result->quantile = model->quantile;
+    result->floor = model->floor;
+    result->decompose = model->decompose;
+    result->decompose_fixed = model->decompose_fixed;
+    result->nseries = s;
+    result->window = w;
+    result->target = model->target;
+    result->naux = a;
+    result->nderiv = model->nderiv;
+    result->nbank = model->nbank;
+    result->ts_level = level;
+    result->ts_pyramid = model->ts_pyramid;
+    result->diff_mode = model->diff_mode;
+    result->missing_mode = model->missing_mode;
+    result->rf_ntrees = model->rf_ntrees;
+    result->rf_depth = model->rf_depth;
+    result->kreq = model->kreq;
+    result->coord = model->coord;
+    libxs_predict_set_reach(result, model->reach);
+    libxs_predict_set_focus(result, model->focus);
+    if (NULL != model->transforms) {
+      result->transforms = (int*)malloc((size_t)n * sizeof(int));
+      if (NULL != result->transforms) {
+        memcpy(result->transforms, model->transforms, (size_t)n * sizeof(int));
+      }
+      else ok = EXIT_FAILURE;
+    }
+  }
+  if (EXIT_SUCCESS == ok && NULL != model->weights) {
+    /* per series the most recent lags of the model's weights, then what follows the windows */
+    const int tail = model->nderiv + a, b = (model->ninputs - tail) / s;
+    result->weights = (double*)malloc((size_t)m * sizeof(double));
+    if (NULL != result->weights && w <= b) {
+      int si;
+      for (si = 0; si < s; ++si) {
+        memcpy(result->weights + (size_t)si * w, model->weights + (size_t)si * b + (b - w),
+          (size_t)w * sizeof(double));
+      }
+      memcpy(result->weights + (size_t)s * w, model->weights + (size_t)s * b,
+        (size_t)tail * sizeof(double));
+    }
+    else ok = EXIT_FAILURE;
+  }
+  if (EXIT_SUCCESS == ok) {
+    double row[LIBXS_PREDICT_HMAX];
+    int t;
+    for (t = 0; t < model->nts && EXIT_SUCCESS == ok; ++t) {
+      memcpy(row, model->ts_buf + (size_t)t * s, (size_t)s * sizeof(double));
+      if (0 < a) memcpy(row + s, model->aux_buf + (size_t)t * a, (size_t)a * sizeof(double));
+      ok = libxs_predict_push(NULL, result, row, NULL);
+    }
+  }
+  if (EXIT_SUCCESS != ok) {
+    libxs_predict_destroy(result);
+    result = NULL;
+  }
+  return result;
+}
+
+
+LIBXS_API_INLINE void internal_libxs_predict_ens_free(libxs_predict_t* model)
+{
+  int i;
+  for (i = 0; i < model->nmember; ++i) libxs_predict_destroy(model->member[i]);
+  free(model->member);
+  model->member = NULL;
+  model->nmember = 0;
+}
+
+
+/**
+ * Decides the members of a series ensemble (see libxs_predict_set_series_ensemble)
+ * and pushes them the series. Called before the series is expanded, which
+ * differences it in place, and it builds nothing: the model becomes the member
+ * with the longest window, which is the cap, so that a window set by the caller
+ * remains what a query holds.
+ */
+LIBXS_API_INLINE void internal_libxs_predict_ens_plan(libxs_predict_t* model)
+{
+  const char* const env = getenv("LIBXS_PREDICT_ENSEMBLE");
+  if (NULL != env && 0 < model->nens) libxs_predict_set_series_ensemble(model, atoi(env));
+  internal_libxs_predict_ens_free(model);
+  if (1 < model->nens && 0 < model->nseries && 0 < model->nts) {
+    const int nwin = model->nens;
+    const int wcap = (0 < model->window) ? model->window
+      : internal_libxs_predict_ts_window_cap(model, model->ninputs);
+    const int vary = (1 == model->nseries && 0 > model->diff_mode
+      && 0 == model->ts_level) ? 1 : 0;
+    const int period = (0 != vary) ? internal_libxs_predict_ts_period(model, wcap) : 0;
+    int level[2], win[LIBXS_PREDICT_ENSMAX], nlevel = 1, nw = 0, k, i;
+    level[0] = (0 != vary) ? 1 : model->ts_level;
+    if (0 != vary) level[nlevel++] = (0 < period) ? period : -1;
+    for (k = 0; k < nwin - 1; ++k) { /* evenly in the logarithm from an eighth of the cap */
+      const double v = wcap * pow(8.0, (double)k / (nwin - 1) - 1.0);
+      const int w = (0 < period)
+        ? (LIBXS_MAX(LIBXS_ROUNDX(int, v / period), 1) * period) : LIBXS_ROUNDX(int, v);
+      if (2 <= w && w < wcap && (0 == nw || w != win[nw - 1])) win[nw++] = w;
+    }
+    win[nw++] = wcap;
+    if (2 <= wcap && 1 < nw * nlevel) {
+      model->member = (libxs_predict_t**)calloc(
+        (size_t)nw * nlevel - 1, sizeof(libxs_predict_t*));
+      for (k = 0; k < nw && NULL != model->member; ++k) {
+        for (i = 0; i < nlevel; ++i) {
+          if (k != nw - 1 || 0 != i) {
+            libxs_predict_t* const member = internal_libxs_predict_ens_member(
+              model, win[k], level[i]);
+            if (NULL != member) model->member[model->nmember++] = member;
+          }
+        }
+      }
+      model->window = wcap;
+      model->ts_level = level[0];
+    }
+  }
+}
+
+
 LIBXS_API_INLINE void internal_libxs_predict_ts_expand(libxs_predict_t* model)
 {
   const int s = model->nseries;
@@ -4913,6 +5120,8 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_expand(libxs_predict_t* model)
   int t;
   if (NULL != lenv) model->ts_level = atoi(lenv);
   if (NULL != penv) model->ts_pyramid = atoi(penv);
+  /* before the series is differenced in place, from which the members are pushed */
+  internal_libxs_predict_ens_plan(model);
   /* before the window is sized, whose trial reads the shape */
   internal_libxs_predict_ts_shape_trial(model);
   if (0 >= model->window) {
@@ -5911,6 +6120,38 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_grow(libxs_barrier_t* team,
 }
 
 
+/**
+ * Builds the members of a series ensemble, every task taking part in each one as
+ * in the model's own build. A member takes the decomposition the model settled
+ * on rather than selecting its own, which would cost every member the folds of
+ * the selection; one that fails is dropped.
+ */
+LIBXS_API_INLINE void internal_libxs_predict_ens_build(libxs_barrier_t* team,
+  libxs_predict_t* model, int nclusters, int order, double quality,
+  int tid, int ntasks)
+{
+  int i, k = 0;
+  for (i = 0; i < model->nmember; ++i) {
+    libxs_predict_t* const member = model->member[i];
+    if (0 == tid && 0 == member->decompose_fixed) {
+      member->decompose = model->decompose;
+      member->decompose_fixed = 1;
+    }
+    libxs_barrier_wait(team);
+    libxs_predict_build_task(member, nclusters, order, quality, tid, ntasks);
+  }
+  libxs_barrier_wait(team);
+  if (0 == tid) {
+    for (i = 0; i < model->nmember; ++i) {
+      if (0 != model->member[i]->built) model->member[k++] = model->member[i];
+      else libxs_predict_destroy(model->member[i]);
+    }
+    model->nmember = k;
+  }
+  libxs_barrier_wait(team);
+}
+
+
 LIBXS_API int libxs_predict_build(libxs_predict_t* model,
   int nclusters, int order, double quality)
 {
@@ -5931,6 +6172,9 @@ LIBXS_API int libxs_predict_build(libxs_predict_t* model,
   if (NULL != model) {
     free(model->input_rep);
     model->input_rep = NULL;
+  }
+  if (EXIT_SUCCESS == result) {
+    internal_libxs_predict_ens_build(NULL, model, nclusters, order, quality, 0, 1);
   }
   return result;
 }
@@ -6001,6 +6245,9 @@ LIBXS_API int libxs_predict_build_task(libxs_predict_t* model,
   if (0 == tid) {
     free(model->input_rep);
     model->input_rep = NULL;
+  }
+  if (EXIT_SUCCESS == result) {
+    internal_libxs_predict_ens_build(team, model, nclusters, order, quality, tid, ntasks);
   }
   return result;
 }
@@ -6858,12 +7105,8 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
 }
 
 
-/**
- * The public evaluation with the buffer made explicit: scratch, when given,
- * receives what info points into (EVALBYTES), so callers evaluating one model
- * concurrently without a lock can each read their own results.
- */
-LIBXS_API_INLINE void internal_libxs_predict_eval_scratch(libxs_lock_t* lock,
+/* One model's evaluation, averaging its window views where it has them. */
+LIBXS_API_INLINE void internal_libxs_predict_eval_views(libxs_lock_t* lock,
   const libxs_predict_t* model, const double inputs[], double outputs[],
   libxs_predict_info_t* info, int nblend, double* scratch)
 {
@@ -6914,6 +7157,75 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_scratch(libxs_lock_t* lock,
       for (j = 0; j < n; ++j) outputs[j] = acc[j] / nacc;
       LIBXS_PREDICT_FREE(view_buf, view_pool);
     }
+  }
+}
+
+
+/**
+ * The median over the members of a series ensemble. Each member reads the most
+ * recent values of the window the query holds, which is the model's and the
+ * longest. info describes the model itself: the members' confidences and
+ * intervals are their own scales and do not combine into one.
+ */
+LIBXS_API_INLINE void internal_libxs_predict_eval_ens(libxs_lock_t* lock,
+  const libxs_predict_t* model, const double inputs[], double outputs[],
+  libxs_predict_info_t* info, int nblend, double* scratch)
+{
+  const int n = model->noutputs, s = model->nseries, w = model->window;
+  const int a = model->naux, nm = model->nmember + 1;
+  int pool = 0;
+  /* the forecasts of every member, one column of them, one query row, one evaluation */
+  double* const buf = (double*)LIBXS_PREDICT_MALLOC(
+    ((size_t)nm * n + nm + (size_t)s * w + a) * sizeof(double)
+      + INTERNAL_LIBXS_PREDICT_EVALBYTES(n), pool);
+  if (NULL != buf) {
+    double* const col = buf + (size_t)nm * n;
+    double* const row = col + nm;
+    double* const evs = row + (size_t)s * w + a;
+    int i, j, k, si;
+    internal_libxs_predict_eval_views(lock, model, inputs, buf, info, nblend, scratch);
+    for (i = 1; i < nm; ++i) {
+      const libxs_predict_t* const member = model->member[i - 1];
+      const int mw = member->window;
+      for (si = 0; si < s; ++si) {
+        memcpy(row + (size_t)si * mw, inputs + (size_t)si * w + (w - mw),
+          (size_t)mw * sizeof(double));
+      }
+      if (0 < a) {
+        memcpy(row + (size_t)s * mw, inputs + (size_t)s * w, (size_t)a * sizeof(double));
+      }
+      internal_libxs_predict_eval_views(NULL, member, row, buf + (size_t)i * n, NULL,
+        nblend, evs);
+    }
+    for (j = 0; j < n; ++j) {
+      for (i = 0; i < nm; ++i) { /* insertion: a few members */
+        const double v = buf[(size_t)i * n + j];
+        for (k = i; 0 < k && v < col[k - 1]; --k) col[k] = col[k - 1];
+        col[k] = v;
+      }
+      outputs[j] = (0 != (nm & 1)) ? col[nm / 2] : (0.5 * (col[nm / 2 - 1] + col[nm / 2]));
+    }
+    LIBXS_PREDICT_FREE(buf, pool);
+  }
+  else internal_libxs_predict_eval_views(lock, model, inputs, outputs, info, nblend, scratch);
+}
+
+
+/**
+ * The public evaluation with the buffer made explicit: scratch, when given,
+ * receives what info points into (EVALBYTES), so callers evaluating one model
+ * concurrently without a lock can each read their own results.
+ */
+LIBXS_API_INLINE void internal_libxs_predict_eval_scratch(libxs_lock_t* lock,
+  const libxs_predict_t* model, const double inputs[], double outputs[],
+  libxs_predict_info_t* info, int nblend, double* scratch)
+{
+  LIBXS_ASSERT(NULL != model);
+  if (0 < model->nmember && NULL != outputs) {
+    internal_libxs_predict_eval_ens(lock, model, inputs, outputs, info, nblend, scratch);
+  }
+  else {
+    internal_libxs_predict_eval_views(lock, model, inputs, outputs, info, nblend, scratch);
   }
 }
 

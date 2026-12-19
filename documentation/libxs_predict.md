@@ -274,6 +274,8 @@ void libxs_predict_set_series_pyramid(libxs_predict_t* model,
   int enable);
 void libxs_predict_set_series_bank(libxs_predict_t* model,
   int nbank);
+void libxs_predict_set_series_ensemble(libxs_predict_t* model,
+  int nwindow);
 void libxs_predict_set_target(libxs_predict_t* model,
   int target);
 void libxs_predict_set_decompose(libxs_predict_t* model,
@@ -316,6 +318,16 @@ several builds (see `LIBXS_PREDICT_WINDOW_FOLDS`).
   off). Call before build; `libxs_predict_query_t::nbank` reports
   the views built. `libxs_predict_inverse` abstains on a loaded
   model with views.
+- set_series_ensemble: forecast the median of models built with
+  nwindow windows (default 1 = off, at most 16), from the window
+  cap down to an eighth of it. Where the target has a period, the
+  windows are whole periods and each is built with a level of one
+  value and of one period; otherwise with a level of one value and
+  without a level. Several series, a differenced series, or a set
+  level vary the window only. The model is the member with the
+  longest window, which `libxs_predict_query_t::window` reports;
+  eval returns the median and info describes the model itself.
+  Costs one build per member. Call before build.
 
 When set_series has been called, push(lock, model, values, NULL)
 accumulates one timestep (nseries + naux values per call: the
@@ -601,12 +613,13 @@ libxs_predict_t* libxs_predict_load(
 Save: pass buffer=NULL to query required size, then allocate
 and call again. Load: returns a ready-to-eval model or NULL.
 
-Load accepts every released format version (currently 1 and 2)
-and defaults fields an older file does not carry. A v1.0.0 flat
-model stores no global entry order, so it abstains from
+Load accepts every released format version (1, 2, and 3) and
+defaults fields an older file does not carry. A v1.0.0 flat model
+stores no global entry order, so it abstains from
 `libxs_predict_inverse` and from recency weighting, also after
 saving it again. Version 2 adds a CRC32 trailer, so a truncated
-or corrupted file is rejected.
+or corrupted file is rejected. Version 3 carries the members of a
+series ensemble.
 
 ## CSV Import
 
@@ -784,5 +797,6 @@ All are read at build and default to the behavior without them.
 | `LIBXS_PREDICT_FOCUS`           | Overrides `libxs_predict_set_focus` at build (same values, `none` for `LIBXS_PREDICT_FOCUS_NONE`). |
 | `LIBXS_PREDICT_LEVEL`           | Overrides `libxs_predict_set_series_level` at build (same values). |
 | `LIBXS_PREDICT_PYRAMID`         | Overrides `libxs_predict_set_series_pyramid` at build (same values). |
+| `LIBXS_PREDICT_ENSEMBLE`        | Overrides `libxs_predict_set_series_ensemble` at build (same values). |
 | `LIBXS_PREDICT_RF_FRONTIER`     | N > 0 builds each forest tree in up to N (at most 64) frontier parts; the trees are the same. Off by default. |
 | `LIBXS_PREDICT_RF_RATE`         | Shrinkage of the forest's boosted corrections (default 0.1, applied to regression outputs). Setting it also enables corrections for classification outputs; 0 or less disables them. |

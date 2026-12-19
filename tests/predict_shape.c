@@ -30,7 +30,7 @@ static double value(int t)
 }
 
 
-static libxs_predict_t* build_model(int nlevel, int pyramid, int nbank)
+static libxs_predict_t* build_model(int nlevel, int pyramid, int nbank, int nens)
 {
   libxs_predict_t* result = libxs_predict_create(WINDOW, HORIZON);
   int t, ok = (NULL != result) ? EXIT_SUCCESS : EXIT_FAILURE;
@@ -41,6 +41,7 @@ static libxs_predict_t* build_model(int nlevel, int pyramid, int nbank)
     libxs_predict_set_series_level(result, nlevel);
     libxs_predict_set_series_pyramid(result, pyramid);
     libxs_predict_set_series_bank(result, nbank);
+    libxs_predict_set_series_ensemble(result, nens);
   }
   for (t = 0; t < NTRAIN && EXIT_SUCCESS == ok; ++t) {
     const double v = value(t);
@@ -95,13 +96,14 @@ static libxs_predict_t* reload(const libxs_predict_t* model)
 
 int main(void)
 {
-  libxs_predict_t* plain = build_model(-1, -1, 1);
-  libxs_predict_t* level = build_model(1, -1, 1);
-  libxs_predict_t* both = build_model(1, 1, 1);
-  libxs_predict_t* tried = build_model(0, 0, 1);
-  libxs_predict_t* views = build_model(1, -1, 2);
+  libxs_predict_t* plain = build_model(-1, -1, 1, 1);
+  libxs_predict_t* level = build_model(1, -1, 1, 1);
+  libxs_predict_t* both = build_model(1, 1, 1, 1);
+  libxs_predict_t* tried = build_model(0, 0, 1, 1);
+  libxs_predict_t* views = build_model(1, -1, 2, 1);
+  libxs_predict_t* ens = build_model(0, 0, 1, 4);
   int result = (NULL != plain && NULL != level && NULL != both && NULL != tried
-    && NULL != views) ? EXIT_SUCCESS : EXIT_FAILURE;
+    && NULL != views && NULL != ens) ? EXIT_SUCCESS : EXIT_FAILURE;
   if (EXIT_SUCCESS == result) {
     libxs_predict_query_t qp, ql, qb;
     memset(&qp, 0, sizeof(qp));
@@ -159,6 +161,27 @@ int main(void)
     }
     libxs_predict_destroy(v);
   }
+  /* an ensemble keeps the window a query holds, finds the level, and is saved whole */
+  if (EXIT_SUCCESS == result) {
+    libxs_predict_t* const e = reload(ens);
+    libxs_predict_query_t qe;
+    memset(&qe, 0, sizeof(qe));
+    libxs_predict_query(ens, &qe);
+    if (WINDOW != qe.window || 2 * error(ens, NULL) >= error(plain, NULL)) {
+      fprintf(stderr, "an ensemble read window %i: error %f, without a level %f\n",
+        qe.window, error(ens, NULL), error(plain, NULL));
+      result = EXIT_FAILURE;
+    }
+    else if (0 == error(ens, tried)) { /* the model alone is what the trial builds */
+      fprintf(stderr, "the members of an ensemble changed nothing\n");
+      result = EXIT_FAILURE;
+    }
+    else if (NULL == e || 0 != error(ens, e)) {
+      fprintf(stderr, "a reloaded ensemble forecasts differently\n");
+      result = EXIT_FAILURE;
+    }
+    libxs_predict_destroy(e);
+  }
   /* the shape is saved: a loaded model reads its windows as the built one did */
   if (EXIT_SUCCESS == result) {
     libxs_predict_t* const l = reload(level);
@@ -175,6 +198,7 @@ int main(void)
     libxs_predict_destroy(b);
     libxs_predict_destroy(l);
   }
+  libxs_predict_destroy(ens);
   libxs_predict_destroy(views);
   libxs_predict_destroy(tried);
   libxs_predict_destroy(both);

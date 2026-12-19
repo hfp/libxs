@@ -307,6 +307,7 @@ libxs_predict_set_series
 libxs_predict_set_series_aux
 libxs_predict_set_series_bank
 libxs_predict_set_series_deriv
+libxs_predict_set_series_ensemble
 libxs_predict_set_series_level
 libxs_predict_set_series_pyramid
 libxs_predict_set_smooth

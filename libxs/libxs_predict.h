@@ -543,6 +543,34 @@ LIBXS_API void libxs_predict_set_series_bank(libxs_predict_t* model,
   int nbank);
 
 /**
+ * Forecast with the median of several models instead of one, each built with
+ * its own window and level. Which window and which level suit a series is
+ * decided on a held-back part of it, and that choice is noisy enough to cost
+ * more than the difference between good and bad settings; the median of a
+ * spread of them does not depend on picking the right one.
+ *
+ * nwindow windows are taken (1 or less disables, default 1, at most 16): the window cap
+ * (see libxs_predict_set_series), then halving down to an eighth of it. Where
+ * the target repeats with a period, confirmed by its autocorrelation peaking
+ * again at twice the lag, the windows are whole periods and every window is
+ * built with a level of one value and with a level of one period; otherwise
+ * with a level of one value and without a level. Several series, a
+ * differenced one, or a level set explicitly keep the level as requested and
+ * vary the window only.
+ *
+ * The model itself is the member with the longest window, so the window a
+ * query holds (libxs_predict_query_t::window) covers every member, and each of
+ * the others reads its most recent values. libxs_predict_eval returns the
+ * median over the members; info and every other query describe the model
+ * itself. Each member is a build of its own, without the window search.
+ *
+ * Requires series mode. Must be called before build; LIBXS_PREDICT_ENSEMBLE
+ * overrides it at build. The members are saved with the model.
+ */
+LIBXS_API void libxs_predict_set_series_ensemble(libxs_predict_t* model,
+  int nwindow);
+
+/**
  * Set which series index to predict (0-based, default: 0).
  * Only relevant when nseries > 1.
  */

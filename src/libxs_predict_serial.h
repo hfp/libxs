@@ -742,6 +742,33 @@ LIBXS_API_INLINE size_t internal_libxs_predict_flat_write(unsigned char* dst,
 }
 
 
+/**
+ * The members of a series ensemble, each a saved model of its own, and then the
+ * byte count of what precedes it here. The count comes last so that a reader
+ * takes it from the end and hands the payload before the members to the readers
+ * as they were, which also leaves the escape block where the hKNN reader looks
+ * for it: at the end. With dst NULL the size is returned.
+ */
+LIBXS_API_INLINE size_t internal_libxs_predict_ens_write(unsigned char* dst,
+  const libxs_predict_t* model)
+{
+  size_t result = 0;
+  int i;
+  if (0 < model->nmember) {
+    WRITE_U16(model->nmember);
+    for (i = 0; i < model->nmember; ++i) {
+      size_t size = 0;
+      libxs_predict_save(model->member[i], NULL, &size);
+      WRITE_U32(size);
+      if (NULL != dst) libxs_predict_save(model->member[i], dst + result, &size);
+      result += size;
+    }
+  }
+  WRITE_U32(result);
+  return result;
+}
+
+
 LIBXS_API int libxs_predict_save(const libxs_predict_t* model, void* buffer, size_t* size)
 {
   int result = EXIT_SUCCESS;
@@ -775,10 +802,10 @@ LIBXS_API int libxs_predict_save(const libxs_predict_t* model, void* buffer, siz
     }
     if (EXIT_SUCCESS == result) {
       /* exact, as the records encode their columns by content */
-      const size_t body = (0 != hknn)
+      const size_t body = ((0 != hknn)
         ? internal_libxs_predict_hknn_write(NULL, model, has_ih)
         : internal_libxs_predict_flat_write(NULL, model, has_sidx, has_ih,
-          rf_scratch);
+          rf_scratch)) + internal_libxs_predict_ens_write(NULL, model);
       const size_t required = body + sizeof(uint32_t); /* trailing CRC32 */
       if (NULL == buffer) *size = required;
       else if (*size < required) {
@@ -788,11 +815,11 @@ LIBXS_API int libxs_predict_save(const libxs_predict_t* model, void* buffer, siz
       else {
         unsigned char* const dst = (unsigned char*)buffer;
         uint32_t crc = 0;
-        if (0 != hknn) internal_libxs_predict_hknn_write(dst, model, has_ih);
-        else {
-          internal_libxs_predict_flat_write(dst, model, has_sidx, has_ih,
+        const size_t head = (0 != hknn)
+          ? internal_libxs_predict_hknn_write(dst, model, has_ih)
+          : internal_libxs_predict_flat_write(dst, model, has_sidx, has_ih,
             rf_scratch);
-        }
+        internal_libxs_predict_ens_write(dst + head, model);
         result = internal_libxs_predict_crc(buffer, body, &crc);
         if (EXIT_SUCCESS == result) {
           memcpy(dst + body, &crc, sizeof(crc));
@@ -1952,6 +1979,45 @@ LIBXS_API_INLINE int internal_libxs_predict_load_rf_tree_v1(
 }
 
 
+/**
+ * Attaches the members of a series ensemble (internal_libxs_predict_ens_write).
+ * A member is a model of its own, so it is loaded as one; it must forecast what
+ * the model forecasts from part of the window the model reads.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_ens_read(libxs_predict_t* model,
+  const unsigned char* src, const unsigned char* end)
+{
+  uint16_t count = 0;
+  int result = internal_libxs_predict_read(&src, end, &count, 2);
+  if (EXIT_SUCCESS == result && 0 < count) {
+    model->member = (libxs_predict_t**)calloc(count, sizeof(libxs_predict_t*));
+    if (NULL == model->member) result = EXIT_FAILURE;
+  }
+  while (EXIT_SUCCESS == result && model->nmember < (int)count) {
+    uint32_t size = 0;
+    libxs_predict_t* member = NULL;
+    result = internal_libxs_predict_read(&src, end, &size, 4);
+    if (EXIT_SUCCESS == result && size <= (size_t)(end - src)) {
+      member = libxs_predict_load(src, size);
+      src += size;
+    }
+    if (NULL != member && 0 == member->nmember && member->noutputs == model->noutputs
+      && member->nseries == model->nseries && member->naux == model->naux
+      && 0 < member->window && member->window <= model->window)
+    {
+      member->nens = 0;
+      model->member[model->nmember++] = member;
+    }
+    else {
+      libxs_predict_destroy(member);
+      result = EXIT_FAILURE;
+    }
+  }
+  if (EXIT_SUCCESS == result && src != end) result = EXIT_FAILURE;
+  return result;
+}
+
+
 LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
 {
   libxs_predict_t* model = NULL;
@@ -1961,6 +2027,7 @@ LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
   {
     const unsigned char* src = (const unsigned char*)buffer;
     const unsigned char* end = src + size;
+    const unsigned char *ens = NULL, *ens_end = NULL;
     uint32_t magic = 0;
     uint16_t version = 0, ninp = 0, nout = 0, nclust = 0;
     int has_sidx = 0, has_ew = 0, has_ih = 0;
@@ -1982,6 +2049,21 @@ LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
         ok = internal_libxs_predict_crc(buffer, size - sizeof(uint32_t), &crc);
         if (EXIT_SUCCESS == ok) memcpy(&expected, end, sizeof(uint32_t));
         if (EXIT_SUCCESS == ok && crc != expected) ok = EXIT_FAILURE;
+      }
+      else ok = EXIT_FAILURE;
+    }
+    /* from version 3, the members of a series ensemble and their byte count precede the CRC */
+    if (EXIT_SUCCESS == ok && 2 < version) {
+      uint32_t nbytes = 0;
+      if (sizeof(uint32_t) <= (size_t)(end - src)) {
+        end -= sizeof(uint32_t);
+        memcpy(&nbytes, end, sizeof(uint32_t));
+        if (nbytes <= (size_t)(end - src)) {
+          ens_end = end;
+          end -= nbytes;
+          ens = end;
+        }
+        else ok = EXIT_FAILURE;
       }
       else ok = EXIT_FAILURE;
     }
@@ -2344,6 +2426,12 @@ LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
       if (0 >= model->central) internal_libxs_predict_central_all(model);
     }
     else if (0 == hknn && NULL != model) {
+      libxs_predict_destroy(model);
+      model = NULL;
+    }
+    if (NULL != model && ens != ens_end
+      && EXIT_SUCCESS != internal_libxs_predict_ens_read(model, ens, ens_end))
+    {
       libxs_predict_destroy(model);
       model = NULL;
     }
