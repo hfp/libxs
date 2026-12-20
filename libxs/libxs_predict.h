@@ -563,14 +563,18 @@ LIBXS_API void libxs_predict_set_series_bank(libxs_predict_t* model,
  * query holds (libxs_predict_query_t::window) covers every member, and each of
  * the others reads its most recent values. libxs_predict_eval returns the
  * median over the members; info and every other query describe the model
- * itself. Each member is a build of its own, without the window search.
+ * itself. Each member is a build of its own, without the window search, and
+ * takes what the model's trials chose rather than trying it again: the
+ * decomposition, the reach, the neighbour counts and the mean or median. A
+ * member's forest grows 8 trees unless libxs_predict_set_forest asked for a
+ * count, the median over the members standing in for the rest, so the members
+ * cost a fraction of the model's own build. What remains is the model built at
+ * the longest window, which can cost more than at the window a search picks.
  *
- * Five windows lowered the forecast error of every single series the samples
- * forecast, by 3 to 23%, and not that of two series forecast together, at the
- * price of a build per member: off by default for that cost, and worth asking
- * for where a model is built once and forecasts long. A member grows a
- * forest where the model chose one, which is most of the cost; a neighbour
- * search instead was cheaper but kept the gain on some series only.
+ * Five windows lowered the forecast error of three of the four single series
+ * the samples forecast, by 3 to 23%; they raised it on the fourth, where a
+ * forest at one window did best, and on two series forecast together. Off by
+ * default for that reason.
  *
  * Requires series mode. Must be called before build; LIBXS_PREDICT_ENSEMBLE
  * overrides it at build. The members are saved with the model.

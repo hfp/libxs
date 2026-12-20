@@ -58,6 +58,10 @@
 #if !defined(LIBXS_PREDICT_ENSMAX)
 #  define LIBXS_PREDICT_ENSMAX 16
 #endif
+/* Trees of a member's forest where the caller asked for no count: the median over members stands in for the rest. */
+#if !defined(LIBXS_PREDICT_ENSTREES)
+#  define LIBXS_PREDICT_ENSTREES 8
+#endif
 /* Groups of inputs a focus is chosen among, a mask of them being one byte. */
 #define LIBXS_PREDICT_FOCUSGROUPS 8
 /* What an input outside an output's focus keeps of its squared difference: a tie-break. */
@@ -689,6 +693,8 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   int central;
   /** Per-output resolved choice, noutputs entries, NULL until built. */
   int* central_out;
+  /** A choice handed over instead of tried (an ensemble's member takes the model's), NULL for the trial. */
+  int* central_keep;
   /** Per output, non-zero where it is discrete (see internal_libxs_predict_discrete_all). */
   int* discrete;
   double smooth;
@@ -2878,6 +2884,7 @@ LIBXS_API void libxs_predict_destroy(libxs_predict_t* model)
   if (NULL != model) {
     const int ng = (model->hknn_ngroups > 0) ? model->hknn_ngroups : model->noutputs;
     int gi;
+    free(model->central_keep);
     free(model->escape_w);
     /* the trial's partials, which only a build that failed mid-tail still holds */
     LIBXS_PREDICT_FREE(model->sync_partial, model->sync_partial_pool);
@@ -4648,6 +4655,8 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe(
           if (NULL != step && NULL != x && NULL != y) {
             double err = 0;
             int t, j, nsc = 0;
+            /* one model is scored: the probe plans no ensemble, not even when the variable asks */
+            probe->nens = 0;
             probe->eval_mode = model->eval_mode;
             probe->decompose = decompose;
             probe->target = model->target;
@@ -5007,7 +5016,7 @@ LIBXS_API_INLINE libxs_predict_t* internal_libxs_predict_ens_member(
     result->ts_pyramid = model->ts_pyramid;
     result->diff_mode = model->diff_mode;
     result->missing_mode = model->missing_mode;
-    result->rf_ntrees = model->rf_ntrees;
+    result->rf_ntrees = (0 != model->rf_ntrees) ? model->rf_ntrees : LIBXS_PREDICT_ENSTREES;
     result->rf_depth = model->rf_depth;
     result->kreq = model->kreq;
     result->coord = model->coord;
@@ -5984,6 +5993,12 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
       /* the partials of the stage below, whose slices the tasks fill. A model
        * that wants no trial allocates none, which is what that stage tests */
       if (EXIT_SUCCESS == result && 0 >= model->central && NULL == model->rf
+        && NULL != model->central_keep
+        && EXIT_SUCCESS == internal_libxs_predict_central_prep(model))
+      { /* handed over, so no trial and no partials */
+        memcpy(model->central_out, model->central_keep, (size_t)n * sizeof(int));
+      }
+      else if (EXIT_SUCCESS == result && 0 >= model->central && NULL == model->rf
         && EXIT_SUCCESS == internal_libxs_predict_central_prep(model))
       {
         model->sync_partial = (double*)LIBXS_PREDICT_MALLOC(
@@ -6138,9 +6153,30 @@ LIBXS_API_INLINE void internal_libxs_predict_ens_build(libxs_barrier_t* team,
   int i, k = 0;
   for (i = 0; i < model->nmember; ++i) {
     libxs_predict_t* const member = model->member[i];
-    if (0 == tid && 0 == member->decompose_fixed) {
-      member->decompose = model->decompose;
-      member->decompose_fixed = 1;
+    if (0 == tid) {
+      const int n = model->noutputs;
+      if (0 == member->decompose_fixed) {
+        member->decompose = model->decompose;
+        member->decompose_fixed = 1;
+      }
+      /**
+       * The trials the model ran answer for its members too, which differ from
+       * it in window and level only: the reach, the neighbour counts and the
+       * mean or median. Re-running them per member was most of a member's
+       * build where no forest is grown.
+       */
+      member->reach_eff = model->reach_eff;
+      member->reach_done = model->reach_done;
+      if (NULL != model->k_sel && NULL == member->k_sel) {
+        member->k_sel = (int*)malloc((size_t)n * sizeof(int));
+        if (NULL != member->k_sel) memcpy(member->k_sel, model->k_sel, (size_t)n * sizeof(int));
+      }
+      if (NULL != model->central_out && NULL == member->central_keep) {
+        member->central_keep = (int*)malloc((size_t)n * sizeof(int));
+        if (NULL != member->central_keep) {
+          memcpy(member->central_keep, model->central_out, (size_t)n * sizeof(int));
+        }
+      }
     }
     libxs_barrier_wait(team);
     libxs_predict_build_task(member, nclusters, order, quality, tid, ntasks);
