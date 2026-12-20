@@ -16,6 +16,7 @@
 enum { WINDOW_DEF = 12, HORIZON = 6, NSERIES = 2, WMAX = 120 };
 
 
+static const char* mode_name(int decompose);
 static int load_noaa_slp(const char* filename, double** values, int* count);
 static void evaluate_forecast(const libxs_predict_t* model,
   const double* tahiti, const double* darwin, int total, int train_end,
@@ -35,7 +36,7 @@ int main(int argc, char* argv[])
    */
   const int ninputs = ((0 < window_req) ? window_req : WINDOW_DEF) * NSERIES;
   int window = window_req;
-  int decompose = -1;
+  int decompose = LIBXS_PREDICT_AUTO_DECOMPOSE;
   double quality = 0, consistency = 0;
   double split = 0.8;
   int argi, npos = 0, bad = 0, result = EXIT_FAILURE;
@@ -58,6 +59,7 @@ int main(int argc, char* argv[])
     {
       /* the keyword that matched has already assigned its own value */
     }
+    else if (0 != predict_iskey(arg, "spread")) decompose = LIBXS_PREDICT_SPREAD;
     else if (0 != predict_iskey(arg, "hknn")) decompose = LIBXS_PREDICT_HKNN;
     else if (0 != predict_iskey(arg, "rf")) decompose = LIBXS_PREDICT_RF;
     else bad = argi;
@@ -70,9 +72,10 @@ int main(int argc, char* argv[])
   {
     fprintf(stdout,
       "Usage: %s <tahiti_file> <darwin_file> [train_fraction]"
-      " [compress[Q]] [consist[C]] [hknn|rf]\n"
+      " [compress[Q]] [consist[C]] [spread|hknn|rf]\n"
       "  SOI prediction from anti-correlated Tahiti/Darwin SLP.\n"
-      "  Uses SPREAD decomposition (sum/diff modes).\n"
+      "  The decomposition is selected at build unless named;\n"
+      "  spread names the sum/diff modes of the two series.\n"
       "  Input: NOAA CPC fixed-width monthly SLP files.\n"
       "  Default train_fraction: 0.8\n", argv[0]);
   }
@@ -92,8 +95,7 @@ int main(int argc, char* argv[])
         if (NULL != kenv) libxs_predict_set_series_bank(model, atoi(kenv));
       }
       libxs_predict_set_target(model, 0);
-      libxs_predict_set_decompose(model,
-        (0 <= decompose) ? decompose : LIBXS_PREDICT_SPREAD);
+      libxs_predict_set_decompose(model, decompose);
       if (0.0 != consistency) libxs_predict_set_consistency(model, consistency);
       for (t = 0; t < train_end; ++t) {
         double vals[2];
@@ -110,7 +112,11 @@ int main(int argc, char* argv[])
           window, HORIZON, qi.nentries, total - train_end);
         fprintf(stdout, "Built: %d clusters, %.1fx compression, order=%d\n",
           qi.nclusters, qi.compression, qi.order);
-        fprintf(stdout, "\n--- SPREAD decomposition (sum/diff modes) ---\n");
+        fprintf(stdout, "Decomposition: %s (%s)\n", mode_name(qi.decompose),
+          (LIBXS_PREDICT_AUTO_DECOMPOSE == decompose)
+            ? "selected at build" : "requested");
+        fprintf(stdout, "\n--- %s decomposition (both series) ---\n",
+          mode_name(qi.decompose));
         evaluate_forecast(model, tahiti, darwin, total, train_end, window);
         result = EXIT_SUCCESS;
       }
@@ -120,6 +126,7 @@ int main(int argc, char* argv[])
           libxs_predict_set_mode(raw_model, LIBXS_PREDICT_TEMPORAL);
           libxs_predict_set_series(raw_model, NSERIES, window_req);
           libxs_predict_set_target(raw_model, 0);
+          libxs_predict_set_decompose(raw_model, LIBXS_PREDICT_RAW);
           for (t = 0; t < train_end; ++t) {
             double vals[2];
             vals[0] = tahiti[t];
@@ -143,6 +150,9 @@ int main(int argc, char* argv[])
         if (NULL != solo_model) {
           libxs_predict_set_mode(solo_model, LIBXS_PREDICT_TEMPORAL);
           libxs_predict_set_series(solo_model, 1, window_req);
+          /* the sum/diff modes need two series: one alone is read as it is */
+          libxs_predict_set_decompose(solo_model, (LIBXS_PREDICT_SPREAD == decompose)
+            ? LIBXS_PREDICT_RAW : decompose);
           for (t = 0; t < train_end; ++t) {
             libxs_predict_push(NULL, solo_model, &tahiti[t], NULL);
           }
@@ -150,8 +160,8 @@ int main(int argc, char* argv[])
             libxs_predict_query_t sqi;
             LIBXS_MEMZERO(&sqi);
             libxs_predict_query(solo_model, &sqi);
-            fprintf(stdout, "\n--- Tahiti-only (single series, W=%d) ---\n",
-              sqi.window);
+            fprintf(stdout, "\n--- Tahiti-only (single series, W=%d, %s) ---\n",
+              sqi.window, mode_name(sqi.decompose));
             evaluate_forecast(solo_model, tahiti, darwin, total, train_end,
               sqi.window);
           }
@@ -169,6 +179,14 @@ int main(int argc, char* argv[])
   libxs_finalize();
 
   return result;
+}
+
+
+static const char* mode_name(int decompose)
+{
+  static const char* names[] = { "RAW", "SPREAD", "PCA", "SETDIFF", "FISHER",
+    "RF", "hKNN" };
+  return (0 <= decompose && 7 > decompose) ? names[decompose] : "?";
 }
 
 

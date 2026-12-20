@@ -11,8 +11,8 @@ Twelve executables demonstrating fingerprint-guided prediction:
 - **predict_discharge** — River discharge forecasting via sliding-window
   kNN with day-of-year seasonality (USGS NWIS daily streamflow).
 - **predict_soi** — Southern Oscillation Index prediction from
-  anti-correlated Tahiti/Darwin sea level pressure using SPREAD
-  decomposition (sum/diff modes).
+  anti-correlated Tahiti/Darwin sea level pressure, against RAW
+  concatenation and a single series.
 - **predict_stock** — Paired-stock timeseries prediction from CSV
   using SPREAD decomposition on two correlated price series.
 - **predict_crystal** — Crystal system classification from composition
@@ -259,11 +259,14 @@ Tab-delimited RDB format.
 ## predict_soi
 
 Southern Oscillation Index prediction from anti-correlated sea level
-pressure at Tahiti and Darwin using SPREAD decomposition.
+pressure at Tahiti and Darwin, reported for both series, for their RAW
+concatenation, and for Tahiti alone. The decomposition of both series
+and of Tahiti alone is selected at build unless named; `spread` names
+the sum/diff modes of the two series (Tahiti alone is then read as it is).
 
 ### Usage
 
-    ./predict_soi.x <tahiti_file> <darwin_file> [train_fraction] [compress[Q]] [consist[C]] [hknn|rf]
+    ./predict_soi.x <tahiti_file> <darwin_file> [train_fraction] [compress[Q]] [consist[C]] [spread|hknn|rf]
 
     WINDOW=n   Fix the window (default: auto). A negative value selects it by
                trial; WINDOW=-w also offers w as a candidate.
