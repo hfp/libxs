@@ -565,6 +565,13 @@ LIBXS_API void libxs_predict_set_series_bank(libxs_predict_t* model,
  * median over the members; info and every other query describe the model
  * itself. Each member is a build of its own, without the window search.
  *
+ * Five windows lowered the forecast error of every single series the samples
+ * forecast, by 3 to 23%, and not that of two series forecast together, at the
+ * price of a build per member: off by default for that cost, and worth asking
+ * for where a model is built once and forecasts long. A member grows a
+ * forest where the model chose one, which is most of the cost; a neighbour
+ * search instead was cheaper but kept the gain on some series only.
+ *
  * Requires series mode. Must be called before build; LIBXS_PREDICT_ENSEMBLE
  * overrides it at build. The members are saved with the model.
  */
