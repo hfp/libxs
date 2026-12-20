@@ -306,8 +306,8 @@ int libxs_kdtree_bvh(int node[], float nodebox[], int items[], int* nnodes,
 
 Tree of bounding boxes for rays (e.g., a ray caster on a GPU): n boxes
 of 6 floats (least x, y, z, then largest x, y, z) are split by their
-centers at the middle of the largest extent, down to leaves of at most
-`leaf` boxes. A ray walks it without a stack and nearest first: the
+centers where the two sides' surface area times count is least (surface
+area heuristic, binned), down to leaves of at most `leaf` boxes. A ray walks it without a stack and nearest first: the
 nodes (at most 2n-1, `nnodes`) are in preorder, `LIBXS_KDTREE_BVH` ints
 each: for each octant of ray directions (signs of x, y, z as bits 0, 1,
 2) the node after its subtree (-1: none), the first and the number of

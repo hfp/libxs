@@ -8,6 +8,14 @@
 * SPDX-License-Identifier: BSD-3-Clause                                       *
 ******************************************************************************/
 
+/* Bins along an axis for the split of libxs_kdtree_bvh. */
+#define INTERNAL_LIBXS_KDTREE_BINS 16
+
+/* Context of the split of libxs_kdtree_bvh: the boxes. */
+LIBXS_EXTERN_C typedef struct internal_libxs_kdtree_bvh_t {
+  const float* box;
+} internal_libxs_kdtree_bvh_t;
+
 LIBXS_EXTERN_C typedef struct internal_libxs_kdtree2d_ctx_t {
   const double* pts;
   const int* idx;
@@ -442,6 +450,106 @@ LIBXS_API int libxs_kdtree_descend(const libxs_kdtree_node_t nodes[], const doub
 }
 
 
+/**
+ * Split of libxs_kdtree_bvh (libxs_kdtree_split_t, ctx: internal_libxs_kdtree_bvh_t): the centers (pts, 3 per box) are binned along
+ * each axis, and the plane between two bins whose sides have the least sum of surface area times count (SAH) wins;
+ * the boxes of the bins below it go first (idx reordered). Returns zero for a split, nonzero for a leaf (no extent).
+ */
+LIBXS_API_INLINE int internal_libxs_kdtree_sah(int* dim, int* pos, double* threshold,
+  const double* pts, int* idx, int count, int depth, int nleaves, void* ctx)
+{
+  const float* const box = ((const internal_libxs_kdtree_bvh_t*)ctx)->box;
+  double lo[3], hi[3], best = HUGE_VAL;
+  int result = 1, bdim = -1, bsplit = -1, i, j, k, m;
+  LIBXS_UNUSED(threshold);
+  LIBXS_UNUSED(depth);
+  LIBXS_UNUSED(nleaves);
+  for (k = 0; k < 3; ++k) lo[k] = hi[k] = pts[3 * (size_t)idx[0] + k];
+  for (i = 1; i < count; ++i) {
+    for (k = 0; k < 3; ++k) {
+      const double c = pts[3 * (size_t)idx[i] + k];
+      lo[k] = LIBXS_MIN(lo[k], c);
+      hi[k] = LIBXS_MAX(hi[k], c);
+    }
+  }
+  for (k = 0; k < 3; ++k) {
+    const double ext = hi[k] - lo[k];
+    double blo[INTERNAL_LIBXS_KDTREE_BINS][3], bhi[INTERNAL_LIBXS_KDTREE_BINS][3], area[INTERNAL_LIBXS_KDTREE_BINS];
+    double a[3], b[3];
+    int nbin[INTERNAL_LIBXS_KDTREE_BINS], below[INTERNAL_LIBXS_KDTREE_BINS], n;
+    if (0 < ext) {
+      for (j = 0; j < INTERNAL_LIBXS_KDTREE_BINS; ++j) {
+        nbin[j] = 0;
+        for (m = 0; m < 3; ++m) {
+          blo[j][m] = HUGE_VAL;
+          bhi[j][m] = -HUGE_VAL;
+        }
+      }
+      for (i = 0; i < count; ++i) { /* boxes binned by their centers */
+        const float* const x = box + 6 * (size_t)idx[i];
+        const int q = (int)(INTERNAL_LIBXS_KDTREE_BINS * (pts[3 * (size_t)idx[i] + k] - lo[k]) / ext);
+        const int bin = LIBXS_CLMP(q, 0, INTERNAL_LIBXS_KDTREE_BINS - 1);
+        ++nbin[bin];
+        for (m = 0; m < 3; ++m) {
+          blo[bin][m] = LIBXS_MIN(blo[bin][m], x[m]);
+          bhi[bin][m] = LIBXS_MAX(bhi[bin][m], x[3 + m]);
+        }
+      }
+      for (m = 0; m < 3; ++m) {
+        a[m] = HUGE_VAL;
+        b[m] = -HUGE_VAL;
+      }
+      for (j = 0, n = 0; j < INTERNAL_LIBXS_KDTREE_BINS; ++j) { /* bins up to j: count and area */
+        n += nbin[j];
+        for (m = 0; m < 3; ++m) {
+          a[m] = LIBXS_MIN(a[m], blo[j][m]);
+          b[m] = LIBXS_MAX(b[m], bhi[j][m]);
+        }
+        below[j] = n;
+        area[j] = (0 < n ? ((b[0] - a[0]) * (b[1] - a[1]) + (b[1] - a[1]) * (b[2] - a[2]) + (b[2] - a[2]) * (b[0] - a[0])) : 0);
+      }
+      for (m = 0; m < 3; ++m) {
+        a[m] = HUGE_VAL;
+        b[m] = -HUGE_VAL;
+      }
+      for (j = INTERNAL_LIBXS_KDTREE_BINS - 1, n = 0; 0 < j; --j) { /* bins from j on against those below */
+        n += nbin[j];
+        for (m = 0; m < 3; ++m) {
+          a[m] = LIBXS_MIN(a[m], blo[j][m]);
+          b[m] = LIBXS_MAX(b[m], bhi[j][m]);
+        }
+        if (0 < n && 0 < below[j - 1]) {
+          const double cost = area[j - 1] * below[j - 1]
+                            + ((b[0] - a[0]) * (b[1] - a[1]) + (b[1] - a[1]) * (b[2] - a[2]) + (b[2] - a[2]) * (b[0] - a[0])) * n;
+          if (cost < best) {
+            best = cost;
+            bdim = k;
+            bsplit = j;
+          }
+        }
+      }
+    }
+  }
+  if (0 <= bdim) { /* the bins below bsplit first */
+    const double ext = hi[bdim] - lo[bdim];
+    int l = 0;
+    for (i = 0; i < count; ++i) {
+      const int q = (int)(INTERNAL_LIBXS_KDTREE_BINS * (pts[3 * (size_t)idx[i] + bdim] - lo[bdim]) / ext);
+      if (LIBXS_CLMP(q, 0, INTERNAL_LIBXS_KDTREE_BINS - 1) < bsplit) {
+        const int t = idx[l];
+        idx[l] = idx[i];
+        idx[i] = t;
+        ++l;
+      }
+    }
+    *dim = bdim;
+    *pos = l;
+    result = ((0 < l && l < count) ? 0 : 1);
+  }
+  return result;
+}
+
+
 LIBXS_API int libxs_kdtree_bvh(int node[], float nodebox[], int items[], int* nnodes,
   const float box[], int n, int leaf)
 {
@@ -458,13 +566,16 @@ LIBXS_API int libxs_kdtree_bvh(int node[], float nodebox[], int items[], int* nn
   if (EXIT_SUCCESS == result && 0 < n && (NULL == pts || NULL == work || NULL == tree)) result = EXIT_FAILURE;
   if (EXIT_SUCCESS == result && 0 < n) {
     int *const idx = work, *const assign = work + n, *const start = work + 2 * n, nleaves;
+    internal_libxs_kdtree_bvh_t ctx;
     libxs_kdtree_config_t config;
+    ctx.box = box;
     for (i = 0; i < n; ++i) { /* centers of the boxes */
       for (j = 0; j < 3; ++j) pts[3 * i + j] = 0.5 * ((double)box[6 * i + j] + box[6 * i + 3 + j]);
       idx[i] = i;
     }
     memset(&config, 0, sizeof(config));
-    config.split = libxs_kdtree_split_middle;
+    config.split = internal_libxs_kdtree_sah;
+    config.ctx = &ctx;
     config.nodes = tree;
     config.min_leaf = leaf;
     nleaves = libxs_kdtree_partition(pts, idx, n, 3, 3, assign, &config);

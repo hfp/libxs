@@ -314,8 +314,8 @@ LIBXS_API int libxs_kdtree_descend(const libxs_kdtree_node_t nodes[], const doub
 /**
  * Tree of bounding boxes for a ray to walk without a stack, nearest first: n
  * boxes (6 floats each: least x, y, z, then largest x, y, z) split by their
- * centers at the middle of the largest extent (libxs_kdtree_split_middle) down
- * to leaves of at most leaf boxes (unless they coincide). Writes nnodes nodes
+ * centers where the sides' surface area times count is least (SAH, binned)
+ * down to leaves of at most leaf boxes (unless they coincide). Writes nnodes nodes
  * (at most 2n - 1) in preorder, the root first: LIBXS_KDTREE_BVH ints each in
  * node, i.e., for each octant of ray directions (signs of x, y, z as bits 0, 1,
  * 2) the node after its subtree (-1: none), the first and the number of its
