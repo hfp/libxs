@@ -220,11 +220,10 @@ so that split holds out the largest shapes. The others use `mix`.
 | Crystals, accuracy (all queries)    | **82.3%** | 78.3%     |
 | Crystals, precision at ~47% coverage| **96.8%** | 96.5%     |
 | Earthquakes, MAE                    | 0.237     | 0.237     |
-| ETTh1, MSE at window 6 †            | 0.245     | **0.225** |
-| ETTh1, MSE at window 96 †           | **0.320** | 0.436     |
+| ETTh1, MSE (same 154-hour windows)  | **0.085** | 0.208     |
 
-Window choice moves more than the model choice does —  
-and our sizer picks 6 over the conventional 96.
+Reading a window relative to its last value  
+moves the result more than the model choice does.
 
 Note: crystal rows come from a gate sweep (`GATE=...`), not one threshold - at
 the single 0.9 gate it reads 96.4%/52.3% against 98.6%/19.9%, which looks like a
@@ -233,9 +232,10 @@ and much the more conservative: it leads on precision at every gate but always a
 a fraction of the coverage, and the ordering reverses wherever the coverage is
 useful (at ~70% coverage 93.8% against 90.2%). It overtakes only below ~35%
 coverage, reaching 100% at 1.8%. Earthquakes: 0.254 if the boosted objective is
-left unaligned to the MAE metric, which alone inverts the result. † ETT rows were
-not re-measured in the latest campaign: that run produced no output at all, so
-the boosted side of those two rows is older than the rest of the table.
+left unaligned to the MAE metric, which alone inverts the result. ETT: both read
+the window of 154 hours the sizer selects; ours reads it relative to its last
+value, which the build chooses by trial, and draws the forecast toward that value
+as far as held-back data says. Persistence (repeat the last value) scores 0.117.
 
 ---
 
@@ -302,16 +302,17 @@ serves the whole grid.
 
 | Domain         | Ours                       | Literature      | Confidence               |
 | -------------- | -------------------------: | --------------: | ------------------------ |
-| ETT\*\* (H=96) | MSE 0.244                  | 0.370–0.449     | 0 parameters, 1 CPU core |
-| Sunspots       | MAE 16.8 (20.3 at t+6)     | MAE 19.8–45.5   | 1.0 (dense cycles)       |
-| Discharge      | 0.18 err/σ                 | 0.10–0.47 err/σ | 1.0 (seasonal)           |
-| SOI\*          | nRMSE 0.11 (0.07 hKNN)     | 0.23–0.55       | 1.0 (spread modes)       |
+| ETT\*\* (H=96) | MSE 0.085 (persist. 0.117) | 0.053–0.056     | 0 parameters, 1 CPU core |
+| Sunspots       | MAE 16.0 (20.4 at t+6)     | MAE 19.8–45.5   | 1.0 (dense cycles)       |
+| Discharge      | 0.12 err/σ                 | 0.10–0.47 err/σ | 1.0 (seasonal)           |
+| SOI\*          | nRMSE ≈0.11 (≈0.08 hKNN)   | 0.23–0.55       | 1.0 (spread modes)       |
 | Earthquakes    | MAE 0.237 (0.244 flat kNN) | 0.184–0.283     | 0.955 (ambiguous)        |
 | Crystals       | 82.3% → 96.4% (conf ≥ 0.9) | ≈75–80%         | 52% gated coverage       |
 
 Confidence separates dense-coverage domains from genuinely ambiguous
 ones.  Literature comparisons are orienting — different features, splits,
-metrics.  ETT is the exception: same dataset, same split, same horizon.
+metrics.  ETT is the closest: same dataset and horizon, but the published
+numbers follow the benchmark's own split and stride.
 
 <span class="dim">Results for comparison
 \[Dang2022\], \[Akkala2025\], \[Kratzert2018\], \[Kratzert2019\], \[Simatupang2025\],
@@ -319,10 +320,13 @@ metrics.  ETT is the exception: same dataset, same split, same horizon.
 
 <span class="dim">\* SOI: Southern Oscillation Index,
 \*\* ETT: Electricity Transformer Temperature (ETTh1), standard timeseries
-benchmark; baselines are PatchTST, DLinear, FEDformer, Autoformer</span>
+benchmark; baselines are NLinear, DLinear, PatchTST</span>
 
 Note: The Southern Oscillation Index (SOI) measures the difference in air pressure between
 Tahiti and Darwin, Australia, serving as a key indicator of El Niño and La Niña events.
+The forest the mode trial chooses goes further than hKNN on SOI (MAE 0.28 mb against
+0.36 one month ahead), and Tahiti alone over a 103-month window reaches 0.21; there is
+no nRMSE for it to compare with the literature column.
 
 ---
 
