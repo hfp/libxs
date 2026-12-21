@@ -450,7 +450,8 @@ LIBXS_API void libxs_predict_set_central(libxs_predict_t* model, int mode);
  * says it should be: the build scores the forecast and its blends with the last
  * value (weights 0, 1/4, ..., 1) on the held-back splits of the window trial
  * and keeps the weight of least error over the horizon, so a model that cannot
- * beat the forecast of no change gives that one. The weight applies to eval's
+ * beat the forecast of no change gives that one. A weight is taken only where
+ * it lowers that error by at least 1%. The weight applies to eval's
  * outputs; info describes the model's own forecast. Not with a series
  * differenced more than once. LIBXS_PREDICT_PERSIST=0 leaves forecasts as
  * the model gives them.

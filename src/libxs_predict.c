@@ -62,6 +62,10 @@
 #if !defined(LIBXS_PREDICT_PERSISTGRID)
 #  define LIBXS_PREDICT_PERSISTGRID 5
 #endif
+/* Least relative gain on held-back data for which a weight of the last value is taken. */
+#if !defined(LIBXS_PREDICT_PERSISTMARGIN)
+#  define LIBXS_PREDICT_PERSISTMARGIN 0.01
+#endif
 /* Trees of a member's forest where the caller asked for no count: the median over members stands in for the rest. */
 #if !defined(LIBXS_PREDICT_ENSTREES)
 #  define LIBXS_PREDICT_ENSTREES 8
@@ -4825,6 +4829,8 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_persist_trial(libxs_predict_t* m
     if (1e30 > score) {
       int g, best = 0;
       for (g = 1; g < LIBXS_PREDICT_PERSISTGRID; ++g) if (err[g] < err[best]) best = g;
+      /* a gain the folds cannot tell from noise leaves the forecast as it is */
+      if (err[best] > (1.0 - LIBXS_PREDICT_PERSISTMARGIN) * err[0]) best = 0;
       model->ts_persist = (double)best / (LIBXS_PREDICT_PERSISTGRID - 1);
     }
   }

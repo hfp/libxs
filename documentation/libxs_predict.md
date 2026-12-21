@@ -344,7 +344,9 @@ data says it should be. The build scores the forecast and its blends
 with the last value (weights 0, 1/4, ..., 1) on the held-back splits
 of the window trial and keeps the weight of least error over the
 horizon, so a model that cannot beat the forecast of no change gives
-that one. Where the decomposition is chosen by trial, its builds
+that one. A weight is taken only where it lowers that error by at
+least 1%, a smaller gain being one the splits cannot tell from noise.
+Where the decomposition is chosen by trial, its builds
 measure the weights as well. The weight applies to eval's outputs;
 info describes the model's own forecast. Not with a series
 differenced more than once (see `LIBXS_PREDICT_PERSIST`).
