@@ -58,6 +58,10 @@
 #if !defined(LIBXS_PREDICT_ENSMAX)
 #  define LIBXS_PREDICT_ENSMAX 16
 #endif
+/* Weights of the last value against a series forecast that the build tries (see ts_persist_trial). */
+#if !defined(LIBXS_PREDICT_PERSISTGRID)
+#  define LIBXS_PREDICT_PERSISTGRID 5
+#endif
 /* Trees of a member's forest where the caller asked for no count: the median over members stands in for the rest. */
 #if !defined(LIBXS_PREDICT_ENSTREES)
 #  define LIBXS_PREDICT_ENSTREES 8
@@ -631,6 +635,14 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   libxs_predict_t** member;
   /* The window a single model would hold, where an ensemble's decomposition is chosen: the request until the search resolves it. */
   int ens_wtrial;
+  /* Weight of the last value against a series forecast (see ts_persist_trial): 0 for none. */
+  double ts_persist;
+  /* 0 tries the weights at build, negative never (a probe, a member). */
+  int persist_mode;
+  /* Per decomposition candidate, the weights' errors its trial measured: NULL for none. */
+  double* ts_cand_persist;
+  /* The candidate the decomposition trial chose, plus one: 0 for none. */
+  int ts_cand_won;
   /**
    * Shape of a series window (see set_series_level, set_series_pyramid): the
    * requests (positive: as given, zero: the build's trial decides, negative:
@@ -2887,6 +2899,7 @@ LIBXS_API void libxs_predict_destroy(libxs_predict_t* model)
     const int ng = (model->hknn_ngroups > 0) ? model->hknn_ngroups : model->noutputs;
     int gi;
     free(model->central_keep);
+    free(model->ts_cand_persist);
     free(model->escape_w);
     /* the trial's partials, which only a build that failed mid-tail still holds */
     LIBXS_PREDICT_FREE(model->sync_partial, model->sync_partial_pool);
@@ -4628,8 +4641,9 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_score(
  * Returns the weighted mean absolute error over the horizon, or a large value
  * if the window cannot be scored.
  */
-LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe(
-  const libxs_predict_t* model, int w, int nfold, int decompose)
+LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
+  const libxs_predict_t* model, int w, int nfold, int decompose,
+  double* persist, int cum)
 {
   const int s = model->nseries;
   const int a = model->naux;
@@ -4659,10 +4673,12 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe(
             int t, j, nsc = 0;
             /* one model is scored: the probe plans no ensemble, not even when the variable asks */
             probe->nens = 0;
+            probe->persist_mode = -1;
             probe->eval_mode = model->eval_mode;
             probe->decompose = decompose;
             probe->target = model->target;
-            probe->diff_mode = model->diff_mode;
+            /* a buffer differenced already is not differenced again */
+            probe->diff_mode = (0 != cum) ? -1 : model->diff_mode;
             probe->consistency = model->consistency;
             probe->smooth = model->smooth;
             probe->central = model->central;
@@ -4711,6 +4727,22 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe(
                       - model->ts_buf[(size_t)(t + j) * s + model->target];
                     err += (d < 0) ? -d : d;
                   }
+                  if (NULL != persist) { /* the same forecasts drawn toward the last value */
+                    const double last = model->ts_buf[(size_t)(t - 1) * s + model->target];
+                    double cy = 0, ct = 0;
+                    int g;
+                    for (j = 0; j < h; ++j) {
+                      const double truth = model->ts_buf[(size_t)(t + j) * s + model->target];
+                      /* changes add up to the values, in which the last one cancels */
+                      if (0 != cum) { cy += y[j]; ct += truth; }
+                      for (g = 0; g < LIBXS_PREDICT_PERSISTGRID; ++g) {
+                        const double wg = (double)g / (LIBXS_PREDICT_PERSISTGRID - 1);
+                        const double d = (0 != cum) ? ((1.0 - wg) * cy - ct)
+                          : (y[j] + wg * (last - y[j]) - truth);
+                        persist[LIBXS_PREDICT_PERSISTGRID + g] += (d < 0) ? -d : d;
+                      }
+                    }
+                  }
                   ++nsc;
                 }
               }
@@ -4718,6 +4750,13 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe(
                 const double fs = err / ((double)nsc * h);
                 fold_err += fw * fs;
                 fold_wsum += fw;
+                if (NULL != persist) { /* a fold's errors weigh as its error does */
+                  int g;
+                  for (g = 0; g < LIBXS_PREDICT_PERSISTGRID; ++g) {
+                    persist[g] += fw * persist[LIBXS_PREDICT_PERSISTGRID + g] / ((double)nsc * h);
+                    persist[LIBXS_PREDICT_PERSISTGRID + g] = 0;
+                  }
+                }
               }
             }
           }
@@ -4731,6 +4770,66 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe(
     if (0 < fold_wsum) result = fold_err / fold_wsum;
   }
   return result;
+}
+
+
+LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe(
+  const libxs_predict_t* model, int w, int nfold, int decompose)
+{
+  return internal_libxs_predict_ts_window_probe_ex(model, w, nfold, decompose, NULL, 0);
+}
+
+
+LIBXS_API_INLINE int internal_libxs_predict_ts_persist_on(const libxs_predict_t* model)
+{
+  const char* const env = getenv("LIBXS_PREDICT_PERSIST");
+  return (0 == model->persist_mode && 0 < model->nts
+    && (NULL == env || 0 != atoi(env))) ? 1 : 0;
+}
+
+
+/**
+ * How far to draw a series forecast toward the last value. The model as built
+ * is scored on the held-back folds of the window trial, and with it each blend
+ * of its forecast and the last value on a grid of weights; the least error over
+ * the horizon wins, the forecast itself on a tie. A weight of one forecasts no
+ * change, which a model has to beat to be worth its forecast: where a series
+ * moves on what its window does not hold, as a price does on news, that is the
+ * forecast to beat. One weight serves every step: a weight per step was
+ * measured as well, and the freedom chose weights on the folds that did not
+ * hold on the sunspot series.
+ *
+ * Where the decomposition trial built this model on these folds already, its
+ * errors are taken from there and nothing is built. A differenced model is
+ * scored on its changes, which add up to the values it forecasts.
+ */
+LIBXS_API_INLINE void internal_libxs_predict_ts_persist_trial(libxs_predict_t* model)
+{
+  /* the buffer holds the series differenced as built, of which one order is undone */
+  const int cum = (0 < model->diff_order) ? model->diff_order : 0;
+  if (0 != internal_libxs_predict_ts_persist_on(model) && 0 < model->window && 1 >= cum) {
+    const int reuse = (NULL != model->ts_cand_persist && 0 < model->ts_cand_won) ? 1 : 0;
+    double own[2 * LIBXS_PREDICT_PERSISTGRID] = { 0 };
+    double* const err = (0 != reuse)
+      ? (model->ts_cand_persist + (size_t)(model->ts_cand_won - 1) * 2 * LIBXS_PREDICT_PERSISTGRID)
+      : own;
+    double score = 0;
+    if (0 == reuse) {
+      const int w = (0 < model->nmember && 0 < model->ens_wtrial)
+        ? model->ens_wtrial : model->window;
+      const char* const fe = getenv("LIBXS_PREDICT_WINDOW_FOLDS");
+      const int nfold = (NULL != fe) ? LIBXS_MAX(atoi(fe), 1) : 3;
+      score = internal_libxs_predict_ts_window_probe_ex(
+        model, w - cum, nfold, model->decompose, err, cum);
+    }
+    if (1e30 > score) {
+      int g, best = 0;
+      for (g = 1; g < LIBXS_PREDICT_PERSISTGRID; ++g) if (err[g] < err[best]) best = g;
+      model->ts_persist = (double)best / (LIBXS_PREDICT_PERSISTGRID - 1);
+    }
+  }
+  free(model->ts_cand_persist);
+  model->ts_cand_persist = NULL;
 }
 
 
@@ -4999,6 +5098,7 @@ LIBXS_API_INLINE libxs_predict_t* internal_libxs_predict_ens_member(
   int ok = (NULL != result && s + a <= LIBXS_PREDICT_HMAX) ? EXIT_SUCCESS : EXIT_FAILURE;
   if (EXIT_SUCCESS == ok) {
     result->nens = 0;
+    result->persist_mode = -1;
     result->eval_mode = model->eval_mode;
     result->central = model->central;
     result->refine = model->refine;
@@ -5237,6 +5337,14 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_expand(libxs_predict_t* model)
   LIBXS_PREDICT_FREE(outputs, out_pool);
   LIBXS_PREDICT_FREE(inputs, in_pool);
   LIBXS_PREDICT_FREE(raw, raw_pool);
+  /* a decomposition trial on the values as they are measures the weights with its own builds */
+  model->ts_persist = 0;
+  model->ts_cand_won = 0;
+  free(model->ts_cand_persist);
+  model->ts_cand_persist = (0 >= model->diff_order
+    && 0 != internal_libxs_predict_ts_persist_on(model))
+    ? (double*)calloc((size_t)LIBXS_PREDICT_NTRIAL * 2 * LIBXS_PREDICT_PERSISTGRID, sizeof(double))
+    : NULL;
 }
 
 
@@ -6226,6 +6334,7 @@ LIBXS_API int libxs_predict_build(libxs_predict_t* model,
   }
   if (EXIT_SUCCESS == result) {
     internal_libxs_predict_ens_build(NULL, model, nclusters, order, quality, 0, 1);
+    internal_libxs_predict_ts_persist_trial(model);
   }
   return result;
 }
@@ -6299,6 +6408,7 @@ LIBXS_API int libxs_predict_build_task(libxs_predict_t* model,
   }
   if (EXIT_SUCCESS == result) {
     internal_libxs_predict_ens_build(team, model, nclusters, order, quality, tid, ntasks);
+    if (0 == tid) internal_libxs_predict_ts_persist_trial(model);
   }
   return result;
 }
@@ -7277,6 +7387,13 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_scratch(libxs_lock_t* lock,
   }
   else {
     internal_libxs_predict_eval_views(lock, model, inputs, outputs, info, nblend, scratch);
+  }
+  /* toward the last value; info describes the model's own forecast, as it does for an ensemble */
+  if (0 != model->ts_persist && NULL != outputs) {
+    const double a = model->ts_persist;
+    const double last = inputs[(size_t)model->target * model->window + (model->window - 1)];
+    int j;
+    for (j = 0; j < model->noutputs; ++j) outputs[j] += a * (last - outputs[j]);
   }
 }
 

@@ -339,6 +339,16 @@ several builds (see `LIBXS_PREDICT_WINDOW_FOLDS`).
   fourth (where a forest at one window did best) and on two
   series forecast together. Call before build.
 
+A series forecast is drawn toward the last value as far as held-back
+data says it should be. The build scores the forecast and its blends
+with the last value (weights 0, 1/4, ..., 1) on the held-back splits
+of the window trial and keeps the weight of least error over the
+horizon, so a model that cannot beat the forecast of no change gives
+that one. Where the decomposition is chosen by trial, its builds
+measure the weights as well. The weight applies to eval's outputs;
+info describes the model's own forecast. Not with a series
+differenced more than once (see `LIBXS_PREDICT_PERSIST`).
+
 When set_series has been called, push(lock, model, values, NULL)
 accumulates one timestep (nseries + naux values per call: the
 series first, then the auxiliary features). The build
@@ -629,7 +639,7 @@ stores no global entry order, so it abstains from
 `libxs_predict_inverse` and from recency weighting, also after
 saving it again. Version 2 adds a CRC32 trailer, so a truncated
 or corrupted file is rejected. Version 3 carries the members of a
-series ensemble.
+series ensemble and the weight of the last value in a series forecast.
 
 ## CSV Import
 
@@ -808,5 +818,6 @@ All are read at build and default to the behavior without them.
 | `LIBXS_PREDICT_LEVEL`           | Overrides `libxs_predict_set_series_level` at build (same values). |
 | `LIBXS_PREDICT_PYRAMID`         | Overrides `libxs_predict_set_series_pyramid` at build (same values). |
 | `LIBXS_PREDICT_ENSEMBLE`        | Overrides `libxs_predict_set_series_ensemble` at build (same values). |
+| `LIBXS_PREDICT_PERSIST`         | 0 leaves a series forecast as the model gives it instead of drawing it toward the last value as far as the build measured. |
 | `LIBXS_PREDICT_RF_FRONTIER`     | N > 0 builds each forest tree in up to N (at most 64) frontier parts; the trees are the same. Off by default. |
 | `LIBXS_PREDICT_RF_RATE`         | Shrinkage of the forest's boosted corrections (default 0.1, applied to regression outputs). Setting it also enables corrections for classification outputs; 0 or less disables them. |

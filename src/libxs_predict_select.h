@@ -189,6 +189,7 @@ LIBXS_API_INLINE void internal_libxs_predict_cand_apply(
   if (0 <= c) {
     model->decompose = internal_libxs_predict_cand_mode(c);
     model->coord_sel = internal_libxs_predict_cand_score(model, c);
+    model->ts_cand_won = c + 1;
   }
   else {
     if (0 > model->decompose) model->decompose = LIBXS_PREDICT_RAW;
@@ -381,8 +382,11 @@ LIBXS_API_INLINE void internal_libxs_predict_decompose_score(
       ? model->ens_wtrial : model->window;
     for (c = tid; c < LIBXS_PREDICT_NCAND; c += ntasks) {
       if (0 != internal_libxs_predict_cand_ok(model, c)) {
-        total[c] = internal_libxs_predict_ts_window_probe(
-          model, wtrial, nfold, internal_libxs_predict_cand_mode(c));
+        /* in its own slot: the weights of the winner then need no build of their own */
+        total[c] = internal_libxs_predict_ts_window_probe_ex(
+          model, wtrial, nfold, internal_libxs_predict_cand_mode(c),
+          (NULL != model->ts_cand_persist) ? (model->ts_cand_persist
+            + (size_t)c * 2 * LIBXS_PREDICT_PERSISTGRID) : NULL, 0);
       }
     }
   }

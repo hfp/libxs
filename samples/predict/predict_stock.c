@@ -25,6 +25,8 @@ enum { WINDOW = 20, HORIZON = 5 };
 
 static void build_inputs(const libxs_predict_t* source,
   int t, int series, int nseries, double* inputs);
+static void evaluate_still(const libxs_predict_t* source, int total,
+  int train_end, int nseries, const char (*names)[32]);
 static void evaluate_forecast(
   const libxs_predict_t* const split_models[],
   const libxs_predict_t* const full_models[],
@@ -140,6 +142,7 @@ int main(int argc, char* argv[])
         fprintf(stdout, ")\n");
         fprintf(stdout, "Window=%d, Horizon=%d, Train=%d, Test=%d\n",
           WINDOW, HORIZON, train_end - WINDOW, total - train_end);
+        evaluate_still(source, total, train_end, nseries, names);
         { libxs_predict_t** split_m = (libxs_predict_t**)calloc(
             (size_t)nseries, sizeof(*split_m));
           libxs_predict_t** full_m = (libxs_predict_t**)calloc(
@@ -414,5 +417,35 @@ static void evaluate_forecast(
       fprintf(stdout, "\n");
     }
     fprintf(stdout, "  avg confidence: %.3f\n", sum_conf / neval);
+  }
+}
+
+
+/* The forecast of no change, the last price for every step: the one to beat. */
+static void evaluate_still(const libxs_predict_t* source, int total,
+  int train_end, int nseries, const char (*names)[32])
+{
+  double sum_err[STOCK_MAXCOLS][HORIZON] = {{ 0 }};
+  int neval = 0, h, s, t;
+  for (t = train_end; t <= total - HORIZON; ++t) {
+    double last[STOCK_MAXCOLS], vals[STOCK_MAXCOLS];
+    libxs_predict_get(source, t - 1, last, NULL);
+    for (h = 0; h < HORIZON; ++h) {
+      libxs_predict_get(source, t + h, vals, NULL);
+      for (s = 0; s < nseries; ++s) sum_err[s][h] += LIBXS_FABS(vals[s] - last[s]);
+    }
+    ++neval;
+  }
+  if (0 < neval) {
+    fprintf(stdout, "\n--- No change (last value) ---\n");
+    fprintf(stdout, "Quality (%d windows), avg-err:\n", neval);
+    fprintf(stdout, "  step");
+    for (s = 0; s < nseries; ++s) fprintf(stdout, "  %8s", names[s]);
+    fprintf(stdout, "\n");
+    for (h = 0; h < HORIZON; ++h) {
+      fprintf(stdout, "  t+%-2d", h + 1);
+      for (s = 0; s < nseries; ++s) fprintf(stdout, "  %8.4f", sum_err[s][h] / neval);
+      fprintf(stdout, "\n");
+    }
   }
 }

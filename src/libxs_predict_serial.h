@@ -743,18 +743,19 @@ LIBXS_API_INLINE size_t internal_libxs_predict_flat_write(unsigned char* dst,
 
 
 /**
- * The members of a series ensemble, each a saved model of its own, and then the
- * byte count of what precedes it here. The count comes last so that a reader
- * takes it from the end and hands the payload before the members to the readers
- * as they were, which also leaves the escape block where the hKNN reader looks
- * for it: at the end. With dst NULL the size is returned.
+ * The members of a series ensemble, each a saved model of its own, the weight
+ * of the last value (where there is one), and then the byte count of what
+ * precedes it here. The count comes last so that a reader takes it from the end
+ * and hands the payload before the members to the readers as they were, which
+ * also leaves the escape block where the hKNN reader looks for it: at the end.
+ * With dst NULL the size is returned.
  */
 LIBXS_API_INLINE size_t internal_libxs_predict_ens_write(unsigned char* dst,
   const libxs_predict_t* model)
 {
   size_t result = 0;
   int i;
-  if (0 < model->nmember) {
+  if (0 < model->nmember || 0 != model->ts_persist) {
     WRITE_U16(model->nmember);
     for (i = 0; i < model->nmember; ++i) {
       size_t size = 0;
@@ -763,6 +764,7 @@ LIBXS_API_INLINE size_t internal_libxs_predict_ens_write(unsigned char* dst,
       if (NULL != dst) libxs_predict_save(model->member[i], dst + result, &size);
       result += size;
     }
+    if (0 != model->ts_persist) WRITE_F64(model->ts_persist);
   }
   WRITE_U32(result);
   return result;
@@ -2018,6 +2020,10 @@ LIBXS_API_INLINE int internal_libxs_predict_ens_read(libxs_predict_t* model,
       libxs_predict_destroy(member);
       result = EXIT_FAILURE;
     }
+  }
+  /* the weight of the last value follows where the model has one */
+  if (EXIT_SUCCESS == result && sizeof(double) == (size_t)(end - src)) {
+    result = internal_libxs_predict_read(&src, end, &model->ts_persist, sizeof(double));
   }
   if (EXIT_SUCCESS == result && src != end) result = EXIT_FAILURE;
   return result;
