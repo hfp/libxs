@@ -331,7 +331,9 @@ several builds (see `LIBXS_PREDICT_WINDOW_FOLDS`).
   A member takes the decomposition, reach, neighbour counts and
   mean or median the model's trials chose, and its forest grows
   8 trees unless set_forest asked for a count, so the members
-  cost a fraction of the model's build. Off by default: five
+  cost a fraction of the model's build; the decomposition is
+  chosen at the window a model without members would hold.
+  Off by default: five
   windows lowered the forecast error of three of the four single
   series the samples forecast by 3 to 23%, and raised it on the
   fourth (where a forest at one window did best) and on two

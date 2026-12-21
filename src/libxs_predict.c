@@ -629,6 +629,8 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   /* Series ensemble: windows requested (zero in a member), the members besides the model. */
   int nens, nmember;
   libxs_predict_t** member;
+  /* The window a single model would hold, where an ensemble's decomposition is chosen: the request until the search resolves it. */
+  int ens_wtrial;
   /**
    * Shape of a series window (see set_series_level, set_series_pyramid): the
    * requests (positive: as given, zero: the build's trial decides, negative:
@@ -5113,6 +5115,7 @@ LIBXS_API_INLINE void internal_libxs_predict_ens_plan(libxs_predict_t* model)
           }
         }
       }
+      model->ens_wtrial = model->window;
       model->window = wcap;
       model->ts_level = level[0];
     }
@@ -5138,6 +5141,13 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_expand(libxs_predict_t* model)
   internal_libxs_predict_ens_plan(model);
   /* before the window is sized, whose trial reads the shape */
   internal_libxs_predict_ts_shape_trial(model);
+  if (0 < model->nmember && 0 >= model->ens_wtrial) {
+    const int guess = -model->ens_wtrial;
+    model->ens_wtrial = (0 == guess)
+      ? internal_libxs_predict_ts_window(model, model->ninputs)
+      : internal_libxs_predict_ts_window_exact(model,
+          internal_libxs_predict_ts_window_cap(model, model->ninputs), guess);
+  }
   if (0 >= model->window) {
     const int guess = -model->window;
     const int wcap = internal_libxs_predict_ts_window_cap(model, model->ninputs);

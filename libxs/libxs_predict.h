@@ -568,8 +568,9 @@ LIBXS_API void libxs_predict_set_series_bank(libxs_predict_t* model,
  * decomposition, the reach, the neighbour counts and the mean or median. A
  * member's forest grows 8 trees unless libxs_predict_set_forest asked for a
  * count, the median over the members standing in for the rest, so the members
- * cost a fraction of the model's own build. What remains is the model built at
- * the longest window, which can cost more than at the window a search picks.
+ * cost a fraction of the model's own build. The model's decomposition is
+ * chosen at the window a model without members would hold, rather than at its
+ * own, the longest.
  *
  * Five windows lowered the forecast error of three of the four single series
  * the samples forecast, by 3 to 23%; they raised it on the fourth, where a

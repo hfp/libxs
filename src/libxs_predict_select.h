@@ -376,10 +376,13 @@ LIBXS_API_INLINE void internal_libxs_predict_decompose_score(
   int c;
   for (c = tid; c < LIBXS_PREDICT_NCAND; c += ntasks) total[c] = 1e30;
   if (0 != series) {
+    /* an ensemble's model holds the longest window, its decomposition is chosen where one model would be */
+    const int wtrial = (0 < model->nmember && 0 < model->ens_wtrial)
+      ? model->ens_wtrial : model->window;
     for (c = tid; c < LIBXS_PREDICT_NCAND; c += ntasks) {
       if (0 != internal_libxs_predict_cand_ok(model, c)) {
         total[c] = internal_libxs_predict_ts_window_probe(
-          model, model->window, nfold, internal_libxs_predict_cand_mode(c));
+          model, wtrial, nfold, internal_libxs_predict_cand_mode(c));
       }
     }
   }
