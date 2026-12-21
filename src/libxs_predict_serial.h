@@ -2006,6 +2006,12 @@ LIBXS_API_INLINE int internal_libxs_predict_ens_read(libxs_predict_t* model,
       && 0 < member->window && member->window <= model->window)
     {
       member->nens = 0;
+      /* the members of a build took the model's choice of mean or median, as they do here */
+      if (NULL != model->central_out && NULL != member->central_out
+        && NULL == member->rf && 0 >= member->central)
+      {
+        memcpy(member->central_out, model->central_out, (size_t)model->noutputs * sizeof(int));
+      }
       model->member[model->nmember++] = member;
     }
     else {
