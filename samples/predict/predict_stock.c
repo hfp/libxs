@@ -372,6 +372,8 @@ static void evaluate_forecast(
   double sum_err[STOCK_MAXCOLS][HORIZON] = {{ 0 }};
   double max_err[STOCK_MAXCOLS][HORIZON] = {{ 0 }};
   double forecast[STOCK_MAXCOLS][HORIZON];
+  /* direction: the forecast and the price both move away from the last price */
+  int nmove[STOCK_MAXCOLS][HORIZON] = {{ 0 }}, nhit[STOCK_MAXCOLS][HORIZON] = {{ 0 }};
   double sum_conf = 0, fc_conf = 0;
   int neval = 0, h, s, t;
   for (t = train_end; t <= total - HORIZON; ++t) {
@@ -381,12 +383,18 @@ static void evaluate_forecast(
       build_inputs(source, t, (0 != joint) ? -1 : s, nseries, inputs);
       libxs_predict_eval(NULL, split_models[s], inputs, outputs, &info, 1);
       for (h = 0; h < HORIZON; ++h) {
-        double vals[STOCK_MAXCOLS], actual;
+        double vals[STOCK_MAXCOLS], last[STOCK_MAXCOLS], actual;
         libxs_predict_get(source, t + h, vals, NULL);
+        libxs_predict_get(source, t - 1, last, NULL);
         actual = vals[s];
         { const double err = LIBXS_FABS(outputs[h] - actual);
+          const double up = outputs[h] - last[s], move = actual - last[s];
           sum_err[s][h] += err;
           if (err > max_err[s][h]) max_err[s][h] = err;
+          if (0 != up && 0 != move) {
+            ++nmove[s][h];
+            if ((0 < up) == (0 < move)) ++nhit[s][h];
+          }
         }
       }
       if (0 == s) sum_conf += info.confidence[0];
@@ -417,6 +425,20 @@ static void evaluate_forecast(
       fprintf(stdout, "\n");
     }
     fprintf(stdout, "  avg confidence: %.3f\n", sum_conf / neval);
+    /* the share of right directions, where the forecast and the price both moved (of how many) */
+    fprintf(stdout, "  direction");
+    for (s = 0; s < nseries; ++s) fprintf(stdout, "  %16s", names[s]);
+    fprintf(stdout, "\n");
+    for (h = 0; h < HORIZON; ++h) {
+      fprintf(stdout, "  t+%-7d", h + 1);
+      for (s = 0; s < nseries; ++s) {
+        if (0 < nmove[s][h]) {
+          fprintf(stdout, "  %6.1f%% of %6d", 100.0 * nhit[s][h] / nmove[s][h], nmove[s][h]);
+        }
+        else fprintf(stdout, "  %16s", "no move");
+      }
+      fprintf(stdout, "\n");
+    }
   }
 }
 
