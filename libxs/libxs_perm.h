@@ -21,6 +21,8 @@
     + (size_t)(N) - (size_t)(J)) % (size_t)(N)) % (size_t)(N))
 /** ints per node of a tree of boxes (libxs_kdtree_bvh) */
 #define LIBXS_KDTREE_BVH 12
+/** words of the header of a packed tree of boxes (libxs_kdtree_bvh_pack) */
+#define LIBXS_KDTREE_PACK 8
 
 
 /** Sorting method for libxs_sort_smooth. */
@@ -326,6 +328,30 @@ LIBXS_API int libxs_kdtree_descend(const libxs_kdtree_node_t nodes[], const doub
  */
 LIBXS_API int libxs_kdtree_bvh(int node[], float nodebox[], int items[], int* nnodes,
   const float box[], int n, int leaf);
+
+/**
+ * Packed form of a tree of libxs_kdtree_bvh (node, nodebox, nnodes) over
+ * nitems items, walked the same way but reading less memory; any tree can be
+ * read by the same code since its sizes are in the header. A node holds, in
+ * bits from the least significant on, the next node for each octant (8
+ * indexes, nnodes meaning none), its number of items (0: a split), and its
+ * first item or, for a split, its axis; each field has the fewest bits the
+ * tree needs. The right child of a split is the next node of its left child
+ * (node + 1) for octant 0. Several trees in one array (a forest, each node's
+ * indexes in the array) pack alike. Node i starts at bit i times the node's
+ * bits of packed + LIBXS_KDTREE_PACK, read as 32-bit words from the least
+ * significant bit on (a field may continue in the next word). Its box is in
+ * qbox, six values on a grid of 16 bits over all boxes (the root's): least x,
+ * y, z is origin plus value times cell, then largest x, y, z, each rounded
+ * outward so that the box contains the node's box also with rounding in single
+ * precision. The header: the number of nodes, the bits of an index, of a
+ * count, and of the item or axis (a byte each in that order), the origin x, y,
+ * z, and the cell x, y, z (floats as their bits). Writes the words (packed and
+ * qbox may be NULL to query the number). Returns the number of words, or zero
+ * for invalid arguments (e.g., nnodes of zero).
+ */
+LIBXS_API size_t libxs_kdtree_bvh_pack(unsigned int packed[], unsigned short qbox[],
+  const int node[], const float nodebox[], int nnodes, int nitems);
 
 /**
  * Find the nearest point to query[0..ndims-1] within squared Euclidean

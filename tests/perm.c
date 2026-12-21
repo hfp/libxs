@@ -426,7 +426,18 @@ static double bvh_enter(const float box[6], const double eye[3], const double in
 }
 
 
-/* Tree of boxes (libxs_kdtree_bvh): each box once, leaves small, and a walk without a stack meets every box a ray hits. */
+/* Field of w bits at bit pos of words (libxs_kdtree_bvh_pack), least significant bit first. */
+static unsigned int bvh_field(const unsigned int words[], size_t pos, int w)
+{
+  const uint64_t v = (((uint64_t)words[(pos >> 5) + 1] << 32) | words[pos >> 5]) >> (pos & 31);
+  return (unsigned int)(32 > w ? (v & ((1u << w) - 1)) : v);
+}
+
+
+/**
+ * Tree of boxes (libxs_kdtree_bvh): each box once, leaves small, and a walk without a stack meets every box a ray hits;
+ * the same for the packed tree (libxs_kdtree_bvh_pack), whose boxes contain the tree's.
+ */
 static int bvh_check(int n, int leaf, unsigned int seed)
 {
   float* const box = (float*)malloc(sizeof(float) * 6 * n);
@@ -434,8 +445,11 @@ static int bvh_check(int n, int leaf, unsigned int seed)
   int* const node = (int*)malloc(sizeof(int) * LIBXS_KDTREE_BVH * (2 * n - 1));
   int* const items = (int*)malloc(sizeof(int) * n);
   int* const seen = (int*)malloc(sizeof(int) * n);
-  int result = ((NULL != box && NULL != nodebox && NULL != node && NULL != items && NULL != seen) ? 0 : 1);
-  int nnodes = 0, i, j, r;
+  unsigned short* const qbox = (unsigned short*)malloc(sizeof(unsigned short) * 6 * (2 * n - 1));
+  int result = ((NULL != box && NULL != nodebox && NULL != node && NULL != items && NULL != seen && NULL != qbox) ? 0 : 1);
+  unsigned int* packed = NULL;
+  float origin[3], cell[3];
+  int nnodes = 0, wn = 0, wc = 0, ws = 0, steps, i, j, r;
   libxs_rng_set_seed(seed);
   for (i = 0; i < n && 0 == result; ++i) { /* boxes of random place and size, a few coincide */
     for (j = 0; j < 3; ++j) {
@@ -455,6 +469,27 @@ static int bvh_check(int n, int leaf, unsigned int seed)
     }
   }
   for (i = 0; i < n && 0 == result; ++i) if (1 != seen[i]) result = 4;
+  if (0 == result) { /* the words it takes, then the packed tree */
+    packed = (unsigned int*)malloc(sizeof(unsigned int) * libxs_kdtree_bvh_pack(NULL, NULL, node, nodebox, nnodes, n));
+    if (NULL == packed || 0 == libxs_kdtree_bvh_pack(packed, qbox, node, nodebox, nnodes, n)
+      || (unsigned int)nnodes != packed[0])
+    {
+      result = 6;
+    }
+  }
+  if (0 == result) {
+    wn = (int)(packed[1] & 255);
+    wc = (int)((packed[1] >> 8) & 255);
+    ws = (int)((packed[1] >> 16) & 255);
+    memcpy(origin, packed + 2, sizeof(origin));
+    memcpy(cell, packed + 5, sizeof(cell));
+  }
+  for (i = 0; i < nnodes && 0 == result; ++i) { /* a packed box contains the tree's */
+    for (j = 0; j < 3; ++j) {
+      const float lo = origin[j] + (float)qbox[6 * i + j] * cell[j], hi = origin[j] + (float)qbox[6 * i + 3 + j] * cell[j];
+      if (nodebox[6 * i + j] < lo || hi < nodebox[6 * i + 3 + j]) result = 7;
+    }
+  }
   for (r = 0; r < 200 && 0 == result; ++r) { /* rays from outside towards random points, all octants */
     double eye[3], dir[3], inv[3];
     int octant = 0, nd, k;
@@ -480,12 +515,41 @@ static int bvh_check(int n, int leaf, unsigned int seed)
     for (i = 0; i < n && 0 == result; ++i) { /* every box the ray enters was met */
       if (0 <= bvh_enter(box + 6 * i, eye, inv) && 0 == seen[i]) result = 5;
     }
+    for (i = 0; i < n; ++i) seen[i] = 0;
+    for (nd = 0, steps = 0; nd < nnodes && 0 == result; ++steps) { /* the walk of the packed tree */
+      const size_t pos = (size_t)(8 * wn + wc + ws) * nd;
+      const int next = (int)bvh_field(packed + LIBXS_KDTREE_PACK, pos + (size_t)wn * octant, wn);
+      float b[6];
+      for (j = 0; j < 3; ++j) {
+        b[j] = origin[j] + (float)qbox[6 * nd + j] * cell[j];
+        b[3 + j] = origin[j] + (float)qbox[6 * nd + 3 + j] * cell[j];
+      }
+      if (0 <= bvh_enter(b, eye, inv)) {
+        const int count = (int)bvh_field(packed + LIBXS_KDTREE_PACK, pos + 8 * (size_t)wn, wc);
+        const int slot = (int)bvh_field(packed + LIBXS_KDTREE_PACK, pos + 8 * (size_t)wn + wc, ws);
+        if (0 < count) {
+          for (k = slot; k < slot + count; ++k) seen[items[k]] = 1;
+          nd = next;
+        }
+        else if ((octant >> slot) & 1) { /* the right child: the next node of the left one for octant 0 */
+          nd = (int)bvh_field(packed + LIBXS_KDTREE_PACK, (size_t)(8 * wn + wc + ws) * (nd + 1), wn);
+        }
+        else nd = nd + 1;
+      }
+      else nd = next;
+      if (nnodes <= steps) result = 9; /* a node is visited at most once */
+    }
+    for (i = 0; i < n && 0 == result; ++i) { /* also in the packed tree */
+      if (0 <= bvh_enter(box + 6 * i, eye, inv) && 0 == seen[i]) result = 8;
+    }
   }
   free(box);
   free(nodebox);
   free(node);
   free(items);
   free(seen);
+  free(packed);
+  free(qbox);
   return result;
 }
 

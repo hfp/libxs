@@ -640,6 +640,85 @@ LIBXS_API int libxs_kdtree_bvh(int node[], float nodebox[], int items[], int* nn
 }
 
 
+/* Bits that a value needs (zero for zero). */
+LIBXS_API_INLINE int internal_libxs_kdtree_nbits(unsigned int value)
+{
+  int result = 0;
+  for (; 0 != value; value >>= 1) ++result;
+  return result;
+}
+
+
+/* Writes the w low bits of value at bit pos of words (zero there before), least significant bit first. */
+LIBXS_API_INLINE void internal_libxs_kdtree_put(unsigned int words[], size_t pos, unsigned int value, int w)
+{
+  const uint64_t v = (uint64_t)(32 > w ? (value & ((1u << w) - 1)) : value) << (pos & 31);
+  words[pos >> 5] |= (unsigned int)v;
+  if (32 < (int)(pos & 31) + w) words[(pos >> 5) + 1] |= (unsigned int)(v >> 32);
+}
+
+
+LIBXS_API size_t libxs_kdtree_bvh_pack(unsigned int packed[], unsigned short qbox[],
+  const int node[], const float nodebox[], int nnodes, int nitems)
+{
+  size_t result = 0;
+  if (NULL != node && NULL != nodebox && 0 < nnodes && 0 < nitems) {
+    int maxcount = 0, i, j;
+    for (i = 0; i < nnodes; ++i) maxcount = LIBXS_MAX(maxcount, node[LIBXS_KDTREE_BVH * i + 9]);
+    {
+      const int wn = LIBXS_MAX(internal_libxs_kdtree_nbits((unsigned int)nnodes), 1);
+      const int wc = LIBXS_MAX(internal_libxs_kdtree_nbits((unsigned int)maxcount), 1);
+      const int ws = LIBXS_MAX(internal_libxs_kdtree_nbits((unsigned int)(nitems - 1)), 2);
+      const size_t nb = 8 * (size_t)wn + wc + ws;
+      result = LIBXS_KDTREE_PACK + (nb * nnodes + 31) / 32 + 1; /* a spare word: a field is read as two words */
+      if (NULL != packed && NULL != qbox) {
+        unsigned int* const bits = packed + LIBXS_KDTREE_PACK;
+        float origin[3], cell[3], umin[3], umax[3];
+        double m = 0, delta;
+        for (j = 0; j < 3; ++j) { /* union of the boxes: the root's box, or of all roots in a forest */
+          umin[j] = nodebox[j];
+          umax[j] = nodebox[3 + j];
+          for (i = 1; i < nnodes; ++i) {
+            umin[j] = LIBXS_MIN(umin[j], nodebox[6 * i + j]);
+            umax[j] = LIBXS_MAX(umax[j], nodebox[6 * i + 3 + j]);
+          }
+          m = LIBXS_MAX(m, LIBXS_MAX(fabs((double)umin[j]), fabs((double)umax[j])));
+        }
+        delta = 4.0 * m / (1 << 23); /* rounding of origin + value * cell in single precision, either way it is evaluated */
+        for (j = 0; j < 3; ++j) { /* a grid of 16 bits over the union, widened by delta */
+          const double c = ((double)umax[j] - umin[j] + 2 * delta) / 65534;
+          origin[j] = umin[j];
+          cell[j] = (float)c;
+          if ((double)cell[j] < c) cell[j] *= 1.0f + 1.0f / (1 << 22);
+        }
+        memset(packed, 0, sizeof(unsigned int) * result);
+        packed[0] = (unsigned int)nnodes;
+        packed[1] = (unsigned int)(wn | (wc << 8) | (ws << 16));
+        memcpy(packed + 2, origin, sizeof(origin));
+        memcpy(packed + 5, cell, sizeof(cell));
+        for (i = 0; i < nnodes; ++i) {
+          const int* const x = node + LIBXS_KDTREE_BVH * i;
+          const size_t pos = nb * i;
+          for (j = 0; j < 8; ++j) {
+            internal_libxs_kdtree_put(bits, pos + (size_t)wn * j, (unsigned int)(0 <= x[j] ? x[j] : nnodes), wn);
+          }
+          internal_libxs_kdtree_put(bits, pos + 8 * (size_t)wn, (unsigned int)x[9], wc);
+          internal_libxs_kdtree_put(bits, pos + 8 * (size_t)wn + wc, (unsigned int)(0 < x[9] ? x[8] : x[10]), ws);
+          for (j = 0; j < 3; ++j) { /* rounded outward */
+            const double lo = (double)nodebox[6 * i + j] - origin[j] - delta;
+            const double hi = (double)nodebox[6 * i + 3 + j] - origin[j] + delta;
+            const double a = (0 < cell[j] ? floor(lo / cell[j]) : 0), b = (0 < cell[j] ? ceil(hi / cell[j]) : 0);
+            qbox[6 * i + j] = (unsigned short)LIBXS_CLMP(a, 0, 65535);
+            qbox[6 * i + 3 + j] = (unsigned short)LIBXS_CLMP(b, 0, 65535);
+          }
+        }
+      }
+    }
+  }
+  return result;
+}
+
+
 LIBXS_API_INLINE int internal_libxs_kdtree_find(
   const internal_libxs_kdtree_ctx_t* ctx,
   int lo, int hi, int depth, double best_d2, int best_idx)

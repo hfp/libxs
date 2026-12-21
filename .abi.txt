@@ -148,6 +148,7 @@ libxs_itrans_task
 libxs_kahan_sum
 libxs_kdtree_build
 libxs_kdtree_bvh
+libxs_kdtree_bvh_pack
 libxs_kdtree_descend
 libxs_kdtree_knearest
 libxs_kdtree_knearest_budget

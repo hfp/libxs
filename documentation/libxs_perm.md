@@ -307,8 +307,9 @@ int libxs_kdtree_bvh(int node[], float nodebox[], int items[], int* nnodes,
 Tree of bounding boxes for rays (e.g., a ray caster on a GPU): n boxes
 of 6 floats (least x, y, z, then largest x, y, z) are split by their
 centers where the two sides' surface area times count is least (surface
-area heuristic, binned), down to leaves of at most `leaf` boxes. A ray walks it without a stack and nearest first: the
-nodes (at most 2n-1, `nnodes`) are in preorder, `LIBXS_KDTREE_BVH` ints
+area heuristic, binned), down to leaves of at most `leaf` boxes. A ray
+walks it without a stack and nearest first: the nodes (at most 2n-1,
+`nnodes`) are in preorder, `LIBXS_KDTREE_BVH` ints
 each: for each octant of ray directions (signs of x, y, z as bits 0, 1,
 2) the node after its subtree (-1: none), the first and the number of
 its items (0: a split), the axis of the split and the right child (-1:
@@ -316,6 +317,21 @@ leaf). For each octant, the child nearer along the axis follows its
 parent. `nodebox` holds each node's box, and `items` the boxes' indices
 grouped by leaf. LIBXSTREAM walks such a tree on the device
 (`libxstream_tree.h`).
+
+```C
+size_t libxs_kdtree_bvh_pack(unsigned int packed[], unsigned short qbox[],
+  const int node[], const float nodebox[], int nnodes, int nitems);
+```
+
+The same tree in less memory, walked the same way. Each field has the
+fewest bits the tree needs (indexes by the number of nodes, counts by
+the largest leaf), and the boxes are 16-bit values on a grid over the
+root's box, rounded outward. The widths and the grid are in a header of
+`LIBXS_KDTREE_PACK` words ahead of the nodes, so one walk reads any
+tree. Several trees in one array (a forest, e.g., one per kind of item)
+pack alike, each walked from its root. Called with NULL for `packed` and `qbox`, it returns the number of
+words to allocate; `qbox` takes 6 values per node. Returns zero for
+invalid arguments. The layout is described in `libxs_perm.h`.
 
 ```C
 int libxs_kdtree_descend(const libxs_kdtree_node_t nodes[],
