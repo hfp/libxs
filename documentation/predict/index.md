@@ -220,7 +220,7 @@ so that split holds out the largest shapes. The others use `mix`.
 | Crystals, accuracy (all queries)    | **82.3%** | 78.3%     |
 | Crystals, precision at ~47% coverage| **96.8%** | 96.5%     |
 | Earthquakes, MAE                    | 0.237     | 0.237     |
-| ETTh1, MSE (same 154-hour windows)  | **0.085** | 0.208     |
+| ETTh1, MSE (same 154-hour windows)  | **0.081** | 0.208     |
 
 Reading a window relative to its last value  
 moves the result more than the model choice does.
@@ -235,7 +235,9 @@ coverage, reaching 100% at 1.8%. Earthquakes: 0.254 if the boosted objective is
 left unaligned to the MAE metric, which alone inverts the result. ETT: both read
 the window of 154 hours the sizer selects; ours reads it relative to its last
 value, which the build chooses by trial, and draws the forecast toward that value
-as far as held-back data says. Persistence (repeat the last value) scores 0.117.
+as far as held-back data says. Its trials decide by squared error, the metric's
+own (0.085 by absolute error); five windows instead of one reach 0.077.
+Persistence (repeat the last value) scores 0.117.
 
 ---
 
@@ -298,11 +300,39 @@ serves the whole grid.
 
 ---
 
+## Volatility, Not Price
+
+| AMD, 5-day variance (973 days) | MSE      | QLIKE     |
+| ------------------------------ | -------: | --------: |
+| Last value                     | 29203    | 1296      |
+| 20-day mean                    | 7714     | 0.652     |
+| EWMA (λ = 0.94)                | 6954     | 0.577     |
+| GARCH(1,1)                     | 6893     | 0.478     |
+| HAR                            | **6334** | **0.463** |
+| Ours (mean, no blend)          | 6915     | 0.545     |
+
+Prices do not beat "no change"; the size of the next moves can be forecast.  
+Absolute error asks for the median: a third of the mean of a squared return.
+
+<span class="dim">Baselines and losses
+\[Bollerslev1986\], \[Corsi2009\], \[Patton2011\]</span>
+
+Note: squared daily log returns of AMD (percent squared), a window of 20 days,
+the variance over the next 5 scored by MSE and by QLIKE, the first
+80% for training. The library's trials judge by absolute error, which picks the
+median of the neighbors and the last value; the stock sample's `vol` mode asks
+for the mean (`set_central`) and no blend (`set_series_persist`). INTC is the
+counterexample: its test period is three times as volatile as its training
+period, which GARCH and HAR follow by construction and matching by absolute
+level does not (QLIKE 2.7 against 0.74).
+
+---
+
 ## Secondary Evidence
 
 | Domain         | Ours                       | Literature      | Confidence               |
 | -------------- | -------------------------: | --------------: | ------------------------ |
-| ETT\*\* (H=96) | MSE 0.085 (persist. 0.117) | 0.053–0.056     | 0 parameters, 1 CPU core |
+| ETT\*\* (H=96) | MSE 0.081 (persist. 0.117) | 0.053–0.056     | 0 parameters, 1 CPU core |
 | Sunspots       | MAE 16.0 (20.4 at t+6)     | MAE 19.8–45.5   | 1.0 (dense cycles)       |
 | Discharge      | 0.12 err/σ                 | 0.10–0.47 err/σ | 1.0 (seasonal)           |
 | SOI\*          | nRMSE ≈0.11 (≈0.08 hKNN)   | 0.23–0.55       | 1.0 (spread modes)       |
