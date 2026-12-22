@@ -20,7 +20,7 @@ static const char* mode_name(int decompose);
 static int load_noaa_slp(const char* filename, double** values, int* count);
 static void evaluate_forecast(const libxs_predict_t* model,
   const double* tahiti, const double* darwin, int total, int train_end,
-  int window);
+  int window, const char* label);
 
 
 int main(int argc, char* argv[])
@@ -117,7 +117,7 @@ int main(int argc, char* argv[])
             ? "selected at build" : "requested");
         fprintf(stdout, "\n--- %s decomposition (both series) ---\n",
           mode_name(qi.decompose));
-        evaluate_forecast(model, tahiti, darwin, total, train_end, window);
+        evaluate_forecast(model, tahiti, darwin, total, train_end, window, "both");
         result = EXIT_SUCCESS;
       }
       libxs_predict_destroy(model);
@@ -140,7 +140,7 @@ int main(int argc, char* argv[])
             fprintf(stdout, "\n--- RAW concatenation (baseline, W=%d) ---\n",
               rqi.window);
             evaluate_forecast(raw_model, tahiti, darwin, total, train_end,
-              rqi.window);
+              rqi.window, "raw");
           }
           libxs_predict_destroy(raw_model);
         }
@@ -163,7 +163,7 @@ int main(int argc, char* argv[])
             fprintf(stdout, "\n--- Tahiti-only (single series, W=%d, %s) ---\n",
               sqi.window, mode_name(sqi.decompose));
             evaluate_forecast(solo_model, tahiti, darwin, total, train_end,
-              sqi.window);
+              sqi.window, "tahiti");
           }
           libxs_predict_destroy(solo_model);
         }
@@ -239,7 +239,7 @@ static int load_noaa_slp(const char* filename, double** values, int* count)
 
 static void evaluate_forecast(const libxs_predict_t* model,
   const double* tahiti, const double* darwin, int total, int train_end,
-  int window)
+  int window, const char* label)
 {
   double sum_err[HORIZON] = { 0 }, max_err[HORIZON] = { 0 };
   double sum_conf = 0;
@@ -255,6 +255,7 @@ static void evaluate_forecast(const libxs_predict_t* model,
     libxs_predict_eval(NULL, model, inputs, outputs, &info, 1);
     for (h = 0; h < HORIZON; ++h) {
       const double err = LIBXS_FABS(outputs[h] - tahiti[t + h]);
+      predict_error(label, t, h + 1, outputs[h] - tahiti[t + h]);
       sum_err[h] += err;
       if (err > max_err[h]) max_err[h] = err;
     }

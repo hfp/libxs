@@ -109,4 +109,23 @@ LIBXS_INLINE int predict_split_ok(double split)
   return result;
 }
 
+
+/**
+ * With PREDICT_ERRORS naming a file, appends one line per held-out window and
+ * step: the label, the window's origin, the step and the signed error (forecast
+ * less actual). Two tables of one run, or two runs, can then be compared window
+ * by window, e.g. by a Diebold-Mariano test, which totals alone cannot carry.
+ */
+LIBXS_INLINE void predict_error(const char* label, int origin, int step, double error)
+{
+  static FILE* file = NULL;
+  static int init = 0;
+  if (0 == init) {
+    const char* const path = getenv("PREDICT_ERRORS");
+    if (NULL != path && '\0' != *path) file = fopen(path, "a");
+    init = 1;
+  }
+  if (NULL != file) fprintf(file, "%s %d %d %.17g\n", label, origin, step, error);
+}
+
 #endif /*PREDICT_ARGS_H*/

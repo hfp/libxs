@@ -38,7 +38,8 @@ static void evaluate_forecast(
   const libxs_predict_t* const split_models[],
   const libxs_predict_t* const full_models[],
   const libxs_predict_t* source, int total, int train_end,
-  int nseries, int joint, const double* ret, const char (*names)[32]);
+  int nseries, int joint, const double* ret, const char (*names)[32],
+  const char* label);
 static void horizon_add(horizon_t* hz, double forecast, double actual, double move);
 static void horizon_print(const char* label, int nseries, int neval,
   const horizon_t hz[], const char (*names)[32]);
@@ -236,15 +237,16 @@ int main(int argc, char* argv[])
               fprintf(stdout, "Built: %d clusters, %.1fx compression,"
                 " order=%d, diff=%d\n",
                 qi.nclusters, qi.compression, qi.order, qi.diff_order);
-              fprintf(stdout, "\n--- %s decomposition ---\n",
-                (LIBXS_PREDICT_SPREAD == decompose) ? "SPREAD"
-                : ((LIBXS_PREDICT_PCA == decompose) ? "PCA"
-                : ((LIBXS_PREDICT_HKNN == decompose) ? "hKNN"
-                : ((LIBXS_PREDICT_RF == decompose) ? "RF" : "RAW"))));
-              evaluate_forecast(
-                (const libxs_predict_t* const*)split_m,
-                (const libxs_predict_t* const*)full_m,
-                source, total, train_end, nseries, 1, ret, names);
+              { const char* const dname = (LIBXS_PREDICT_SPREAD == decompose) ? "SPREAD"
+                  : ((LIBXS_PREDICT_PCA == decompose) ? "PCA"
+                  : ((LIBXS_PREDICT_HKNN == decompose) ? "hKNN"
+                  : ((LIBXS_PREDICT_RF == decompose) ? "RF" : "RAW")));
+                fprintf(stdout, "\n--- %s decomposition ---\n", dname);
+                evaluate_forecast(
+                  (const libxs_predict_t* const*)split_m,
+                  (const libxs_predict_t* const*)full_m,
+                  source, total, train_end, nseries, 1, ret, names, dname);
+              }
               result = EXIT_SUCCESS;
             }
             for (s = 0; s < nseries; ++s) {
@@ -311,7 +313,7 @@ int main(int argc, char* argv[])
               evaluate_forecast(
                 (const libxs_predict_t* const*)split_m,
                 (const libxs_predict_t* const*)full_m,
-                source, total, train_end, nseries, 1, ret, names);
+                source, total, train_end, nseries, 1, ret, names, "RAW");
             }
             for (s = 0; s < nseries; ++s) {
               if (NULL != split_m[s]) libxs_predict_destroy(split_m[s]);
@@ -375,7 +377,7 @@ int main(int argc, char* argv[])
               evaluate_forecast(
                 (const libxs_predict_t* const*)split_m,
                 (const libxs_predict_t* const*)full_m,
-                source, total, train_end, nseries, 0, ret, names);
+                source, total, train_end, nseries, 0, ret, names, "single");
             }
             for (s = 0; s < nseries; ++s) {
               if (NULL != split_m[s]) libxs_predict_destroy(split_m[s]);
@@ -429,7 +431,8 @@ static void evaluate_forecast(
   const libxs_predict_t* const split_models[],
   const libxs_predict_t* const full_models[],
   const libxs_predict_t* source, int total, int train_end,
-  int nseries, int joint, const double* ret, const char (*names)[32])
+  int nseries, int joint, const double* ret, const char (*names)[32],
+  const char* label)
 {
   /* the variance over the whole horizon, the sum of the steps */
   horizon_t hz[STOCK_MAXCOLS];
@@ -456,6 +459,11 @@ static void evaluate_forecast(
         fsum += outputs[h];
         asum += actual;
         if (NULL != ret) move += ret[(size_t)(t + h) * nseries + s];
+        if (NULL == ret) {
+          char tag[64];
+          LIBXS_SNPRINTF(tag, sizeof(tag), "%s:%s", label, names[s]);
+          predict_error(tag, t, h + 1, outputs[h] - actual);
+        }
         { const double err = LIBXS_FABS(outputs[h] - actual);
           const double up = outputs[h] - last[s], move = actual - last[s];
           sum_err[s][h] += err;
@@ -537,6 +545,11 @@ static void evaluate_still(const libxs_predict_t* source, int total,
       libxs_predict_get(source, t + h, vals, NULL);
       for (s = 0; s < nseries; ++s) {
         sum_err[s][h] += LIBXS_FABS(vals[s] - last[s]);
+        if (NULL == ret) {
+          char tag[64];
+          LIBXS_SNPRINTF(tag, sizeof(tag), "nochange:%s", names[s]);
+          predict_error(tag, t, h + 1, last[s] - vals[s]);
+        }
         asum[s] += vals[s];
         if (NULL != ret) move[s] += ret[(size_t)(t + h) * nseries + s];
       }

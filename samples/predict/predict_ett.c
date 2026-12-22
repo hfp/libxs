@@ -284,6 +284,7 @@ int main(int argc, char* argv[])
             const double actual =
               data[(size_t)(t + h) * ncols + (ncols - 1)];
             const double err = outputs[h] - actual;
+            predict_error("libxs", t, h + 1, err);
             sum_mae += (err >= 0) ? err : -err;
             sum_mse += err * err;
           }
@@ -349,6 +350,7 @@ int main(int argc, char* argv[])
                   for (h = 0; h < HORIZON; ++h) {
                     const double err =
                       xpred[(size_t)idx * HORIZON + h] - out[h];
+                    predict_error("xgb", train_end + (idx - qi.nentries) * HORIZON, h + 1, err);
                     xsum_mae += (err >= 0) ? err : -err;
                     xsum_mse += err * err;
                   }

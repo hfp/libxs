@@ -133,6 +133,17 @@ the novel column is a calibration.
 is withheld and is hidden from the report. Where it is published, the report
 additionally weighs every shape by the throughput of its tuned parameters.
 
+## Per-Window Errors
+
+`PREDICT_ERRORS=file` makes `predict_soi`, `predict_stock` (prices) and
+`predict_ett` append one line per held-out window and step: the table's label,
+the window's origin, the step, and the signed error. Two tables, or two runs
+such as ETT with one channel and with seven, can then be compared window by
+window, e.g. by a Diebold-Mariano test.
+
+    PREDICT_ERRORS=ett1.err ./predict_ett.x predict_ett.csv 1
+    PREDICT_ERRORS=ett7.err ./predict_ett.x predict_ett.csv 7
+
 
 ## predict_params
 
