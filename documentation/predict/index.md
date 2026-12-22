@@ -236,7 +236,10 @@ left unaligned to the MAE metric, which alone inverts the result. ETT: both read
 the window of 154 hours the sizer selects; ours reads it relative to its last
 value, which the build chooses by trial, and draws the forecast toward that value
 as far as held-back data says. Its trials decide by squared error, the metric's
-own (0.085 by absolute error); five windows instead of one reach 0.077.
+own (0.085 by absolute error), as XGBoost's objective is squared error here and
+absolute error on earthquakes: each side keeps its defaults, with its objective
+matched to the metric, and nothing is tuned. Five windows instead of one
+(opt-in) reach 0.077.
 Persistence (repeat the last value) scores 0.117.
 
 ---
