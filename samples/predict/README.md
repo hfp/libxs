@@ -296,7 +296,9 @@ PCA/SPREAD decomposition.
                instead of the prices, as the neighbours' mean, without
                differencing and without the blend with the last value. The
                variance over the horizon is scored by MSE and QLIKE, next to
-               the last value and the window's mean.
+               the last value and the window's mean, and as the price interval
+               it implies: the 5-day log return inside +-z times its root, at
+               80% and 95%, by coverage, width (percent) and interval score.
 
 ### Example
 
