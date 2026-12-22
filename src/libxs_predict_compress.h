@@ -62,7 +62,7 @@ LIBXS_API_INLINE void internal_libxs_predict_compress(
                 0, NULL, NULL,
                 internal_libxs_predict_central(model, j),
                 internal_libxs_predict_oview(model, j, NULL, &focus),
-                model->has_missing, internal_libxs_predict_ehash(model, cl, li));
+                model->has_missing, internal_libxs_predict_ehash(model, cl, li), NULL);
               /**
                * Unanimity is required, not merely a confident majority, and that
                * matters beyond accuracy: it also pins the vote

@@ -29,7 +29,9 @@ ORable flags controlling prediction behavior:
 - TEMPORAL: timeseries mode — enables recency weighting
   (recent neighbors preferred), continuous output (no
   snap-to-nearest), and local coherence smoothing across
-  horizon steps. Only effective when set_series was called
+  horizon steps. A query reads the nearest windows of the
+  whole series rather than of its cluster, with one recency
+  age over the series (`LIBXS_PREDICT_GLOBAL=0`: its cluster). Only effective when set_series was called
   (nseries > 0). For timeseries models without this flag,
   temporal heuristics auto-enable only when the query falls
   outside the training bounding box.
@@ -827,6 +829,7 @@ All are read at build and default to the behavior without them.
 | `LIBXS_PREDICT_PYRAMID`         | Overrides `libxs_predict_set_series_pyramid` at build (same values). |
 | `LIBXS_PREDICT_ENSEMBLE`        | Overrides `libxs_predict_set_series_ensemble` at build (same values). |
 | `LIBXS_PREDICT_PERSIST`         | 0 leaves a series forecast as the model gives it instead of drawing it toward the last value as far as the build measured (as `libxs_predict_set_series_persist` with 0). |
+| `LIBXS_PREDICT_GLOBAL`          | 0 lets a series query read the nearest windows of its cluster only, as before 2.1; by default it reads those of the whole series. |
 | `LIBXS_PREDICT_LOSS`            | Overrides `libxs_predict_set_loss` at build (same values). |
 | `LIBXS_PREDICT_RF_FRONTIER`     | N > 0 builds each forest tree in up to N (at most 64) frontier parts; the trees are the same. Off by default. |
 | `LIBXS_PREDICT_RF_RATE`         | Shrinkage of the forest's boosted corrections (default 0.1, applied to regression outputs). Setting it also enables corrections for classification outputs; 0 or less disables them. |
