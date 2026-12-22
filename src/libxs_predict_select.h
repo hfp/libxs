@@ -281,6 +281,7 @@ LIBXS_API_INLINE double internal_libxs_predict_decompose_probe(
     /* told its coordinate, the probe's own build holds no trial of it */
     probe->coord = (0 != score) ? LIBXS_PREDICT_SCORE : LIBXS_PREDICT_RANK;
     probe->central = model->central;
+    probe->loss = model->loss;
     probe->consistency = model->consistency;
     probe->smooth = model->smooth;
     probe->floor = model->floor;
@@ -344,7 +345,7 @@ LIBXS_API_INLINE double internal_libxs_predict_decompose_probe(
             err += (0 != kind[j])
               ? ((LIBXS_ROUNDX(int, pred[j]) == LIBXS_ROUNDX(int, actual))
                 ? 0.0 : 1.0)
-              : (LIBXS_FABS(pred[j] - actual) / mad[j]);
+              : internal_libxs_predict_loss(model, (pred[j] - actual) / mad[j]);
           }
           ++nval;
         }
@@ -596,6 +597,7 @@ internal_libxs_predict_neighbors_prep(libxs_predict_t* model, int ntasks)
       probe->eval_mode = model->eval_mode;
       probe->decompose = model->decompose;
       probe->central = model->central;
+      probe->loss = model->loss;
       probe->consistency = model->consistency;
       probe->smooth = model->smooth;
       probe->floor = model->floor;
@@ -700,7 +702,7 @@ LIBXS_API_INLINE void internal_libxs_predict_neighbors_loo(
             miss[ci] = (LIBXS_ROUNDX(int, pred) == LIBXS_ROUNDX(int, actual))
               ? 0 : 1;
             err[at] += (0 != trial->kind[j]) ? (double)miss[ci]
-              : (LIBXS_FABS(pred - actual) / trial->mad[j]);
+              : internal_libxs_predict_loss(model, (pred - actual) / trial->mad[j]);
           }
           if (0 != trial->kind[j]) {
             double* const pj = pair + (size_t)j
@@ -767,7 +769,7 @@ LIBXS_API_INLINE void internal_libxs_predict_neighbors_probe(
           err[c * n + j] += (0 != trial->kind[j])
             ? ((LIBXS_ROUNDX(int, pred[j])
               == LIBXS_ROUNDX(int, actual)) ? 0.0 : 1.0)
-            : (LIBXS_FABS(pred[j] - actual) / trial->mad[j]);
+            : internal_libxs_predict_loss(model, (pred[j] - actual) / trial->mad[j]);
         }
       }
     }

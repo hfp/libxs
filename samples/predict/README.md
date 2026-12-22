@@ -289,13 +289,19 @@ PCA/SPREAD decomposition.
 
 ### Usage
 
-    ./predict_stock.x <csv_file> [columns] [train_fraction] [compress[Q]] [consist[C]] [hknn|rf]
+    ./predict_stock.x <csv_file> [columns] [train_fraction] [compress[Q]] [consist[C]] [hknn|rf] [vol]
 
     columns    Comma-separated 0-based column indices (default: 1,2).
+    vol        Forecast the squared daily log returns (percent squared)
+               instead of the prices, as the neighbours' mean, without
+               differencing and without the blend with the last value. The
+               variance over the horizon is scored by MSE and QLIKE, next to
+               the last value and the window's mean.
 
 ### Example
 
     ./predict_stock.x stocks.csv 1,2,3
+    ./predict_stock.x stocks.csv 1,2 vol
 
 
 ## predict_crystal

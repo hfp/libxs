@@ -416,6 +416,22 @@ LIBXS_API void libxs_predict_set_quantile(libxs_predict_t* model,
 LIBXS_API void libxs_predict_set_central(libxs_predict_t* model, int mode);
 
 /**
+ * Select the error by which the build decides what it tries on held-back data:
+ * the mean or median of the neighbors (libxs_predict_set_central), the reach,
+ * the neighbor counts, the decomposition, the window and its shape, and the
+ * blend with the last value (libxs_predict_set_series).
+ *
+ * loss == 2: squared error, for a forecast scored by it: on ETTh1 the
+ *   normalized MSE goes from 0.0853 to 0.0814 (and the MAE from 0.2213 to
+ *   0.2177), while on the monthly sunspot series, scored by absolute error,
+ *   it costs up to 0.6 at the near steps.
+ * loss == 1 or 0 (default): absolute error.
+ * LIBXS_PREDICT_LOSS overrides the setting at build. Must be called before
+ * build; the setting is not saved, a loaded model forecasts as it was built.
+ */
+LIBXS_API void libxs_predict_set_loss(libxs_predict_t* model, int loss);
+
+/**
  * Declare timeseries structure: nseries co-observed series, each with
  * the given window size. noutputs is the forecast horizon. When window
  * is positive, ninputs must equal nseries * window + nderiv + naux (see
@@ -453,11 +469,22 @@ LIBXS_API void libxs_predict_set_central(libxs_predict_t* model, int mode);
  * beat the forecast of no change gives that one. A weight is taken only where
  * it lowers that error by at least 1%. The weight applies to eval's
  * outputs; info describes the model's own forecast. Not with a series
- * differenced more than once. LIBXS_PREDICT_PERSIST=0 leaves forecasts as
- * the model gives them.
+ * differenced more than once. libxs_predict_set_series_persist or
+ * LIBXS_PREDICT_PERSIST=0 leaves forecasts as the model gives them.
  */
 LIBXS_API void libxs_predict_set_series(libxs_predict_t* model,
   int nseries, int window);
+
+/**
+ * Whether the build may draw a series forecast toward the last value (see
+ * libxs_predict_set_series): enable == 0 leaves forecasts as the model gives
+ * them, any other value (default) lets the held-back data decide. Worth turning
+ * off where the last value is no forecast of the target, as the last squared
+ * return is none of a variance. LIBXS_PREDICT_PERSIST=0 turns it off as well.
+ * Must be called before build.
+ */
+LIBXS_API void libxs_predict_set_series_persist(libxs_predict_t* model,
+  int enable);
 
 /**
  * Append nderiv terminal first-differences of the (transformed) target

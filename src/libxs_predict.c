@@ -709,6 +709,8 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   int coord_ok;
   /** Requested central tendency (0/negative: decide per output at build). */
   int central;
+  /** Error the build's trials are decided by (2: squared, else absolute). */
+  int loss;
   /** Per-output resolved choice, noutputs entries, NULL until built. */
   int* central_out;
   /** A choice handed over instead of tried (an ensemble's member takes the model's), NULL for the trial. */
@@ -2984,6 +2986,20 @@ LIBXS_API void libxs_predict_set_central(libxs_predict_t* model, int mode)
 }
 
 
+LIBXS_API void libxs_predict_set_loss(libxs_predict_t* model, int loss)
+{
+  LIBXS_ASSERT(NULL != model);
+  model->loss = loss;
+}
+
+
+LIBXS_API void libxs_predict_set_series_persist(libxs_predict_t* model, int enable)
+{
+  LIBXS_ASSERT(NULL != model);
+  model->persist_mode = (0 != enable) ? 0 : -1;
+}
+
+
 LIBXS_API void libxs_predict_set_refine(libxs_predict_t* model, int iterations)
 {
   LIBXS_ASSERT(NULL != model);
@@ -3048,6 +3064,20 @@ LIBXS_API void libxs_predict_set_transform(libxs_predict_t* model, int output, i
       model->transforms[output] = transform;
     }
   }
+}
+
+
+/* The error of d by which the build's trials decide (libxs_predict_set_loss). */
+LIBXS_API_INLINE double internal_libxs_predict_loss(const libxs_predict_t* model, double d)
+{
+  static int env = -2; /* not read yet; -1: not set */
+  int loss = model->loss;
+  if (-2 == env) {
+    const char* const value = getenv("LIBXS_PREDICT_LOSS");
+    env = (NULL != value) ? LIBXS_MAX(atoi(value), 0) : -1;
+  }
+  if (0 <= env) loss = env;
+  return (2 == loss) ? (d * d) : LIBXS_FABS(d);
 }
 
 
@@ -4614,7 +4644,7 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_score(
             }
           }
           if (0 == exact) pred = (wsum > 0) ? (vsum / wsum) : 0;
-          err_sum += LIBXS_FABS(pred - outs[(size_t)vi * h + step]);
+          err_sum += internal_libxs_predict_loss(model, pred - outs[(size_t)vi * h + step]);
         }
       }
       result = err_sum / ((double)nval * nsteps);
@@ -4686,6 +4716,7 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
             probe->consistency = model->consistency;
             probe->smooth = model->smooth;
             probe->central = model->central;
+            probe->loss = model->loss;
             probe->nbank = model->nbank;
             /* the shape as settled: a probe holds no trial of its own */
             probe->ts_level = (0 < model->ts_level_eff) ? model->ts_level_eff : -1;
@@ -4729,7 +4760,7 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
                   for (j = 0; j < h; ++j) {
                     const double d = y[j]
                       - model->ts_buf[(size_t)(t + j) * s + model->target];
-                    err += (d < 0) ? -d : d;
+                    err += internal_libxs_predict_loss(model, d);
                   }
                   if (NULL != persist) { /* the same forecasts drawn toward the last value */
                     const double last = model->ts_buf[(size_t)(t - 1) * s + model->target];
@@ -4743,7 +4774,7 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
                         const double wg = (double)g / (LIBXS_PREDICT_PERSISTGRID - 1);
                         const double d = (0 != cum) ? ((1.0 - wg) * cy - ct)
                           : (y[j] + wg * (last - y[j]) - truth);
-                        persist[LIBXS_PREDICT_PERSISTGRID + g] += (d < 0) ? -d : d;
+                        persist[LIBXS_PREDICT_PERSISTGRID + g] += internal_libxs_predict_loss(model, d);
                       }
                     }
                   }
@@ -5107,6 +5138,7 @@ LIBXS_API_INLINE libxs_predict_t* internal_libxs_predict_ens_member(
     result->persist_mode = -1;
     result->eval_mode = model->eval_mode;
     result->central = model->central;
+    result->loss = model->loss;
     result->refine = model->refine;
     result->smooth = model->smooth;
     result->consistency = model->consistency;
@@ -8581,8 +8613,8 @@ LIBXS_API_INLINE void internal_libxs_predict_central_task(
                   if (j != g) internal_libxs_predict_loo_reread(model, cl, j, n, &scan);
                   a = internal_libxs_predict_loo_vote(cl, j, n, 0, &scan);
                   d = internal_libxs_predict_loo_vote(cl, j, n, 1, &scan);
-                  err[j] += LIBXS_FABS(a - actual);
-                  err[n + j] += LIBXS_FABS(d - actual);
+                  err[j] += internal_libxs_predict_loss(model, a - actual);
+                  err[n + j] += internal_libxs_predict_loss(model, d - actual);
                 }
               }
             }
@@ -8641,8 +8673,8 @@ LIBXS_API_INLINE void internal_libxs_predict_reach_task(
                       ? 1.0 : 0.0;
                   }
                   else {
-                    err[j] += LIBXS_FABS(a - actual);
-                    err[n + j] += LIBXS_FABS(b - actual);
+                    err[j] += internal_libxs_predict_loss(model, a - actual);
+                    err[n + j] += internal_libxs_predict_loss(model, b - actual);
                   }
                 }
               }

@@ -216,6 +216,7 @@ the k nearest neighbors.
 
 ```C
 void libxs_predict_set_central(libxs_predict_t* model, int mode);
+void libxs_predict_set_loss(libxs_predict_t* model, int loss);
 void libxs_predict_set_neighbors(libxs_predict_t* model, int k);
 void libxs_predict_set_reach(libxs_predict_t* model, int nclusters);
 void libxs_predict_set_focus(libxs_predict_t* model, int focus);
@@ -230,6 +231,7 @@ void libxs_predict_set_forest(libxs_predict_t* model,
 | Setter        | Values                                                                 |
 | ------------- | ---------------------------------------------------------------------- |
 | `set_central` | Vote of a many-valued output: 1 median, 2 mean, 0 (default) chosen per output at build; negative also prints the choice. |
+| `set_loss`    | Error the build's trials decide by (mean or median, reach, neighbor counts, decomposition, window and shape, the blend with the last value): 2 squared, for a forecast scored by squared error; 0 or 1 (default) absolute. Not saved. |
 | `set_neighbors` | Neighbors the vote reads: k>0 pins it, 0 (default) derives it, k<0 selects it per output at build by trial (for a discrete output the largest count not told apart from the best). Persisted. |
 | `set_reach`   | Further clusters a flat vote gathers from, scanned by the nearest any member can be and stopped once none can hold one of the k nearest: n>0 at most n, n<0 decided at build by trial (with or without at most \|n\|), 0 (default) that trial at 4, `LIBXS_PREDICT_REACH_NONE` none. With a reach in effect, an output voting through a focus reads the k nearest of all clusters whatever the cap. Set before build; persisted. |
 | `set_focus`   | Inputs a discrete output votes through: 0 (default) decided per output at build by trial, `LIBXS_PREDICT_FOCUS_NONE` all inputs. An input outside the focus only breaks ties. Flat clusters only (no series, PCA/SPREAD, forest, or hKNN with several outputs). Persisted. |
@@ -276,6 +278,8 @@ void libxs_predict_set_series_bank(libxs_predict_t* model,
   int nbank);
 void libxs_predict_set_series_ensemble(libxs_predict_t* model,
   int nwindow);
+void libxs_predict_set_series_persist(libxs_predict_t* model,
+  int enable);
 void libxs_predict_set_target(libxs_predict_t* model,
   int target);
 void libxs_predict_set_decompose(libxs_predict_t* model,
@@ -349,7 +353,9 @@ least 1%, a smaller gain being one the splits cannot tell from noise.
 Where the decomposition is chosen by trial, its builds
 measure the weights as well. The weight applies to eval's outputs;
 info describes the model's own forecast. Not with a series
-differenced more than once (see `LIBXS_PREDICT_PERSIST`).
+differenced more than once. set_series_persist with 0 (or
+`LIBXS_PREDICT_PERSIST=0`) leaves forecasts as the model gives them,
+for a target the last value does not forecast, such as a variance.
 
 When set_series has been called, push(lock, model, values, NULL)
 accumulates one timestep (nseries + naux values per call: the
@@ -820,6 +826,7 @@ All are read at build and default to the behavior without them.
 | `LIBXS_PREDICT_LEVEL`           | Overrides `libxs_predict_set_series_level` at build (same values). |
 | `LIBXS_PREDICT_PYRAMID`         | Overrides `libxs_predict_set_series_pyramid` at build (same values). |
 | `LIBXS_PREDICT_ENSEMBLE`        | Overrides `libxs_predict_set_series_ensemble` at build (same values). |
-| `LIBXS_PREDICT_PERSIST`         | 0 leaves a series forecast as the model gives it instead of drawing it toward the last value as far as the build measured. |
+| `LIBXS_PREDICT_PERSIST`         | 0 leaves a series forecast as the model gives it instead of drawing it toward the last value as far as the build measured (as `libxs_predict_set_series_persist` with 0). |
+| `LIBXS_PREDICT_LOSS`            | Overrides `libxs_predict_set_loss` at build (same values). |
 | `LIBXS_PREDICT_RF_FRONTIER`     | N > 0 builds each forest tree in up to N (at most 64) frontier parts; the trees are the same. Off by default. |
 | `LIBXS_PREDICT_RF_RATE`         | Shrinkage of the forest's boosted corrections (default 0.1, applied to regression outputs). Setting it also enables corrections for classification outputs; 0 or less disables them. |

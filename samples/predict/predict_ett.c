@@ -172,6 +172,8 @@ int main(int argc, char* argv[])
         if (NULL != kenv) libxs_predict_set_series_bank(model, atoi(kenv));
       }
       libxs_predict_set_target(model, target);
+      /* the forecast is scored by squared error: the build's trials decide by it too */
+      libxs_predict_set_loss(model, 2);
       for (s = 0; s < nseries; ++s) avg_corr[s] = 1.0;
       if (0 != attend && nseries > 1) {
         int nw = 0;
