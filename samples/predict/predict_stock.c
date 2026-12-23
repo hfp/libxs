@@ -21,6 +21,10 @@
 
 
 enum { WINDOW = 20, HORIZON = 5 };
+/* vol: the squared returns are read as ratios to their mean over this many days
+ * before (a year of trading days), which follows a change of regime that the 20
+ * days of a window would take for a spike; every forecast is multiplied back */
+enum { VOLLEVEL = 250 };
 
 /* A variance forecast over the horizon: its squared error and QLIKE, and the
  * price interval it implies at 80% and 95% (coverage, width, interval score) */
@@ -32,14 +36,17 @@ typedef struct horizon_t {
 
 static void build_inputs(const libxs_predict_t* source,
   int t, int series, int nseries, double* inputs);
+static void get_values(const libxs_predict_t* source, int t, int nseries,
+  const double* lev, double* vals);
 static void evaluate_still(const libxs_predict_t* source, int total,
-  int train_end, int nseries, const double* ret, const char (*names)[32]);
+  int train_end, int nseries, const double* ret, const double* lev,
+  const char (*names)[32]);
 static void evaluate_forecast(
   const libxs_predict_t* const split_models[],
   const libxs_predict_t* const full_models[],
   const libxs_predict_t* source, int total, int train_end,
-  int nseries, int joint, const double* ret, const char (*names)[32],
-  const char* label);
+  int nseries, int joint, const double* ret, const double* lev,
+  const char (*names)[32], const char* label);
 static void horizon_add(horizon_t* hz, double forecast, double actual, double move);
 static void horizon_print(const char* label, int nseries, int neval,
   const horizon_t hz[], const char (*names)[32]);
@@ -50,8 +57,10 @@ int main(int argc, char* argv[])
   const char* filename = (argc > 1) ? argv[1] : NULL;
   const char* colspec = (argc > 2) ? argv[2] : "1,2";
   int decompose_arg = -1, vol = 0;
-  /* vol: the signed daily log returns (percent), by day and series */
+  /* vol: the signed daily log returns (percent), and the level of their squares
+   * before each day (see VOLLEVEL), by day and series */
   double* ret = NULL;
+  double* lev = NULL;
   double quality = 0, consistency = 0;
   double split = 0.8;
   int argi, npos = 0, bad = 0, result = EXIT_FAILURE;
@@ -88,12 +97,14 @@ int main(int argc, char* argv[])
       " [compress[Q]] [consist[C]] [hknn|rf] [vol]\n"
       "  Multi-stock timeseries prediction with auto-differencing.\n"
       "  columns: comma-separated 0-based column indices (default: 1,2).\n"
-      "  Uses PCA decomposition for 3+ series, SPREAD for 2.\n"
+      "  Uses PCA decomposition for 3+ series, SPREAD for 2.\n", argv[0]);
+    fprintf(stderr,
       "  vol: forecast squared daily log returns (percent squared) instead of prices,\n"
       "       as the neighbours' mean, without differencing and without the\n"
-      "       blend with the last value. Each variance also gives the 80%% and\n"
-      "       95%% price interval it implies (coverage, width, interval score).\n"
-      "  Default train_fraction=0.8\n", argv[0]);
+      "       blend with the last value, as ratios to their mean over the 250\n"
+      "       days before. Each variance also gives the 80%% and 95%% price\n"
+      "       interval it implies (coverage, width, interval score).\n"
+      "  Default train_fraction=0.8\n");
   }
   else {
     int cols[STOCK_MAXCOLS], nseries = 0;
@@ -135,23 +146,36 @@ int main(int argc, char* argv[])
           : 0;
       if (0 != vol && 1 < total) { /* squared log returns in percent squared */
         libxs_predict_t* const returns = libxs_predict_create(nseries, 1);
-        double prev[STOCK_MAXCOLS];
+        double prev[STOCK_MAXCOLS], run[STOCK_MAXCOLS] = { 0 };
         ret = (double*)malloc((size_t)(total - 1) * nseries * sizeof(double));
+        lev = (double*)malloc((size_t)total * nseries * sizeof(double));
         libxs_predict_get(source, 0, prev, NULL);
-        for (t = 1; NULL != returns && NULL != ret && t < total; ++t) {
+        for (t = 1; NULL != returns && NULL != ret && NULL != lev && t < total; ++t) {
+          const int u = t - 1, nrun = LIBXS_MIN(u, VOLLEVEL);
           double vals[STOCK_MAXCOLS], r2[STOCK_MAXCOLS];
           libxs_predict_get(source, t, vals, NULL);
           for (s = 0; s < nseries; ++s) {
             const double r = 100.0 * log(vals[s] / prev[s]);
-            ret[(size_t)(t - 1) * nseries + s] = r;
-            r2[s] = r * r;
+            const size_t i = (size_t)u * nseries + s;
+            /* no days before (the first): the day itself, or one where it did not move */
+            lev[i] = (0 < nrun && 0 < run[s]) ? run[s] / nrun : ((0 < r * r) ? r * r : 1.0);
+            ret[i] = r;
+            r2[s] = r * r / lev[i];
+            run[s] += r * r;
+            if (VOLLEVEL <= u) {
+              const double old = ret[(size_t)(u - VOLLEVEL) * nseries + s];
+              run[s] -= old * old;
+            }
             prev[s] = vals[s];
           }
           libxs_predict_push(NULL, returns, r2, r2);
         }
+        for (s = 0; NULL != lev && s < nseries; ++s) { /* the level of the forecast past the end */
+          lev[(size_t)(total - 1) * nseries + s] = run[s] / LIBXS_MAX(LIBXS_MIN(total - 1, VOLLEVEL), 1);
+        }
         libxs_predict_destroy(source);
         source = returns;
-        total = (NULL != returns && NULL != ret) ? (total - 1) : 0;
+        total = (NULL != returns && NULL != ret && NULL != lev) ? (total - 1) : 0;
       }
       if (0 < total) {
         const int train_end = LIBXS_MAX(
@@ -180,7 +204,7 @@ int main(int argc, char* argv[])
         fprintf(stdout, ")\n");
         fprintf(stdout, "Window=%d, Horizon=%d, Train=%d, Test=%d\n",
           WINDOW, HORIZON, train_end - WINDOW, total - train_end);
-        evaluate_still(source, total, train_end, nseries, ret, names);
+        evaluate_still(source, total, train_end, nseries, ret, lev, names);
         { libxs_predict_t** split_m = (libxs_predict_t**)calloc(
             (size_t)nseries, sizeof(*split_m));
           libxs_predict_t** full_m = (libxs_predict_t**)calloc(
@@ -245,7 +269,7 @@ int main(int argc, char* argv[])
                 evaluate_forecast(
                   (const libxs_predict_t* const*)split_m,
                   (const libxs_predict_t* const*)full_m,
-                  source, total, train_end, nseries, 1, ret, names, dname);
+                  source, total, train_end, nseries, 1, ret, lev, names, dname);
               }
               result = EXIT_SUCCESS;
             }
@@ -313,7 +337,7 @@ int main(int argc, char* argv[])
               evaluate_forecast(
                 (const libxs_predict_t* const*)split_m,
                 (const libxs_predict_t* const*)full_m,
-                source, total, train_end, nseries, 1, ret, names, "RAW");
+                source, total, train_end, nseries, 1, ret, lev, names, "RAW");
             }
             for (s = 0; s < nseries; ++s) {
               if (NULL != split_m[s]) libxs_predict_destroy(split_m[s]);
@@ -377,7 +401,7 @@ int main(int argc, char* argv[])
               evaluate_forecast(
                 (const libxs_predict_t* const*)split_m,
                 (const libxs_predict_t* const*)full_m,
-                source, total, train_end, nseries, 0, ret, names, "single");
+                source, total, train_end, nseries, 0, ret, lev, names, "single");
             }
             for (s = 0; s < nseries; ++s) {
               if (NULL != split_m[s]) libxs_predict_destroy(split_m[s]);
@@ -393,6 +417,7 @@ int main(int argc, char* argv[])
       }
       if (NULL != source) libxs_predict_destroy(source);
       free(ret);
+      free(lev);
       }
     }
   }
@@ -427,12 +452,22 @@ static void build_inputs(const libxs_predict_t* source,
 }
 
 
+/* The values of day t as the series holds them, times their level (vol). */
+static void get_values(const libxs_predict_t* source, int t, int nseries,
+  const double* lev, double* vals)
+{
+  int s;
+  libxs_predict_get(source, t, vals, NULL);
+  for (s = 0; NULL != lev && s < nseries; ++s) vals[s] *= lev[(size_t)t * nseries + s];
+}
+
+
 static void evaluate_forecast(
   const libxs_predict_t* const split_models[],
   const libxs_predict_t* const full_models[],
   const libxs_predict_t* source, int total, int train_end,
-  int nseries, int joint, const double* ret, const char (*names)[32],
-  const char* label)
+  int nseries, int joint, const double* ret, const double* lev,
+  const char (*names)[32], const char* label)
 {
   /* the variance over the whole horizon, the sum of the steps */
   horizon_t hz[STOCK_MAXCOLS];
@@ -453,8 +488,9 @@ static void evaluate_forecast(
       libxs_predict_eval(NULL, split_models[s], inputs, outputs, &info, 1);
       for (h = 0; h < HORIZON; ++h) {
         double vals[STOCK_MAXCOLS], last[STOCK_MAXCOLS], actual;
-        libxs_predict_get(source, t + h, vals, NULL);
-        libxs_predict_get(source, t - 1, last, NULL);
+        get_values(source, t + h, nseries, lev, vals);
+        get_values(source, t - 1, nseries, lev, last);
+        if (NULL != lev) outputs[h] *= lev[(size_t)t * nseries + s];
         actual = vals[s];
         fsum += outputs[h];
         asum += actual;
@@ -484,6 +520,7 @@ static void evaluate_forecast(
     libxs_predict_info_t info;
     build_inputs(source, total, (0 != joint) ? -1 : s, nseries, inputs);
     libxs_predict_eval(NULL, full_models[s], inputs, forecast[s], &info, 1);
+    for (h = 0; NULL != lev && h < HORIZON; ++h) forecast[s][h] *= lev[(size_t)total * nseries + s];
     fc_conf = info.confidence[0];
   }
   if (0 < neval) {
@@ -528,7 +565,8 @@ static void evaluate_forecast(
 
 /* The forecast of no change, the last price for every step: the one to beat. */
 static void evaluate_still(const libxs_predict_t* source, int total,
-  int train_end, int nseries, const double* ret, const char (*names)[32])
+  int train_end, int nseries, const double* ret, const double* lev,
+  const char (*names)[32])
 {
   double sum_err[STOCK_MAXCOLS][HORIZON] = {{ 0 }};
   /* horizon variance: the last value for every step, and the window's mean */
@@ -540,9 +578,9 @@ static void evaluate_still(const libxs_predict_t* source, int total,
     double last[STOCK_MAXCOLS], vals[STOCK_MAXCOLS];
     double asum[STOCK_MAXCOLS] = { 0 }, wsum[STOCK_MAXCOLS] = { 0 };
     double move[STOCK_MAXCOLS] = { 0 };
-    libxs_predict_get(source, t - 1, last, NULL);
+    get_values(source, t - 1, nseries, lev, last);
     for (h = 0; h < HORIZON; ++h) {
-      libxs_predict_get(source, t + h, vals, NULL);
+      get_values(source, t + h, nseries, lev, vals);
       for (s = 0; s < nseries; ++s) {
         sum_err[s][h] += LIBXS_FABS(vals[s] - last[s]);
         if (NULL == ret) {
@@ -555,7 +593,7 @@ static void evaluate_still(const libxs_predict_t* source, int total,
       }
     }
     for (i = 0; i < WINDOW; ++i) {
-      libxs_predict_get(source, t - WINDOW + i, vals, NULL);
+      get_values(source, t - WINDOW + i, nseries, lev, vals);
       for (s = 0; s < nseries; ++s) wsum[s] += vals[s];
     }
     for (s = 0; s < nseries; ++s) {

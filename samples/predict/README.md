@@ -308,6 +308,10 @@ PCA/SPREAD decomposition.
     vol        Forecast the squared daily log returns (percent squared)
                instead of the prices, as the neighbours' mean, without
                differencing and without the blend with the last value. The
+               squared returns are read as ratios to their mean over the 250
+               days before (a year of trading days), and every forecast is
+               multiplied back: a level that slow follows a change of regime,
+               which the 20 days of a window would take for a spike. The
                variance over the horizon is scored by MSE and QLIKE, next to
                the last value and the window's mean, and as the price interval
                it implies: the 5-day log return inside +-z times its root, at
