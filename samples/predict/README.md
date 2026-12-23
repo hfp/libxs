@@ -141,7 +141,9 @@ additionally weighs every shape by the throughput of its tuned parameters.
 `predict_ett` append one line per held-out window and step: the table's label,
 the window's origin, the step, and the signed error. Two tables, or two runs
 such as ETT with one channel and with seven, can then be compared window by
-window, e.g. by a Diebold-Mariano test.
+window, e.g. by a Diebold-Mariano test. `predict_stock` in `vol` mode writes
+one line per window for the variance over the horizon (step 5), with the actual
+variance as a fifth column: a loss such as QLIKE needs both.
 
     PREDICT_ERRORS=ett1.err ./predict_ett.x predict_ett.csv 1
     PREDICT_ERRORS=ett7.err ./predict_ett.x predict_ett.csv 7
@@ -342,12 +344,14 @@ structure, its periods included, and loses only the alignment. The verdict
 
 ### Usage
 
-    ./predict_ccm.x [csv_file colx coly] [E] [tau] [n]
+    ./predict_ccm.x [csv_file colx coly] [E] [tau] [n] [r2]
 
     colx, coly 0-based CSV columns; rows that do not parse are skipped.
     E          Window length; 0 (default) chooses it.
     tau        Lag between window values; 0 (default) chooses it.
     n          Points of the coupled logistic maps without a file (1000).
+    r2         The columns are prices, cross-mapped as squared daily log
+               returns (volatility).
 
 Without a file, two coupled logistic maps, once with X driving Y (0.1) and Y
 weakly driving X (0.02), once with X driving Y only. Both find X driving Y
@@ -355,12 +359,17 @@ weakly driving X (0.02), once with X driving Y only. Both find X driving Y
 than for a shifted Y, whose own near-periodic orbit carries as much: the test
 does not claim it. On ETT (hourly), the load HUFL drives the oil temperature
 at E=4 (p 0.04) but not at the E=3 the trial picks (p 0.09); with 17,420
-points and 2 x 99 surrogates, that run takes about a minute.
+points and 2 x 99 surrogates, that run takes about a minute. On the squared
+returns of AMD and INTC, the test reads AMD driving INTC (INTC xmap AMD 0.085,
+p 0.01; the reverse 0.050, p 0.06). The skill is small, and a market shock
+both stocks feel on the same day can show up as coupling that no shift
+removes.
 
 ### Example
 
     ./predict_ccm.x
     ./predict_ccm.x predict_ett.csv 1 7 4 6
+    ./predict_ccm.x stocks.csv 1 2 r2
 
 ## predict_crystal
 

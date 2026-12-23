@@ -511,6 +511,11 @@ static void evaluate_forecast(
         }
       }
       horizon_add(&hz[s], fsum, asum, move);
+      if (NULL != ret) { /* the variance over the horizon, one line per window */
+        char tag[64];
+        LIBXS_SNPRINTF(tag, sizeof(tag), "%s:%s", label, names[s]);
+        predict_forecast(tag, t, HORIZON, fsum, asum);
+      }
       if (0 == s) sum_conf += info.confidence[0];
     }
     ++neval;
@@ -599,6 +604,13 @@ static void evaluate_still(const libxs_predict_t* source, int total,
     for (s = 0; s < nseries; ++s) {
       horizon_add(&last_hz[s], HORIZON * last[s], asum[s], move[s]);
       horizon_add(&mean_hz[s], HORIZON * wsum[s] / WINDOW, asum[s], move[s]);
+      if (NULL != ret) {
+        char tag[64];
+        LIBXS_SNPRINTF(tag, sizeof(tag), "last:%s", names[s]);
+        predict_forecast(tag, t, HORIZON, HORIZON * last[s], asum[s]);
+        LIBXS_SNPRINTF(tag, sizeof(tag), "mean:%s", names[s]);
+        predict_forecast(tag, t, HORIZON, HORIZON * wsum[s] / WINDOW, asum[s]);
+      }
     }
     ++neval;
   }

@@ -183,6 +183,18 @@ static int ccm_load(const char* filename, int colx, int coly,
 }
 
 
+/* Prices into squared daily log returns (percent squared), in place: one fewer. */
+static int ccm_squared(double* v, int n)
+{
+  int t;
+  for (t = 0; t + 1 < n; ++t) {
+    const double r = (0 < v[t] && 0 < v[t + 1]) ? 100.0 * log(v[t + 1] / v[t]) : 0;
+    v[t] = r * r;
+  }
+  return (0 < n) ? (n - 1) : 0;
+}
+
+
 /* X(t+1) = X(t) (rx - rx X(t) - bxy Y(t)), likewise Y with byx X(t). */
 static void ccm_logistic(double bxy, double byx, int n, double* x, double* y)
 {
@@ -246,13 +258,16 @@ static void ccm_table(const char* title, const char* xname, const char* yname,
 
 int main(int argc, char* argv[])
 {
-  const char* const filename = (1 < argc && 0 == predict_isnum(argv[1])) ? argv[1] : NULL;
+  /* r2 (last): the columns are prices, read as their squared daily log returns */
+  const int r2 = (2 < argc && 0 != predict_iskey(argv[argc - 1], "r2")) ? 1 : 0;
+  const int nargs = argc - r2;
+  const char* const filename = (1 < nargs && 0 == predict_isnum(argv[1])) ? argv[1] : NULL;
   const int base = (NULL != filename) ? 4 : 1;
-  const int colx = (NULL != filename && 2 < argc) ? atoi(argv[2]) : 0;
-  const int coly = (NULL != filename && 3 < argc) ? atoi(argv[3]) : 1;
-  const int E = (base < argc) ? atoi(argv[base]) : 0;
-  const int tau = (base + 1 < argc) ? atoi(argv[base + 1]) : 0;
-  const int nsyn = (base + 2 < argc) ? atoi(argv[base + 2]) : 1000;
+  const int colx = (NULL != filename && 2 < nargs) ? atoi(argv[2]) : 0;
+  const int coly = (NULL != filename && 3 < nargs) ? atoi(argv[3]) : 1;
+  const int E = (base < nargs) ? atoi(argv[base]) : 0;
+  const int tau = (base + 1 < nargs) ? atoi(argv[base + 1]) : 0;
+  const int nsyn = (base + 2 < nargs) ? atoi(argv[base + 2]) : 1000;
   double* const x = (double*)malloc(CCM_MAXLEN * sizeof(double));
   double* const y = (double*)malloc(CCM_MAXLEN * sizeof(double));
   int result = EXIT_FAILURE;
@@ -263,7 +278,7 @@ int main(int argc, char* argv[])
     || (NULL == filename && (100 > nsyn || CCM_MAXLEN < nsyn)))
   {
     fprintf(stdout,
-      "Usage: %s [csvfile colx coly] [E] [tau] [n]\n"
+      "Usage: %s [csvfile colx coly] [E] [tau] [n] [r2]\n"
       "  Convergent cross mapping with the library's nearest neighbours:\n"
       "  windows of E values, tau apart, of one series estimate the other.\n"
       "  A skill that grows with the library, and beats the same skill\n"
@@ -274,7 +289,8 @@ int main(int argc, char* argv[])
       "  windows forecast it one step ahead.\n"
       "  Without a file: two coupled logistic maps of n points, once with\n"
       "  both couplings and once with X driving Y only.\n"
-      "  colx, coly: 0-based CSV columns (rows that do not parse are skipped).\n");
+      "  colx, coly: 0-based CSV columns (rows that do not parse are skipped).\n"
+      "  r2: the columns are prices, cross-mapped as squared daily log returns.\n");
   }
   else if (NULL == filename) {
     ccm_logistic(0.02, 0.1, nsyn, x, y);
@@ -286,11 +302,15 @@ int main(int argc, char* argv[])
     result = EXIT_SUCCESS;
   }
   else {
-    const int n = ccm_load(filename, colx, coly, x, y);
+    int n = ccm_load(filename, colx, coly, x, y);
+    if (0 != r2) {
+      ccm_squared(y, n);
+      n = ccm_squared(x, n);
+    }
     if (LIBXS_MAX(E - 1, 0) * tau + 100 < n) {
       char xname[16], yname[16];
-      sprintf(xname, "col%i", colx);
-      sprintf(yname, "col%i", coly);
+      sprintf(xname, (0 != r2) ? "r2_%i" : "col%i", colx);
+      sprintf(yname, (0 != r2) ? "r2_%i" : "col%i", coly);
       ccm_table(filename, xname, yname, x, y, n, E, tau);
       result = EXIT_SUCCESS;
     }

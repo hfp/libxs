@@ -110,13 +110,8 @@ LIBXS_INLINE int predict_split_ok(double split)
 }
 
 
-/**
- * With PREDICT_ERRORS naming a file, appends one line per held-out window and
- * step: the label, the window's origin, the step and the signed error (forecast
- * less actual). Two tables of one run, or two runs, can then be compared window
- * by window, e.g. by a Diebold-Mariano test, which totals alone cannot carry.
- */
-LIBXS_INLINE void predict_error(const char* label, int origin, int step, double error)
+/* The file PREDICT_ERRORS names, opened once for appending; NULL without it. */
+LIBXS_INLINE FILE* predict_errors_file(void)
 {
   static FILE* file = NULL;
   static int init = 0;
@@ -125,7 +120,35 @@ LIBXS_INLINE void predict_error(const char* label, int origin, int step, double 
     if (NULL != path && '\0' != *path) file = fopen(path, "a");
     init = 1;
   }
+  return file;
+}
+
+
+/**
+ * With PREDICT_ERRORS naming a file, appends one line per held-out window and
+ * step: the label, the window's origin, the step and the signed error (forecast
+ * less actual). Two tables of one run, or two runs, can then be compared window
+ * by window, e.g. by a Diebold-Mariano test, which totals alone cannot carry.
+ */
+LIBXS_INLINE void predict_error(const char* label, int origin, int step, double error)
+{
+  FILE* const file = predict_errors_file();
   if (NULL != file) fprintf(file, "%s %d %d %.17g\n", label, origin, step, error);
+}
+
+
+/**
+ * Like predict_error, with the actual value as a fifth column: a loss that is
+ * not a function of the error alone (QLIKE of a variance) needs both, and the
+ * forecast is the error plus the actual value.
+ */
+LIBXS_INLINE void predict_forecast(const char* label, int origin, int step,
+  double forecast, double actual)
+{
+  FILE* const file = predict_errors_file();
+  if (NULL != file) {
+    fprintf(file, "%s %d %d %.17g %.17g\n", label, origin, step, forecast - actual, actual);
+  }
 }
 
 #endif /*PREDICT_ARGS_H*/
