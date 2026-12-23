@@ -239,7 +239,7 @@ as far as held-back data says. Its trials decide by squared error, the metric's
 own (0.085 by absolute error), as XGBoost's objective is squared error here and
 absolute error on earthquakes: each side keeps its defaults, with its objective
 matched to the metric, and nothing is tuned. Five windows instead of one
-(opt-in) reach 0.077.
+(opt-in) reach 0.079.
 Persistence (repeat the last value) scores 0.117.
 
 ---
