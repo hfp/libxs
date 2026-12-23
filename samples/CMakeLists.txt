@@ -230,6 +230,7 @@ foreach(
     predict_dist
     predict_bits
     predict_higgs
+    predict_ccm
 )
   libxs_add_c_program("libxs_sample_${name}" samples/predict "${name}"
                       "${PROJECT_SOURCE_DIR}/samples/predict/${name}.c"

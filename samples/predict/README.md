@@ -15,6 +15,8 @@ Twelve executables demonstrating fingerprint-guided prediction:
   concatenation and a single series.
 - **predict_stock** — Paired-stock timeseries prediction from CSV
   using SPREAD decomposition on two correlated price series.
+- **predict_ccm** — Convergent cross mapping: whether one series drives
+  another, from how well the nearest windows of one estimate the other.
 - **predict_crystal** — Crystal system classification from composition
   features (AFLOW ICSD, 7 classes, 60K entries).
 - **predict_bits** — Held-out code length under the model against the
@@ -316,6 +318,35 @@ PCA/SPREAD decomposition.
     ./predict_stock.x stocks.csv 1,2,3
     ./predict_stock.x stocks.csv 1,2 vol
 
+
+## predict_ccm
+
+Convergent cross mapping (Sugihara et al., Science 2012). Windows of E values,
+tau steps apart, of one series are the inputs; the other series at the same
+time is the output. The model is a plain kNN (E+1 neighbours, their mean),
+built on a library of windows from the first half of the series and scored on
+the second half by the correlation of estimate and truth. If X drives Y, the
+history of Y carries X, and "Y xmap X" rises with the size of the library;
+without that, it stays flat.
+
+### Usage
+
+    ./predict_ccm.x [csv_file colx coly] [E] [tau] [n]
+
+    colx, coly 0-based CSV columns; rows that do not parse are skipped.
+    E          Window length (default: 2).
+    tau        Lag between window values (default: 1).
+    n          Points of the coupled logistic maps without a file (1000).
+
+Without a file, two coupled logistic maps, once with X driving Y (0.1) and Y
+weakly driving X (0.02), once with X driving Y only. The first shows both
+directions rising, Y xmap X to about 0.94 and X xmap Y to about 0.36; the
+second leaves X xmap Y near zero at every library size.
+
+### Example
+
+    ./predict_ccm.x
+    ./predict_ccm.x predict_ett.csv 1 7 4 6
 
 ## predict_crystal
 

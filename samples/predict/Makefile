@@ -54,7 +54,8 @@ XFILES := $(OUTDIR)/predict_params.x $(OUTDIR)/predict_sunspots.x \
           $(OUTDIR)/predict_soi.x $(OUTDIR)/predict_stock.x \
           $(OUTDIR)/predict_crystal.x $(OUTDIR)/predict_ett.x \
           $(OUTDIR)/predict_prob.x $(OUTDIR)/predict_dist.x \
-          $(OUTDIR)/predict_bits.x $(OUTDIR)/predict_higgs.x
+          $(OUTDIR)/predict_bits.x $(OUTDIR)/predict_higgs.x \
+          $(OUTDIR)/predict_ccm.x
 
 .PHONY: all
 all: $(XFILES)
@@ -79,6 +80,9 @@ $(OUTDIR)/predict_soi.x: $(OUTDIR)/.make $(BLDDIR)/predict_soi-c.o $(XLIB)
 
 $(OUTDIR)/predict_stock.x: $(OUTDIR)/.make $(BLDDIR)/predict_stock-c.o $(XLIB)
 	$(LD) -o $@ $(BLDDIR)/predict_stock-c.o $(XLIB) $(SLDFLAGS) $(LDFLAGS) $(CLDFLAGS)
+
+$(OUTDIR)/predict_ccm.x: $(OUTDIR)/.make $(BLDDIR)/predict_ccm-c.o $(XLIB)
+	$(LD) -o $@ $(BLDDIR)/predict_ccm-c.o $(XLIB) $(SLDFLAGS) $(LDFLAGS) $(CLDFLAGS)
 
 $(OUTDIR)/predict_crystal.x: $(OUTDIR)/.make $(BLDDIR)/predict_crystal-c.o $(XLIB)
 	$(LD) -o $@ $(BLDDIR)/predict_crystal-c.o $(XLIB) $(SLDFLAGS) $(LDFLAGS) $(XGBLDFLAGS) $(CLDFLAGS)
