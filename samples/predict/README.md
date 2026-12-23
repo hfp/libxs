@@ -329,19 +329,29 @@ the second half by the correlation of estimate and truth. If X drives Y, the
 history of Y carries X, and "Y xmap X" rises with the size of the library;
 without that, it stays flat.
 
+E and tau are chosen per series, by how well its own windows forecast it one
+step ahead within the first half (simplex projection), from E=2 up. The skill
+at the whole library is tested against 99 copies of the estimated series
+shifted in time by 10% to 90% of its length: a shift keeps each series' own
+structure, its periods included, and loses only the alignment. The verdict
+"X drives Y" needs p <= 0.05 and a rise with the library.
+
 ### Usage
 
     ./predict_ccm.x [csv_file colx coly] [E] [tau] [n]
 
     colx, coly 0-based CSV columns; rows that do not parse are skipped.
-    E          Window length (default: 2).
-    tau        Lag between window values (default: 1).
+    E          Window length; 0 (default) chooses it.
+    tau        Lag between window values; 0 (default) chooses it.
     n          Points of the coupled logistic maps without a file (1000).
 
 Without a file, two coupled logistic maps, once with X driving Y (0.1) and Y
-weakly driving X (0.02), once with X driving Y only. The first shows both
-directions rising, Y xmap X to about 0.94 and X xmap Y to about 0.36; the
-second leaves X xmap Y near zero at every library size.
+weakly driving X (0.02), once with X driving Y only. Both find X driving Y
+(Y xmap X 0.94 and 0.84, p 0.01). The weak link rises too (0.36), but no more
+than for a shifted Y, whose own near-periodic orbit carries as much: the test
+does not claim it. On ETT (hourly), the load HUFL drives the oil temperature
+at E=4 (p 0.04) but not at the E=3 the trial picks (p 0.09); with 17,420
+points and 2 x 99 surrogates, that run takes about a minute.
 
 ### Example
 
