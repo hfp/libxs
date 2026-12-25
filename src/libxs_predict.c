@@ -389,12 +389,6 @@ typedef struct internal_libxs_predict_ftrial_t {
   int round, stride;
 } internal_libxs_predict_ftrial_t;
 
-typedef struct internal_libxs_predict_order_ctx_t {
-  libxs_predict_t* model;
-  int nclusters;
-  int tid, ntasks;
-} internal_libxs_predict_order_ctx_t;
-
 typedef struct internal_libxs_predict_rf_build_node_t {
   int feature;
   double threshold;
@@ -5673,36 +5667,47 @@ LIBXS_API_INLINE int internal_libxs_predict_interpolates(
 }
 
 
-LIBXS_API_INLINE double internal_libxs_predict_order_fn(
-  double x, const void* data)
+/**
+ * Held-out error of the model as built, every entry scored by the polynomial
+ * path. The team splits the entries; each task leaves its partial on the model
+ * and every task sums all of them in task order, so the tasks agree on the
+ * total without a broadcast. A different team sums in a different order, which
+ * can tip a near-tie between two orders: the caveat the mean/median trial has.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_order_err(libxs_barrier_t* barrier,
+  libxs_predict_t* model, int tid, int ntasks, double* err)
 {
-  const internal_libxs_predict_order_ctx_t* ctx =
-    (const internal_libxs_predict_order_ctx_t*)data;
-  const int ord = LIBXS_MAX(LIBXS_ROUNDX(int, x), 1);
-  double total_err = 1e30;
-  /* NULL barrier: a candidate is built by the searching task alone (ntasks is
-   * one), so there is no rendezvous to hold and none of the outer build's to
-   * interfere with - which is what a barrier per call buys over one per model */
-  if (EXIT_SUCCESS == internal_libxs_predict_build_impl(NULL, ctx->model,
-    ctx->nclusters, ord, 0, ctx->tid, ctx->ntasks))
-  {
-    const int p = ctx->model->nentries;
-    const int n = ctx->model->noutputs;
-    const int saved_decompose = ctx->model->decompose;
-    int i, j;
-    ctx->model->decompose = LIBXS_PREDICT_RAW;
-    total_err = 0;
-    for (i = 0; i < p; ++i) {
+  const int p = model->nentries, n = model->noutputs;
+  int saved_decompose = 0, ok = 1, i, j;
+  if (0 == tid) {
+    model->sync_partial = (double*)LIBXS_PREDICT_MALLOC(
+      (size_t)ntasks * sizeof(double), model->sync_partial_pool);
+    ok = (NULL != model->sync_partial) ? 1 : 0;
+    saved_decompose = model->decompose;
+    model->decompose = LIBXS_PREDICT_RAW;
+  }
+  ok = libxs_barrier_bcast(barrier, tid, 0, ok);
+  if (0 != ok) {
+    double partial = 0;
+    for (i = tid; i < p; i += ntasks) {
       double outputs[128];
-      libxs_predict_eval(NULL, ctx->model,
-        ctx->model->entries[i].inputs, outputs, NULL, 1);
+      libxs_predict_eval(NULL, model, model->entries[i].inputs, outputs, NULL, 1);
       for (j = 0; j < n; ++j) {
-        total_err += LIBXS_DELTA(outputs[j], ctx->model->entries[i].outputs[j]);
+        partial += LIBXS_DELTA(outputs[j], model->entries[i].outputs[j]);
       }
     }
-    ctx->model->decompose = saved_decompose;
+    model->sync_partial[tid] = partial;
+    libxs_barrier_wait(barrier);
+    *err = 0;
+    for (i = 0; i < ntasks; ++i) *err += model->sync_partial[i];
   }
-  return total_err;
+  libxs_barrier_wait(barrier); /* every task has read the partials */
+  if (0 == tid) {
+    LIBXS_PREDICT_FREE(model->sync_partial, model->sync_partial_pool);
+    model->sync_partial = NULL;
+    model->decompose = saved_decompose;
+  }
+  return (0 != ok) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 
@@ -5713,10 +5718,11 @@ LIBXS_API_INLINE double internal_libxs_predict_order_fn(
 /**
  * barrier: the rendezvous every stage of this call ends at, and NULL where the
  * call is a single task's. It travels WITH the call rather than living on the
- * model, which is what lets the order search's candidate builds be their own
- * builds: each is one task, takes no barrier, and therefore cannot arrive at a
- * rendezvous the outer build's tasks are waiting at. A barrier on the model
- * could not express that, and the collision it allowed was a hang.
+ * model, which is what lets a single task's build inside a team's (a probe of
+ * the mode trial) be a build of its own: it takes no barrier, and therefore
+ * cannot arrive at a rendezvous the outer build's tasks are waiting at. A
+ * barrier on the model could not express that, and the collision it allowed
+ * was a hang. The order search's candidates are the team's builds instead.
  *
  * ntasks is still separate from the barrier's own count, because it also divides
  * the work of a stage; libxs_predict_build_task refuses a pair that disagrees.
@@ -5905,45 +5911,49 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
     result = EXIT_FAILURE;
   }
   else if (order <= 0) {
-    internal_libxs_predict_order_ctx_t ctx;
+    /**
+     * Every candidate is a build of the whole team, and its held-out scoring
+     * is split as well. The builder searched alone before, building and scoring
+     * each order serially while the team waited, then the team built the chosen
+     * order again: a classifier, where nothing interpolates and order 1 is the
+     * only candidate, paid for two full builds, one of them on a single task.
+     * Now order 1 is built once by the team and is the answer wherever nothing
+     * interpolates. The candidates are built without compression, as before,
+     * so a quality asks for the final build even of the order last built.
+     */
     const int max_ord = (order < 0) ? -order : LIBXS_FPRINT_MAXORDER;
-    int best_ord = 1, ord;
+    const double q0 = (0 < quality) ? 0.0 : quality;
+    int best_ord = 1, built = 1, more = 0, ord;
     double best_err = 1e30;
-    /* the search is the builder's; the order it settles on is broadcast */
-    ctx.model = model;
-    ctx.nclusters = nclusters;
-    ctx.tid = 0;
-    ctx.ntasks = 1;
-    if (0 == tid) {
-      ord = 1;
-      best_err = internal_libxs_predict_order_fn((double)ord, &ctx);
-      /* order 1 first: where nothing interpolates the rest score identically */
-      if (0 != internal_libxs_predict_interpolates(model)) {
-        for (ord = 2; ord <= max_ord; ++ord) {
-          const double err = internal_libxs_predict_order_fn((double)ord, &ctx);
+    result = internal_libxs_predict_build_impl(barrier, model, nclusters, 1, q0,
+      tid, ntasks);
+    /* order 1 first: where nothing interpolates the rest score identically */
+    if (0 == tid && EXIT_SUCCESS == result && 1 < max_ord) {
+      more = internal_libxs_predict_interpolates(model);
+    }
+    more = libxs_barrier_bcast(barrier, tid, 0, more);
+    if (0 != more) {
+      result = internal_libxs_predict_order_err(barrier, model, tid, ntasks,
+        &best_err);
+      for (ord = 2; ord <= max_ord && EXIT_SUCCESS == result; ++ord) {
+        result = internal_libxs_predict_build_impl(barrier, model, nclusters,
+          ord, q0, tid, ntasks);
+        if (EXIT_SUCCESS == result) {
+          double err = 1e30;
+          built = ord;
+          result = internal_libxs_predict_order_err(barrier, model, tid, ntasks,
+            &err);
+          /* every task summed the same partials in the same order */
           if (err < best_err) { best_err = err; best_ord = ord; }
         }
-        ord = max_ord;
       }
-      model->iterations = ord;
     }
-    /**
-     * Handed to the team by the rendezvous itself rather than through a word of
-     * the model's, which is what this cost before: the builder left the
-     * rendezvous and recursed straight into build_impl, whose first stage wrote
-     * that word before any barrier a task still short of its own read would have
-     * to attend. Such a task took an order of zero, re-entered this branch, and
-     * waited where the tasks that read in time had already left. The broadcast
-     * alternates its slot, so the publication a task was released on is still
-     * the one it reads.
-     */
-    best_ord = libxs_barrier_bcast(barrier, tid, 0, best_ord);
-    /** A non-positive order re-enters this branch, so an order that did not
-     *  arrive would recurse rather than answer wrongly. The broadcast makes that
-     *  unreachable; this keeps the failure a wrong order and not a hang. */
-    if (1 > best_ord) best_ord = 1;
-    result = internal_libxs_predict_build_impl(barrier, model, nclusters,
-      best_ord, quality, tid, ntasks);
+    if (EXIT_SUCCESS == result && (best_ord != built || 0 < quality)) {
+      result = internal_libxs_predict_build_impl(barrier, model, nclusters,
+        best_ord, quality, tid, ntasks);
+    }
+    /* the last order searched, as the serial search recorded it */
+    if (0 == tid && EXIT_SUCCESS == result) model->iterations = (0 != more) ? max_ord : 1;
   }
   else if (LIBXS_PREDICT_RF == model->decompose
     && 0 != model->decompose_fixed)
