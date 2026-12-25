@@ -8114,6 +8114,61 @@ LIBXS_API_INLINE void internal_libxs_predict_escape_update(double weight[],
 
 
 /**
+ * The neighbours a class distribution reads, with the weight each carries in
+ * the prediction's vote (entry weight over distance), gathered exactly as the
+ * vote gathers them, reaching into neighbouring clusters where the model does.
+ * Reading only the source cluster instead left the distribution's top class
+ * disagreeing with the prediction for about a tenth of crystal queries. An
+ * exact match narrows the evidence to the points at distance zero, all of them
+ * rather than the one value the vote settles on: identical inputs can carry
+ * different classes, and a distribution collapsed onto one of them ranks badly
+ * (blood-transfusion's AUC). Returns the neighbour count.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_dist_evidence(
+  const libxs_predict_t* model, const internal_libxs_predict_cluster_t* cl,
+  const double* norm_inputs, int j, int out_j, int nouts, int extrapolate,
+  double candidates[], double vw[])
+{
+  double dists[LIBXS_PREDICT_KNN], iw[LIBXS_PREDICT_KNN];
+  internal_libxs_predict_view_t focus;
+  double best = (0 < cl->nentries && NULL != cl->raw_outputs)
+    ? cl->raw_outputs[out_j] : 0;
+  int nfound = 0, exact = 0, settled = 0, c = -1, i;
+  /* a flat model's cluster can reach its neighbours; a per-output one cannot */
+  for (i = 0; i < model->nclusters && 0 > c; ++i) {
+    if (cl == &model->clusters[i]) c = i;
+  }
+  internal_libxs_predict_gather(model, model->reach_eff, c, cl, model->ncoord,
+    norm_inputs, out_j, nouts, extrapolate, -1, NULL, NULL, -1, candidates,
+    dists, &nfound, &exact, &settled, &best,
+    (0 <= c) ? internal_libxs_predict_oview(model, j, NULL, &focus) : NULL,
+    model->has_missing, NULL, iw, NULL, NULL, NULL, 0, NULL);
+  if (0 != exact) { /* every point at distance zero, with its entry weight */
+    int m = 0;
+    for (i = 0; i < nfound; ++i) {
+      if (dists[i] <= 0.0) {
+        candidates[m] = candidates[i];
+        vw[m] = iw[i];
+        ++m;
+      }
+    }
+    if (0 == m) {
+      candidates[0] = best;
+      vw[0] = 1;
+      m = 1;
+    }
+    nfound = m;
+  }
+  else {
+    for (i = 0; i < nfound; ++i) {
+      vw[i] = iw[i] * ((dists[i] > 0.0) ? (1.0 / dists[i]) : 1e30);
+    }
+  }
+  return nfound;
+}
+
+
+/**
  * Distribution over one discrete output at the query. Each escape-rate expert
  * mixes the local kNN evidence with the global frequency prior at its own rate;
  * the reported distribution is the bank-weighted average of the experts, and the
@@ -8136,23 +8191,19 @@ LIBXS_API_INLINE int internal_libxs_predict_dist(
   const double* sv = model->sup_vals[j];
   const double* sf = model->sup_freq[j];
   double candidates[LIBXS_PREDICT_KNN];
-  double dists[LIBXS_PREDICT_KNN];
+  double vw[LIBXS_PREDICT_KNN];
   double* local = scratch + stride;
-  internal_libxs_predict_view_t focus;
-  double best = 0, wsum, ent = 0;
-  int nfound = 0, exact = 0, settled = 0, i, e;
+  double wsum, ent = 0;
+  int i, e;
   int result = EXIT_SUCCESS;
   const int nvoc = (vocabulary > ns) ? vocabulary : ns;
   const int outside = nvoc - ns;
-  internal_libxs_predict_evidence(cl,
-    model->ncoord, norm_inputs, out_j, nouts, extrapolate, -1, NULL,
-    NULL, -1, candidates, dists, &nfound, &exact, &settled, &best,
-    internal_libxs_predict_oview(model, j, NULL, &focus),
-    model->has_missing, NULL, NULL, NULL, NULL, 0);
+  const int nfound = internal_libxs_predict_dist_evidence(model, cl,
+    norm_inputs, j, out_j, nouts, extrapolate, candidates, vw);
   for (i = 0; i < ns; ++i) local[i] = 0;
   for (i = 0; i < nfound; ++i) {
     const int si = internal_libxs_predict_support_index(sv, ns, candidates[i]);
-    if (0 <= si) local[si] += (dists[i] > 0.0) ? (1.0 / dists[i]) : 1e30;
+    if (0 <= si) local[si] += vw[i];
   }
   wsum = libxs_sum2(local, ns);
   if (0 < wsum) {
@@ -8229,29 +8280,25 @@ LIBXS_API_INLINE int internal_libxs_predict_point(
   const double* sv = model->sup_vals[j];
   const double* sf = model->sup_freq[j];
   double candidates[LIBXS_PREDICT_KNN];
-  double dists[LIBXS_PREDICT_KNN];
+  double vw[LIBXS_PREDICT_KNN];
   double local[LIBXS_PREDICT_KNN];
   int index[LIBXS_PREDICT_KNN];
-  internal_libxs_predict_view_t focus;
-  double best = 0, wsum = 0, a = 0, b = 0, esc_sum = 0, mass, novel;
-  int nfound = 0, exact = 0, settled = 0, nlocal = 0, i, e;
+  double wsum = 0, a = 0, b = 0, esc_sum = 0, mass, novel;
+  int nlocal = 0, i, e;
   int result = EXIT_SUCCESS;
   const int nvoc = (vocabulary > ns) ? vocabulary : ns;
   const int outside = nvoc - ns;
   const double tot = (double)model->sup_tot[j];
   const double den = tot + (double)nvoc;
   const int si = internal_libxs_predict_support_index(sv, ns, v);
-  internal_libxs_predict_evidence(cl,
-    model->ncoord, norm_inputs, out_j, nouts, extrapolate, -1, NULL,
-    NULL, -1, candidates, dists, &nfound, &exact, &settled, &best,
-    internal_libxs_predict_oview(model, j, NULL, &focus),
-    model->has_missing, NULL, NULL, NULL, NULL, 0);
+  const int nfound = internal_libxs_predict_dist_evidence(model, cl,
+    norm_inputs, j, out_j, nouts, extrapolate, candidates, vw);
   /* Accumulate evidence per DISTINCT support entry, as the dense path does by
    * indexing into local[]; a value can be returned by several neighbors. */
   for (i = 0; i < nfound; ++i) {
     const int k = internal_libxs_predict_support_index(sv, ns, candidates[i]);
     if (0 <= k) {
-      const double d = (dists[i] > 0.0) ? (1.0 / dists[i]) : 1e30;
+      const double d = vw[i];
       int at = -1, q;
       for (q = 0; q < nlocal && 0 > at; ++q) {
         if (index[q] == k) at = q;

@@ -393,10 +393,13 @@ static int check_commit_survives_roundtrip(const libxs_predict_t* model)
  * here lie far from where the stored coordinates do (1000..2000 against a
  * normalized scale), so scoring the raw query instead of the normalized one
  * finds the same few entries for every query and the distribution's top class
- * stops following the prediction: it agreed on about a quarter of the queries
- * before the query was normalized, by chance among four classes.
+ * stops following the prediction: it agreed on 30 of 100 queries before the
+ * query was normalized. Weighted, a quarter of the entries carry the wrong
+ * label and eight times the say: the vote follows them where they are near,
+ * and a distribution that ignored the weights (or gathered other neighbours
+ * than the vote) agreed on 26 of 100.
  */
-static int check_dist_follows_eval(void)
+static int check_dist_follows_eval(int weighted)
 {
   int result = EXIT_FAILURE;
   libxs_predict_t* model = libxs_predict_create(2, 1);
@@ -410,7 +413,11 @@ static int check_dist_follows_eval(void)
       seed = seed * 1103515245u + 12345u;
       in[1] = 1000.0 + (double)((seed >> 8) % 1000u);
       out[0] = (double)((1500.0 < in[0] ? 1 : 0) + (1500.0 < in[1] ? 2 : 0));
-      ok = libxs_predict_push(NULL, model, in, out);
+      if (0 != weighted && 0 == i % 4) {
+        out[0] = (double)((int)out[0] ^ 1);
+        ok = libxs_predict_push_weighted(NULL, model, in, out, 8.0);
+      }
+      else ok = libxs_predict_push(NULL, model, in, out);
     }
     if (EXIT_SUCCESS == ok && EXIT_SUCCESS == libxs_predict_build(model, 1, 0, 0.0)) {
       for (i = 0; i < 100; ++i) {
@@ -433,8 +440,8 @@ static int check_dist_follows_eval(void)
       }
       if (100 == scored && 90 <= agree) result = EXIT_SUCCESS;
       else {
-        fprintf(stderr, "distribution follows the prediction on %i of %i\n",
-          agree, scored);
+        fprintf(stderr, "distribution follows the prediction on %i of %i%s\n",
+          agree, scored, (0 != weighted) ? " (weighted)" : "");
       }
     }
     libxs_predict_destroy(model);
@@ -474,7 +481,10 @@ int main(int argc, char* argv[])
     result = check_commit_survives_roundtrip(model);
   }
   if (EXIT_SUCCESS == result) {
-    result = check_dist_follows_eval();
+    result = check_dist_follows_eval(0);
+  }
+  if (EXIT_SUCCESS == result) {
+    result = check_dist_follows_eval(1);
   }
   libxs_predict_destroy(model);
   return result;
