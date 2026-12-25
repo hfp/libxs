@@ -8847,24 +8847,26 @@ LIBXS_API_INLINE void internal_libxs_predict_central_task(
  * held out and answered twice, from its own cluster and with the requested
  * reach, for every output the vote answers. err holds the first answer's error
  * per output in its first noutputs entries and the second's in the next: a miss
- * for a discrete output, the absolute error otherwise. Strided over clusters
- * for the reason the mean/median trial is.
+ * for a discrete output, the absolute error otherwise. The held-out members
+ * are dealt to the tasks one by one across all clusters, not cluster by
+ * cluster: a cluster's members cost a scan each, and one large cluster held by
+ * a single task kept fifteen of sixteen waiting at the rendezvous (APSFailure).
  */
 LIBXS_API_INLINE void internal_libxs_predict_reach_task(
   const libxs_predict_t* model, int tid, int ntasks, double* err)
 {
   const int n = model->noutputs, reach = internal_libxs_predict_reach_trial(model);
-  int rep_pool = 0, c, j;
+  int rep_pool = 0, q = 0, c, j;
   int* rep = (int*)LIBXS_PREDICT_MALLOC((size_t)n * sizeof(int), rep_pool);
   for (j = 0; j < 2 * n; ++j) err[j] = 0;
   if (NULL != model->clusters && NULL != rep) {
-    for (c = tid; c < model->nclusters; c += ntasks) {
+    for (c = 0; c < model->nclusters; ++c) {
       const internal_libxs_predict_cluster_t* cl = &model->clusters[c];
       if (0 != internal_libxs_predict_loo_ok(cl) && NULL != cl->mode) {
         int e, g;
         internal_libxs_predict_loo_groups(model, cl, n, rep);
-        for (e = 0; e < cl->nentries; ++e) {
-          for (g = 0; g < n; ++g) {
+        for (e = 0; e < cl->nentries; ++e, ++q) {
+          for (g = 0; g < n && tid == q % ntasks; ++g) {
             if (rep[g] == g) {
               internal_libxs_predict_scan_t own, wide;
               internal_libxs_predict_loo_gather_reach(model, cl, e, g, 0, 0, &own);
@@ -9171,8 +9173,9 @@ LIBXS_API_INLINE int internal_libxs_predict_focus_prep(libxs_predict_t* model,
  * clusters it takes is held out and answered, for each running output, through
  * its groups so far and one more, for every group it could add; in the first
  * round also through all inputs. miss counts the wrong answers per output and
- * added group, its last column being all inputs. Strided over clusters for the
- * reason the mean/median trial is.
+ * added group, its last column being all inputs. The held-out members are
+ * dealt to the tasks one by one across all clusters, as in the reach trial;
+ * the counts are whole numbers, so the outcome is the same for any team.
  */
 LIBXS_API_INLINE void internal_libxs_predict_focus_task(
   const libxs_predict_t* model, int tid, int ntasks, double* miss)
@@ -9180,17 +9183,17 @@ LIBXS_API_INLINE void internal_libxs_predict_focus_task(
   const internal_libxs_predict_ftrial_t* const trial = model->sync_ftrial;
   const int n = model->noutputs, ng = model->focus_ngroups;
   const int width = LIBXS_PREDICT_FOCUSGROUPS + 1;
-  int fac_pool = 0, c, j;
+  int fac_pool = 0, q = 0, c, j;
   double* fac = (double*)LIBXS_PREDICT_MALLOC(
     (size_t)model->ncoord * sizeof(double), fac_pool);
   for (j = 0; j < n * width; ++j) miss[j] = 0;
   if (NULL != trial && NULL != fac && NULL != model->clusters) {
-    for (c = tid; c < model->nclusters; c += ntasks) {
+    for (c = 0; c < model->nclusters; ++c) {
       const internal_libxs_predict_cluster_t* cl = &model->clusters[c];
       if (0 != internal_libxs_predict_loo_ok(cl) && NULL != cl->mode) {
         int e;
-        for (e = 0; e < cl->nentries; e += trial->stride) {
-          for (j = 0; j < n; ++j) {
+        for (e = 0; e < cl->nentries; e += trial->stride, ++q) {
+          for (j = 0; j < n && tid == q % ntasks; ++j) {
             if (0 != trial->active[j]
               && LIBXS_PREDICT_MODE_DISCRETE == cl->mode[j])
             {
