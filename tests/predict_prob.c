@@ -388,6 +388,61 @@ static int check_commit_survives_roundtrip(const libxs_predict_t* model)
 }
 
 
+/**
+ * The distribution must read the neighbours the prediction reads. The inputs
+ * here lie far from where the stored coordinates do (1000..2000 against a
+ * normalized scale), so scoring the raw query instead of the normalized one
+ * finds the same few entries for every query and the distribution's top class
+ * stops following the prediction: it agreed on about a quarter of the queries
+ * before the query was normalized, by chance among four classes.
+ */
+static int check_dist_follows_eval(void)
+{
+  int result = EXIT_FAILURE;
+  libxs_predict_t* model = libxs_predict_create(2, 1);
+  if (NULL != model) {
+    unsigned int seed = 12345;
+    int i, agree = 0, scored = 0, ok = EXIT_SUCCESS;
+    for (i = 0; i < 400 && EXIT_SUCCESS == ok; ++i) {
+      double in[2], out[1];
+      seed = seed * 1103515245u + 12345u;
+      in[0] = 1000.0 + (double)((seed >> 8) % 1000u);
+      seed = seed * 1103515245u + 12345u;
+      in[1] = 1000.0 + (double)((seed >> 8) % 1000u);
+      out[0] = (double)((1500.0 < in[0] ? 1 : 0) + (1500.0 < in[1] ? 2 : 0));
+      ok = libxs_predict_push(NULL, model, in, out);
+    }
+    if (EXIT_SUCCESS == ok && EXIT_SUCCESS == libxs_predict_build(model, 1, 0, 0.0)) {
+      for (i = 0; i < 100; ++i) {
+        double in[2], out[1], values[4], probs[4];
+        int size, j, top = 0;
+        seed = seed * 1103515245u + 12345u;
+        in[0] = 1000.0 + (double)((seed >> 8) % 1000u);
+        seed = seed * 1103515245u + 12345u;
+        in[1] = 1000.0 + (double)((seed >> 8) % 1000u);
+        libxs_predict_eval(NULL, model, in, out, NULL, 0);
+        size = libxs_predict_prob_observe(NULL, model, NULL, in, 0, NULL,
+          values, probs, 4, NULL, NULL, 0, 0);
+        if (0 < size && size <= 4) {
+          for (j = 1; j < size; ++j) {
+            if (probs[j] > probs[top]) top = j;
+          }
+          if (values[top] == out[0]) ++agree;
+          ++scored;
+        }
+      }
+      if (100 == scored && 90 <= agree) result = EXIT_SUCCESS;
+      else {
+        fprintf(stderr, "distribution follows the prediction on %i of %i\n",
+          agree, scored);
+      }
+    }
+    libxs_predict_destroy(model);
+  }
+  return result;
+}
+
+
 int main(int argc, char* argv[])
 {
   int result = EXIT_SUCCESS;
@@ -417,6 +472,9 @@ int main(int argc, char* argv[])
   }
   if (EXIT_SUCCESS == result) {
     result = check_commit_survives_roundtrip(model);
+  }
+  if (EXIT_SUCCESS == result) {
+    result = check_dist_follows_eval();
   }
   libxs_predict_destroy(model);
   return result;

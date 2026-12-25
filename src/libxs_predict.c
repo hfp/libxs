@@ -6603,7 +6603,7 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
   libxs_predict_info_t* info, int nblend,
   const internal_libxs_predict_cluster_t** src, int* src_mode,
   int* src_out, int* src_nout, const internal_libxs_predict_view_t* view,
-  double* scratch)
+  double* scratch, double* norm_out)
 {
   LIBXS_ASSERT(NULL != model && 0 != model->built && NULL != inputs);
   {
@@ -6728,6 +6728,9 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
     }
     if (NULL != lock) LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, lock);
     internal_libxs_predict_normalize(model, inputs, norm_inputs);
+    /* the query as the stored coordinates read it, for a caller scoring the
+     * same neighbours (libxs_predict_prob): the raw inputs are not that */
+    if (NULL != norm_out) memcpy(norm_out, norm_inputs, (size_t)mc * sizeof(double));
     if (0 == internal_libxs_predict_coincide(model)) {
       qhash_value = internal_libxs_predict_ihash(inputs, m);
       qhash = &qhash_value;
@@ -7452,7 +7455,7 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_views(libxs_lock_t* lock,
   LIBXS_ASSERT(NULL != model);
   if (1 >= model->nbank || NULL == model->bank_w || NULL == outputs) {
     internal_libxs_predict_eval_ex(lock, model, inputs, outputs, info, nblend,
-      NULL, NULL, NULL, NULL, NULL, scratch);
+      NULL, NULL, NULL, NULL, NULL, scratch, NULL);
   }
   else {
     /**
@@ -7465,7 +7468,7 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_views(libxs_lock_t* lock,
     const int n = model->noutputs;
     if (n > LIBXS_PREDICT_HMAX) {
       internal_libxs_predict_eval_ex(lock, model, inputs, outputs, info, nblend,
-        NULL, NULL, NULL, NULL, NULL, scratch);
+        NULL, NULL, NULL, NULL, NULL, scratch, NULL);
     }
     else {
       /**
@@ -7489,7 +7492,7 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_views(libxs_lock_t* lock,
         view.fac = NULL;
         internal_libxs_predict_eval_ex(lock, model, inputs, outputs,
           (0 == b) ? info : NULL, nblend, NULL, NULL, NULL, NULL,
-          (0 == b) ? NULL : &view, (0 == b) ? scratch : view_buf);
+          (0 == b) ? NULL : &view, (0 == b) ? scratch : view_buf, NULL);
         for (j = 0; j < n; ++j) acc[j] += outputs[j];
         ++nacc;
       }
@@ -9668,8 +9671,11 @@ LIBXS_API void libxs_predict_prob(libxs_lock_t* lock,
     int *const smode = b.smode, *const sout = b.sout, *const snout = b.snout;
     double *const vals = b.vals, *const local = b.local;
     double* const evalbuf = b.evalbuf;
+    int nq_pool = 0;
+    double* const nq = (double*)LIBXS_PREDICT_MALLOC(
+      (size_t)model->ncoord * sizeof(double), nq_pool);
     if (NULL != lock) LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, lock);
-    if (EXIT_SUCCESS == bres) {
+    if (EXIT_SUCCESS == bres && NULL != nq) {
       double* base = (NULL != ctx)
         ? internal_libxs_predict_ctx_scratch(ctx) : local;
       double* p = base;
@@ -9690,7 +9696,7 @@ LIBXS_API void libxs_predict_prob(libxs_lock_t* lock,
         }
       }
       internal_libxs_predict_eval_ex(NULL, model, inputs, vals, NULL,
-        nblend, src, smode, sout, snout, NULL, evalbuf);
+        nblend, src, smode, sout, snout, NULL, evalbuf, nq);
       for (j = 0; j < n; ++j) {
         const int ns = model->sup_n[j];
         /* frozen mode reads the model's weights and never writes them */
@@ -9715,7 +9721,7 @@ LIBXS_API void libxs_predict_prob(libxs_lock_t* lock,
            * Entropy is a property of the distribution and is not reported here.
            */
           if (EXIT_SUCCESS == internal_libxs_predict_point(model, w, src[j],
-            inputs, j, sout[j], snout[j], 0, vocabulary, cand, &pj, &nvj, &aj,
+            nq, j, sout[j], snout[j], 0, vocabulary, cand, &pj, &nvj, &aj,
             NULL))
           {
             kj = LIBXS_PREDICT_PMASS;
@@ -9726,7 +9732,7 @@ LIBXS_API void libxs_predict_prob(libxs_lock_t* lock,
           && 0 < ns)
         {
           if (EXIT_SUCCESS == internal_libxs_predict_dist(model, w, src[j],
-            inputs, j, sout[j], snout[j], 0, vocabulary, p, scratch, stride,
+            nq, j, sout[j], snout[j], 0, vocabulary, p, scratch, stride,
             &ent))
           {
             const int si = internal_libxs_predict_support_index(
@@ -9793,6 +9799,7 @@ LIBXS_API void libxs_predict_prob(libxs_lock_t* lock,
       }
     }
     if (NULL != lock) LIBXS_LOCK_RELEASE(LIBXS_LOCK, lock);
+    if (NULL != nq) LIBXS_PREDICT_FREE(nq, nq_pool);
     if (NULL == ctx) LIBXS_PREDICT_FREE((void*)b.src, b.pool);
   }
 }
@@ -9832,8 +9839,11 @@ LIBXS_API int libxs_predict_prob_observe(libxs_lock_t* lock,
     const internal_libxs_predict_cluster_t** const src = b.src;
     int *const smode = b.smode, *const sout = b.sout, *const snout = b.snout;
     double *const local = b.local, *const evalbuf = b.evalbuf;
+    int nq_pool = 0;
+    double* const nq = (double*)LIBXS_PREDICT_MALLOC(
+      (size_t)model->ncoord * sizeof(double), nq_pool);
     if (NULL != lock) LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, lock);
-    if (EXIT_SUCCESS == bres) {
+    if (EXIT_SUCCESS == bres && NULL != nq) {
       double* p = (NULL != ctx)
         ? internal_libxs_predict_ctx_scratch(ctx) : local;
       double* scratch = p + stride;
@@ -9850,7 +9860,7 @@ LIBXS_API int libxs_predict_prob_observe(libxs_lock_t* lock,
         }
       }
       internal_libxs_predict_eval_ex(NULL, model, inputs, NULL, NULL,
-        nblend, src, smode, sout, snout, NULL, evalbuf);
+        nblend, src, smode, sout, snout, NULL, evalbuf, nq);
       /**
        * Nothing to report but the outcome to learn from: the caller asked for no
        * values, no probs, no novel and no info, so the distribution is never
@@ -9870,7 +9880,7 @@ LIBXS_API int libxs_predict_prob_observe(libxs_lock_t* lock,
           : *candidate;
         double local_truth = 0;
         if (EXIT_SUCCESS == internal_libxs_predict_point(model, w, src[output],
-          inputs, output, sout[output], snout[output], 0, vocabulary, cand,
+          nq, output, sout[output], snout[output], 0, vocabulary, cand,
           NULL, NULL, NULL, &local_truth))
         {
           const int si = internal_libxs_predict_support_index(
@@ -9882,7 +9892,7 @@ LIBXS_API int libxs_predict_prob_observe(libxs_lock_t* lock,
       }
       else if (LIBXS_PREDICT_SRC_CLASSIFY == smode[output] && NULL != src[output]
         && EXIT_SUCCESS == internal_libxs_predict_dist(model, w, src[output],
-          inputs, output, sout[output], snout[output], 0, vocabulary, p,
+          nq, output, sout[output], snout[output], 0, vocabulary, p,
           scratch, stride, &ent))
       {
         const int ns = model->sup_n[output];
@@ -9951,6 +9961,7 @@ LIBXS_API int libxs_predict_prob_observe(libxs_lock_t* lock,
       }
     }
     if (NULL != lock) LIBXS_LOCK_RELEASE(LIBXS_LOCK, lock);
+    if (NULL != nq) LIBXS_PREDICT_FREE(nq, nq_pool);
     if (NULL == ctx) LIBXS_PREDICT_FREE((void*)b.src, b.pool);
   }
   return result;
