@@ -253,29 +253,20 @@ LIBXS_API_INLINE void internal_libxs_predict_decompose_kind(
 
 
 /**
- * Score one mode on entries held back from the build.
- *
- * The probe carries the settings that change what a prediction is, and none of
- * the timeseries state: a series model reaches this through the window probe
- * instead, because its bank of window views is itself mode-dependent and would
- * not be reproduced by a model fed the expanded entries. That path is also why
- * the trial cap is not applied there: a series cannot be thinned without
- * changing what the next step means.
- *
- * Returns a large value if the mode cannot be built, which is how a candidate
- * that fails on this corpus takes itself out of the running.
+ * A probe for one mode: the fitted entries of the split and the settings of the
+ * model that change what a prediction is, none of the timeseries state. A
+ * series model reaches its trial through the window probe instead, because its
+ * bank of window views is itself mode-dependent and would not be reproduced by
+ * a model fed the expanded entries. That path is also why the trial cap is not
+ * applied there: a series cannot be thinned without changing what the next step
+ * means.
  */
-LIBXS_API_INLINE double internal_libxs_predict_decompose_probe(
-  const libxs_predict_t* model, int mode, int score, const char role[],
-  const int kind[], const double mad[])
+LIBXS_API_INLINE libxs_predict_t* internal_libxs_predict_decompose_make(
+  const libxs_predict_t* model, int mode, int score, const char role[])
 {
-  const int m = model->ninputs, n = model->noutputs;
-  libxs_predict_t* probe = libxs_predict_create(m, n);
-  double result = 1e30;
+  libxs_predict_t* probe = libxs_predict_create(model->ninputs, model->noutputs);
   if (NULL != probe) {
-    int pred_pool = 0, i, j;
-    double* pred = (double*)LIBXS_PREDICT_MALLOC(
-      (size_t)n * sizeof(double), pred_pool);
+    int nfit = 0, stride, seen = 0, i;
     probe->eval_mode = model->eval_mode;
     probe->decompose = mode;
     /* told its coordinate, the probe's own build holds no trial of it */
@@ -310,78 +301,140 @@ LIBXS_API_INLINE double internal_libxs_predict_decompose_probe(
       libxs_predict_set_reach(probe, model->reach);
     }
     probe->focus = model->focus;
-    { int nfit = 0, stride, seen = 0;
-      for (i = 0; i < model->nentries; ++i) {
-        if (0 == role[i]) ++nfit;
-      }
-      /**
-       * Every stride-th entry rather than a prefix: a corpus may be ordered by
-       * anything at all, and the prefix of one sorted by problem size is a
-       * different distribution rather than a smaller sample of the same one.
-       */
-      stride = (LIBXS_PREDICT_TRIALCAP < nfit)
-        ? ((nfit + LIBXS_PREDICT_TRIALCAP - 1) / LIBXS_PREDICT_TRIALCAP) : 1;
-      for (i = 0; i < model->nentries; ++i) {
-        if (0 == role[i]) {
-          if (0 == (seen % stride)) {
-            libxs_predict_push(NULL, probe, model->entries[i].inputs,
-              model->entries[i].outputs);
-          }
-          ++seen;
+    for (i = 0; i < model->nentries; ++i) {
+      if (0 == role[i]) ++nfit;
+    }
+    /**
+     * Every stride-th entry rather than a prefix: a corpus may be ordered by
+     * anything at all, and the prefix of one sorted by problem size is a
+     * different distribution rather than a smaller sample of the same one.
+     */
+    stride = (LIBXS_PREDICT_TRIALCAP < nfit)
+      ? ((nfit + LIBXS_PREDICT_TRIALCAP - 1) / LIBXS_PREDICT_TRIALCAP) : 1;
+    for (i = 0; i < model->nentries; ++i) {
+      if (0 == role[i]) {
+        if (0 == (seen % stride)) {
+          libxs_predict_push(NULL, probe, model->entries[i].inputs,
+            model->entries[i].outputs);
         }
+        ++seen;
       }
     }
-    if (NULL != pred && 0 < probe->nentries
-      && EXIT_SUCCESS == libxs_predict_build(probe, 0, 2, 0.0))
-    {
-      double err = 0;
-      int nval = 0;
+  }
+  return probe;
+}
+
+
+/**
+ * Score one mode on entries held back from the build, the same score on every
+ * task of the team.
+ *
+ * The probe is built by the whole team, as an ensemble's members are, and the
+ * held-back entries are dealt across the tasks. Tasks took whole candidates
+ * before, each building its probe alone: a large table left the team waiting
+ * on whichever candidate's build was slowest, the probe's own trials included.
+ * Each task leaves its partial on the model and every task sums them in task
+ * order, so the tasks agree without a broadcast; a different team sums in a
+ * different order, which can tip a near-tie, as in the mean/median trial.
+ *
+ * Returns a large value if the mode cannot be built, which is how a candidate
+ * that fails on this corpus takes itself out of the running.
+ */
+LIBXS_API_INLINE double internal_libxs_predict_decompose_probe(
+  libxs_barrier_t* barrier, libxs_predict_t* model, int mode, int score,
+  const char role[], const int kind[], const double mad[], int tid, int ntasks)
+{
+  const int n = model->noutputs;
+  double result = 1e30;
+  int ok = 0;
+  if (0 == tid) {
+    libxs_predict_t* probe = internal_libxs_predict_decompose_make(model, mode,
+      score, role);
+    model->sync_partial = (double*)LIBXS_PREDICT_MALLOC(
+      (size_t)ntasks * sizeof(double), model->sync_partial_pool);
+    if (NULL == model->sync_partial || NULL == probe || 0 >= probe->nentries) {
+      libxs_predict_destroy(probe);
+      probe = NULL;
+    }
+    model->sync_probe = probe;
+    ok = (NULL != probe) ? 1 : 0;
+  }
+  ok = libxs_barrier_bcast(barrier, tid, 0, ok);
+  if (0 != ok) {
+    libxs_predict_t* const probe = model->sync_probe;
+    int built, nval = 0, i, j;
+    libxs_predict_build_task(probe, 0, 2, 0.0, tid, ntasks);
+    libxs_barrier_wait(barrier); /* every task reads the verdict of one build */
+    built = probe->built;
+    if (0 != built) {
+      int pred_pool = 0;
+      double* pred = (double*)LIBXS_PREDICT_MALLOC(
+        (size_t)n * sizeof(double), pred_pool);
+      double err = (NULL != pred) ? 0.0 : 1e30;
       for (i = 0; i < model->nentries; ++i) {
         if (1 == role[i]) {
-          libxs_predict_eval(NULL, probe, model->entries[i].inputs, pred,
-            NULL, 1);
-          for (j = 0; j < n; ++j) {
-            const double actual = model->entries[i].outputs[j];
-            err += (0 != kind[j])
-              ? ((LIBXS_ROUNDX(int, pred[j]) == LIBXS_ROUNDX(int, actual))
-                ? 0.0 : 1.0)
-              : internal_libxs_predict_loss(model, (pred[j] - actual) / mad[j]);
+          if (NULL != pred && tid == nval % ntasks) {
+            libxs_predict_eval(NULL, probe, model->entries[i].inputs, pred,
+              NULL, 1);
+            for (j = 0; j < n; ++j) {
+              const double actual = model->entries[i].outputs[j];
+              err += (0 != kind[j])
+                ? ((LIBXS_ROUNDX(int, pred[j]) == LIBXS_ROUNDX(int, actual))
+                  ? 0.0 : 1.0)
+                : internal_libxs_predict_loss(model, (pred[j] - actual) / mad[j]);
+            }
           }
           ++nval;
         }
       }
-      if (0 < nval) result = err / ((double)nval * n);
+      LIBXS_PREDICT_FREE(pred, pred_pool);
+      model->sync_partial[tid] = err;
     }
-    LIBXS_PREDICT_FREE(pred, pred_pool);
-    libxs_predict_destroy(probe);
+    libxs_barrier_wait(barrier);
+    if (0 != built && 0 < nval) {
+      double err = 0;
+      for (i = 0; i < ntasks; ++i) err += model->sync_partial[i];
+      result = err / ((double)nval * n);
+    }
+    libxs_barrier_wait(barrier); /* every task has read the partials */
+    if (0 == tid) {
+      libxs_predict_destroy(probe);
+      model->sync_probe = NULL;
+    }
+  }
+  if (0 == tid) {
+    LIBXS_PREDICT_FREE(model->sync_partial, model->sync_partial_pool);
+    model->sync_partial = NULL;
   }
   return result;
 }
 
 
 /**
- * Score the candidates this task owns, accumulating into total[].
+ * Score the candidates, accumulating into total[].
  *
- * A candidate is one build and shares nothing with the others, which makes the
- * trial the most parallel stage of a build and, until it was distributed, the
- * least parallel: entered collectively it ran wholly on the builder while every
- * other task waited for it. Tasks take candidates round-robin and write only
- * their own slots, so the result does not depend on who finishes first.
+ * A timeseries candidate is one build of a window probe and shares nothing with
+ * the others, so tasks take those round-robin and write only their own slots. A
+ * table's candidates are taken in turn, each probe built by the whole team; the
+ * builder alone writes total[], every task holding the same score. Either way
+ * the result does not depend on who finishes first.
  *
+ * barrier: the team's rendezvous, NULL for a single task.
  * folds: number of folds to score, or zero to take the default for the kind.
  */
 LIBXS_API_INLINE void internal_libxs_predict_decompose_score(
-  const libxs_predict_t* model, int folds, int tid, int ntasks, double total[])
+  libxs_barrier_t* barrier, libxs_predict_t* model, int folds, int tid,
+  int ntasks, double total[])
 {
   const int series = (0 < model->nts && 0 < model->nseries) ? 1 : 0;
   const int nfold = (0 < folds) ? folds : ((0 != series) ? 3 : 1);
   int c;
-  for (c = tid; c < LIBXS_PREDICT_NCAND; c += ntasks) total[c] = 1e30;
   if (0 != series) {
     /* an ensemble's model holds the longest window, its decomposition is chosen where one model would be */
     const int wtrial = (0 < model->nmember && 0 < model->ens_wtrial)
       ? model->ens_wtrial : model->window;
     for (c = tid; c < LIBXS_PREDICT_NCAND; c += ntasks) {
+      total[c] = 1e30;
       if (0 != internal_libxs_predict_cand_ok(model, c)) {
         /* in its own slot: the weights of the winner then need no build of their own */
         total[c] = internal_libxs_predict_ts_window_probe_ex(
@@ -394,22 +447,32 @@ LIBXS_API_INLINE void internal_libxs_predict_decompose_score(
   else if (0 < model->nentries) {
     const int p = model->nentries;
     const int n = model->noutputs;
-    int role_pool = 0, kind_pool = 0, mad_pool = 0, buf_pool = 0;
+    int role_pool = 0, kind_pool = 0, mad_pool = 0, buf_pool = 0, ok;
     char* role = (char*)LIBXS_PREDICT_MALLOC((size_t)p, role_pool);
     int* kind = (int*)LIBXS_PREDICT_MALLOC((size_t)n * sizeof(int), kind_pool);
     double* mad = (double*)LIBXS_PREDICT_MALLOC(
       (size_t)n * sizeof(double), mad_pool);
     double* buf = (double*)LIBXS_PREDICT_MALLOC(
       (size_t)p * sizeof(double), buf_pool);
-    if (NULL != role && NULL != kind && NULL != mad && NULL != buf) {
+    /* the tasks agree to score or not, since scoring is a rendezvous per candidate */
+    if (0 == tid) model->sync_failed = 0;
+    libxs_barrier_wait(barrier);
+    if (NULL == role || NULL == kind || NULL == mad || NULL == buf) {
+      LIBXS_ATOMIC_STORE(&model->sync_failed, 1, LIBXS_ATOMIC_SEQ_CST);
+    }
+    libxs_barrier_wait(barrier);
+    ok = (0 == LIBXS_ATOMIC_LOAD(&model->sync_failed, LIBXS_ATOMIC_SEQ_CST));
+    if (0 == tid) {
+      for (c = 0; c < LIBXS_PREDICT_NCAND; ++c) total[c] = (0 != ok) ? 0 : 1e30;
+    }
+    if (0 != ok) {
       const size_t co = libxs_coprime2((size_t)p);
       const int nfit = (int)(p * 0.8 + 0.5);
       int f, i;
-      for (c = tid; c < LIBXS_PREDICT_NCAND; c += ntasks) total[c] = 0;
       /**
        * Every task derives the same split rather than sharing one, which costs
        * a scan of the corpus per task and removes the only thing they would
-       * otherwise have to agree about beyond their own slots.
+       * otherwise have to agree about.
        */
       for (f = 0; f < nfold; ++f) {
         for (i = 0; i < p; ++i) {
@@ -421,19 +484,26 @@ LIBXS_API_INLINE void internal_libxs_predict_decompose_score(
           for (i = 0; i < p; ++i) role[i] = role[model->input_rep[i]];
         }
         internal_libxs_predict_decompose_kind(model, role, kind, mad, buf);
-        for (c = tid; c < LIBXS_PREDICT_NCAND; c += ntasks) {
-          total[c] += (0 != internal_libxs_predict_cand_ok(model, c))
-            ? internal_libxs_predict_decompose_probe(model,
+        for (c = 0; c < LIBXS_PREDICT_NCAND; ++c) {
+          const double s = (0 != internal_libxs_predict_cand_ok(model, c))
+            ? internal_libxs_predict_decompose_probe(barrier, model,
               internal_libxs_predict_cand_mode(c),
-              internal_libxs_predict_cand_score(model, c), role, kind, mad)
+              internal_libxs_predict_cand_score(model, c), role, kind, mad,
+              tid, ntasks)
             : 1e30;
+          if (0 == tid) total[c] += s;
         }
       }
     }
+    /* the verdict is read before a later stage zeroes it again */
+    libxs_barrier_wait(barrier);
     LIBXS_PREDICT_FREE(buf, buf_pool);
     LIBXS_PREDICT_FREE(mad, mad_pool);
     LIBXS_PREDICT_FREE(kind, kind_pool);
     LIBXS_PREDICT_FREE(role, role_pool);
+  }
+  else {
+    for (c = tid; c < LIBXS_PREDICT_NCAND; c += ntasks) total[c] = 1e30;
   }
 }
 
@@ -477,10 +547,10 @@ LIBXS_API_INLINE int internal_libxs_predict_decompose_reduce(
  * folds: number of folds to score, or zero to take the default for the kind.
  */
 LIBXS_API_INLINE int internal_libxs_predict_decompose_select(
-  const libxs_predict_t* model, int folds)
+  libxs_predict_t* model, int folds)
 {
   double total[LIBXS_PREDICT_NCAND];
-  internal_libxs_predict_decompose_score(model, folds, 0, 1, total);
+  internal_libxs_predict_decompose_score(NULL, model, folds, 0, 1, total);
   return internal_libxs_predict_decompose_reduce(model, total);
 }
 

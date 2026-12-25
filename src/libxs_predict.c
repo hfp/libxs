@@ -807,6 +807,8 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   internal_libxs_predict_ftrial_t* sync_ftrial;
   /* The team scoring the nodes of the hierarchical partition, likewise. */
   struct internal_libxs_predict_hknn_team_t* sync_hknn;
+  /* A probe of the mode trial between the builder's making and unmaking of it. */
+  libxs_predict_t* sync_probe;
 };
 
 /**
@@ -6594,7 +6596,7 @@ LIBXS_API int libxs_predict_build_task(libxs_predict_t* model,
     && 0 < model->nentries)
   {
     const char* fenv = getenv("LIBXS_PREDICT_DECOMPOSE_FOLDS");
-    internal_libxs_predict_decompose_score(model,
+    internal_libxs_predict_decompose_score(team, model,
       (NULL != fenv) ? atoi(fenv) : 0, tid, ntasks, model->sync_score);
     libxs_barrier_wait(team);
     if (0 == tid) {
