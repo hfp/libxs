@@ -3665,16 +3665,31 @@ LIBXS_API_INLINE void internal_libxs_predict_fisher_build(libxs_predict_t* model
    * Present values per class and per dimension. A class count alone cannot
    * normalize a mean here: missingness need not be spread evenly over the
    * classes, and dividing a partial sum by the full count would report a
-   * discriminant that shrinks with how much of the column is absent.
+   * discriminant that shrinks with how much of the column is absent. The
+   * tables span every input rather than a fixed 128: a wider table
+   * (APSFailure's 170 inputs) overran them on the stack once the mode trial
+   * tried this mode on any classifier. Without the tables nothing is scored
+   * (np is zero) and the model keeps no weights, as with a single class.
    */
-  int class_dn[128][128];
-  double class_mean[128][128], class_var[128][128];
-  LIBXS_ASSERT(m <= 128);
+  int dn_pool = 0, mean_pool = 0, var_pool = 0, score_pool = 0;
+  int *const class_dn = (int*)LIBXS_PREDICT_MALLOC(
+    (size_t)128 * (size_t)m * sizeof(int), dn_pool);
+  double *const class_mean = (double*)LIBXS_PREDICT_MALLOC(
+    (size_t)128 * (size_t)m * sizeof(double), mean_pool);
+  double *const class_var = (double*)LIBXS_PREDICT_MALLOC(
+    (size_t)128 * (size_t)m * sizeof(double), var_pool);
+  double *const scores = (double*)LIBXS_PREDICT_MALLOC(
+    (size_t)2 * (size_t)m * sizeof(double), score_pool);
+  const int np = (NULL != class_dn && NULL != class_mean && NULL != class_var
+    && NULL != scores) ? p : 0;
   memset(class_count, 0, sizeof(class_count));
-  memset(class_dn, 0, sizeof(class_dn));
-  memset(class_mean, 0, sizeof(class_mean));
-  memset(class_var, 0, sizeof(class_var));
-  for (i = 0; i < p; ++i) {
+  if (0 < np) {
+    memset(class_dn, 0, (size_t)128 * (size_t)m * sizeof(int));
+    memset(class_mean, 0, (size_t)128 * (size_t)m * sizeof(double));
+    memset(class_var, 0, (size_t)128 * (size_t)m * sizeof(double));
+    memset(scores, 0, (size_t)2 * (size_t)m * sizeof(double));
+  }
+  for (i = 0; i < np; ++i) {
     const int label = LIBXS_ROUNDX(int, model->entries[i].outputs[0]);
     int found = 0;
     for (ci = 0; ci < nclasses; ++ci) {
@@ -3686,26 +3701,26 @@ LIBXS_API_INLINE void internal_libxs_predict_fisher_build(libxs_predict_t* model
       for (j = 0; j < m; ++j) {
         const double v = model->entries[i].inputs[j];
         if (LIBXS_NOTNAN(v)) {
-          class_mean[ci][j] += v;
-          ++class_dn[ci][j];
+          class_mean[ci * m + j] += v;
+          ++class_dn[ci * m + j];
         }
       }
     }
   }
   for (ci = 0; ci < nclasses; ++ci) {
     for (j = 0; j < m; ++j) {
-      if (0 < class_dn[ci][j]) class_mean[ci][j] /= class_dn[ci][j];
+      if (0 < class_dn[ci * m + j]) class_mean[ci * m + j] /= class_dn[ci * m + j];
     }
   }
-  for (i = 0; i < p; ++i) {
+  for (i = 0; i < np; ++i) {
     const int label = LIBXS_ROUNDX(int, model->entries[i].outputs[0]);
     for (ci = 0; ci < nclasses; ++ci) {
       if (class_id[ci] == label) {
         for (j = 0; j < m; ++j) {
           const double v = model->entries[i].inputs[j];
           if (LIBXS_NOTNAN(v)) {
-            const double d = v - class_mean[ci][j];
-            class_var[ci][j] += d * d;
+            const double d = v - class_mean[ci * m + j];
+            class_var[ci * m + j] += d * d;
           }
         }
         break;
@@ -3713,22 +3728,22 @@ LIBXS_API_INLINE void internal_libxs_predict_fisher_build(libxs_predict_t* model
     }
   }
   if (nclasses >= 2 && 1 == model->noutputs) {
-    double scores[128] = { 0.0 }, sorted_scores[128], thr;
+    double *const sorted_scores = scores + m, thr;
     for (j = 0; j < m; ++j) {
       double between = 0, within = 0, grand_mean = 0;
       int total_n = 0;
       for (ci = 0; ci < nclasses; ++ci) {
-        if (0 < class_dn[ci][j]) {
-          grand_mean += class_mean[ci][j] * class_dn[ci][j];
-          total_n += class_dn[ci][j];
-          within += class_var[ci][j];
+        if (0 < class_dn[ci * m + j]) {
+          grand_mean += class_mean[ci * m + j] * class_dn[ci * m + j];
+          total_n += class_dn[ci * m + j];
+          within += class_var[ci * m + j];
         }
       }
       if (0 < total_n) grand_mean /= total_n;
       for (ci = 0; ci < nclasses; ++ci) {
-        if (0 < class_dn[ci][j]) {
-          const double d = class_mean[ci][j] - grand_mean;
-          between += class_dn[ci][j] * d * d;
+        if (0 < class_dn[ci * m + j]) {
+          const double d = class_mean[ci * m + j] - grand_mean;
+          between += class_dn[ci * m + j] * d * d;
         }
       }
       scores[j] = (within > 0 ? (between / within) : 0.0);
@@ -3745,6 +3760,10 @@ LIBXS_API_INLINE void internal_libxs_predict_fisher_build(libxs_predict_t* model
       }
     }
   }
+  LIBXS_PREDICT_FREE(scores, score_pool);
+  LIBXS_PREDICT_FREE(class_var, var_pool);
+  LIBXS_PREDICT_FREE(class_mean, mean_pool);
+  LIBXS_PREDICT_FREE(class_dn, dn_pool);
 }
 
 
@@ -3969,11 +3988,16 @@ LIBXS_API_INLINE void internal_libxs_predict_setdiff_build(libxs_predict_t* mode
   const int n = model->noutputs;
   int nclasses = 0, j, i, a, b;
   int class_id[128], class_count[128];
-  double scores[128], sorted_scores[128], thr;
-  LIBXS_ASSERT(m <= 128);
+  /* scores span every input; without them nothing is scored (np is zero) */
+  int score_pool = 0;
+  double *const scores = (double*)LIBXS_PREDICT_MALLOC(
+    (size_t)2 * (size_t)m * sizeof(double), score_pool);
+  double *const sorted_scores = (NULL != scores) ? (scores + m) : NULL;
+  const int np = (NULL != scores) ? p : 0;
+  double thr;
   memset(class_count, 0, sizeof(class_count));
-  memset(scores, 0, sizeof(scores));
-  for (i = 0; i < p; ++i) {
+  if (0 < np) memset(scores, 0, (size_t)2 * (size_t)m * sizeof(double));
+  for (i = 0; i < np; ++i) {
     const int label = LIBXS_ROUNDX(int, model->entries[i].outputs[0]);
     int found = 0, ci;
     for (ci = 0; ci < nclasses; ++ci) {
@@ -4048,6 +4072,7 @@ LIBXS_API_INLINE void internal_libxs_predict_setdiff_build(libxs_predict_t* mode
       }
     }
   }
+  LIBXS_PREDICT_FREE(scores, score_pool);
 }
 
 

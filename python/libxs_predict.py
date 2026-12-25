@@ -20,7 +20,7 @@ import sys
 import tempfile
 import numpy as np
 
-AUTO_DECOMPOSE, RAW, SPREAD, PCA, SETDIFF, RF, HKNN = -1, 0, 1, 2, 3, 5, 6
+AUTO_DECOMPOSE, RAW, SPREAD, PCA, SETDIFF, FISHER, RF, HKNN = -1, 0, 1, 2, 3, 4, 5, 6
 
 _HERE = os.path.dirname(os.path.realpath(__file__))
 _ROOT = os.path.dirname(_HERE)
