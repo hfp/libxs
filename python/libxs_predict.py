@@ -106,6 +106,10 @@ def library():
                 ci,
             ),
             "libxs_predict_build": ([vp, ci, ci, ctypes.c_double], ci),
+            "libxs_predict_build_task": (
+                [vp, ci, ci, ctypes.c_double, ci, ci],
+                ci,
+            ),
             "libxs_predict_shape": (
                 [vp, ctypes.POINTER(ci), ctypes.POINTER(ci)],
                 ci,
@@ -159,11 +163,7 @@ class Model(object):
         for name, value in options.items():
             args = value if isinstance(value, tuple) else (value,)
             args = [
-                (
-                    ctypes.c_double(a)
-                    if isinstance(a, float)
-                    else ctypes.c_int(int(a))
-                )
+                (ctypes.c_double(a) if isinstance(a, float) else ctypes.c_int(int(a)))
                 for a in args
             ]
             getattr(lib, "libxs_predict_set_" + name)(
@@ -181,9 +181,7 @@ class Model(object):
     def __setstate__(self, state):
         if state["blob"] is None:
             raise ValueError("only a built model can be restored")
-        handle = library().libxs_predict_load(
-            state["blob"], len(state["blob"])
-        )
+        handle = library().libxs_predict_load(state["blob"], len(state["blob"]))
         if not handle:
             raise ValueError("libxs_predict_load rejected the data")
         self.handle, self.built = handle, True
@@ -218,10 +216,29 @@ class Model(object):
             if 0 != rc:
                 raise ValueError("libxs_predict_push rejected row %i" % i)
 
-    def build(self, nclusters=0, order=0, quality=0.0):
-        if 0 != library().libxs_predict_build(
-            self.handle, nclusters, order, quality
-        ):
+    def build(self, nclusters=0, order=0, quality=0.0, nthreads=None):
+        """
+        Builds the pushed rows with nthreads threads entering the collective
+        libxs_predict_build_task together (the library's serial build left all
+        but one core idle: an APSFailure fold took more than half an hour).
+        """
+        lib = library()
+        ntasks = max(1, nthreads or os.cpu_count() or 1)
+        if 1 == ntasks:
+            rc = [lib.libxs_predict_build(self.handle, nclusters, order, quality)]
+        else:  # every task must be inside the call at once: one thread each
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(ntasks) as pool:
+                rc = list(
+                    pool.map(
+                        lambda t: lib.libxs_predict_build_task(
+                            self.handle, nclusters, order, quality, t, ntasks
+                        ),
+                        range(ntasks),
+                    )
+                )
+        if any(0 != r for r in rc):
             raise RuntimeError("libxs_predict_build failed")
         nin, nout = ctypes.c_int(), ctypes.c_int()
         library().libxs_predict_shape(
@@ -287,9 +304,7 @@ class Model(object):
         if not handle:
             raise ValueError("libxs_predict_load rejected the data")
         nin, nout = ctypes.c_int(), ctypes.c_int()
-        library().libxs_predict_shape(
-            handle, ctypes.byref(nin), ctypes.byref(nout)
-        )
+        library().libxs_predict_shape(handle, ctypes.byref(nin), ctypes.byref(nout))
         model = cls(nin.value, nout.value, handle=handle)
         model.built = True
         return model
@@ -329,7 +344,7 @@ class _Estimator(object):
             **self.options,
         )
         self.model_.push(x, y, weights)
-        self.model_.build()
+        self.model_.build(nthreads=self.nthreads)
         return self
 
 
