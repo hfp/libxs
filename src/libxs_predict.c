@@ -80,6 +80,10 @@
 #if !defined(LIBXS_PREDICT_FOCUSMAX)
 #  define LIBXS_PREDICT_FOCUSMAX 65536
 #endif
+/* Held-out entries times coordinates the focus trial scores at most. */
+#if !defined(LIBXS_PREDICT_FOCUSWORK)
+#  define LIBXS_PREDICT_FOCUSWORK (1 << 20)
+#endif
 /* Inputs beyond which no focus is tried: grouping them is quadratic in their count. */
 #if !defined(LIBXS_PREDICT_FOCUSDIMS)
 #  define LIBXS_PREDICT_FOCUSDIMS 256
@@ -9163,7 +9167,18 @@ LIBXS_API_INLINE int internal_libxs_predict_focus_prep(libxs_predict_t* model,
           trial->base[j] = DBL_MAX;
           trial->active[j] = (unsigned char)((0 != model->discrete[j]) ? 1 : 0);
         }
-        trial->stride = LIBXS_MAX(model->nentries / LIBXS_PREDICT_FOCUSMAX, 1);
+        /**
+         * A held-out entry costs a scan per group and round, and a scan grows
+         * with the coordinates, so a wide table is thinned where a narrow one
+         * of the same length is not. On 17 tables of 21 to 212 inputs the trial
+         * gave no final model a focus beyond 23 inputs, while on APSFailure
+         * (44000 entries, 156 coordinates) it was most of the build; at a
+         * sixth of the entries it settled the same.
+         */
+        { const int hold = LIBXS_MIN(LIBXS_PREDICT_FOCUSMAX,
+            LIBXS_MAX(LIBXS_PREDICT_FOCUSWORK / LIBXS_MAX(model->ncoord, 1), 1));
+          trial->stride = LIBXS_MAX(model->nentries / hold, 1);
+        }
         model->sync_ftrial = trial;
         result = EXIT_SUCCESS;
       }
