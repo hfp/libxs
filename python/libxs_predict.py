@@ -170,6 +170,25 @@ class Model(object):
                 ctypes.c_void_p(self.handle), *args
             )
 
+    def __getstate__(self):
+        """A pickle carries the built model as libxs_predict_save writes it."""
+        return {
+            "ninputs": self.ninputs,
+            "noutputs": self.noutputs,
+            "blob": self.save() if getattr(self, "built", False) else None,
+        }
+
+    def __setstate__(self, state):
+        if state["blob"] is None:
+            raise ValueError("only a built model can be restored")
+        handle = library().libxs_predict_load(
+            state["blob"], len(state["blob"])
+        )
+        if not handle:
+            raise ValueError("libxs_predict_load rejected the data")
+        self.handle, self.built = handle, True
+        self.ninputs, self.noutputs = state["ninputs"], state["noutputs"]
+
     def __del__(self):
         if getattr(self, "handle", None) and _lib is not None:
             _lib.libxs_predict_destroy(self.handle)
@@ -209,6 +228,7 @@ class Model(object):
             self.handle, ctypes.byref(nin), ctypes.byref(nout)
         )
         self.ninputs, self.noutputs = nin.value, nout.value
+        self.built = True
 
     def eval(self, inputs, nthreads=None):
         """Outputs for rows of inputs, evaluated by nthreads threads."""
@@ -270,7 +290,9 @@ class Model(object):
         library().libxs_predict_shape(
             handle, ctypes.byref(nin), ctypes.byref(nout)
         )
-        return cls(nin.value, nout.value, handle=handle)
+        model = cls(nin.value, nout.value, handle=handle)
+        model.built = True
+        return model
 
 
 class _Estimator(object):
