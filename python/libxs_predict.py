@@ -20,7 +20,16 @@ import sys
 import tempfile
 import numpy as np
 
-AUTO_DECOMPOSE, RAW, SPREAD, PCA, SETDIFF, FISHER, RF, HKNN = -1, 0, 1, 2, 3, 4, 5, 6
+AUTO_DECOMPOSE, RAW, SPREAD, PCA, SETDIFF, FISHER, RF, HKNN = (
+    -1,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+)
 
 _HERE = os.path.dirname(os.path.realpath(__file__))
 _ROOT = os.path.dirname(_HERE)
@@ -163,7 +172,11 @@ class Model(object):
         for name, value in options.items():
             args = value if isinstance(value, tuple) else (value,)
             args = [
-                (ctypes.c_double(a) if isinstance(a, float) else ctypes.c_int(int(a)))
+                (
+                    ctypes.c_double(a)
+                    if isinstance(a, float)
+                    else ctypes.c_int(int(a))
+                )
                 for a in args
             ]
             getattr(lib, "libxs_predict_set_" + name)(
@@ -181,7 +194,9 @@ class Model(object):
     def __setstate__(self, state):
         if state["blob"] is None:
             raise ValueError("only a built model can be restored")
-        handle = library().libxs_predict_load(state["blob"], len(state["blob"]))
+        handle = library().libxs_predict_load(
+            state["blob"], len(state["blob"])
+        )
         if not handle:
             raise ValueError("libxs_predict_load rejected the data")
         self.handle, self.built = handle, True
@@ -225,7 +240,9 @@ class Model(object):
         lib = library()
         ntasks = max(1, nthreads or os.cpu_count() or 1)
         if 1 == ntasks:
-            rc = [lib.libxs_predict_build(self.handle, nclusters, order, quality)]
+            rc = [
+                lib.libxs_predict_build(self.handle, nclusters, order, quality)
+            ]
         else:  # every task must be inside the call at once: one thread each
             from concurrent.futures import ThreadPoolExecutor
 
@@ -304,7 +321,9 @@ class Model(object):
         if not handle:
             raise ValueError("libxs_predict_load rejected the data")
         nin, nout = ctypes.c_int(), ctypes.c_int()
-        library().libxs_predict_shape(handle, ctypes.byref(nin), ctypes.byref(nout))
+        library().libxs_predict_shape(
+            handle, ctypes.byref(nin), ctypes.byref(nout)
+        )
         model = cls(nin.value, nout.value, handle=handle)
         model.built = True
         return model
@@ -381,33 +400,59 @@ class Classifier(_Estimator):
         lib, x = library(), self._inputs(x)
         k, n = len(self.classes_), x.shape[0]
         proba = np.zeros((n, k))
-        values, probs = np.empty(k), np.empty(k)
-        novel = ctypes.c_double()
-        kind, sx = "distribution", 8 * x.shape[1]
-        for i in range(n):
-            size = lib.libxs_predict_prob_observe(
-                None,
-                self.model_.handle,
-                None,
-                _ptr(x, i * sx),
-                0,
-                None,
-                _ptr(values),
-                _ptr(probs),
-                k,
-                ctypes.byref(novel),
-                None,
-                k,
-                0,
-            )
-            if size <= 0 or k < size:
-                kind = "top-class"
-                break
-            idx = np.clip(np.rint(values[:size]), 0, k - 1).astype(int)
-            proba[i, idx] = probs[:size]
-            total = proba[i].sum()
-            if 0 < total:
-                proba[i] /= total
+        sx = 8 * x.shape[1]
+
+        values, probs = np.zeros((n, k)), np.zeros((n, k))
+        sizes = np.zeros(n, dtype=int)
+
+        def rows(lo, hi):
+            """Distributions of rows lo..hi-1; False where a row has none."""
+            novel = ctypes.c_double()
+            for i in range(lo, hi):
+                size = lib.libxs_predict_prob_observe(
+                    None,
+                    self.model_.handle,
+                    None,
+                    _ptr(x, i * sx),
+                    0,
+                    None,
+                    _ptr(values, i * 8 * k),
+                    _ptr(probs, i * 8 * k),
+                    k,
+                    ctypes.byref(novel),
+                    None,
+                    k,
+                    0,
+                )
+                if size <= 0 or k < size:
+                    return False
+                sizes[i] = size
+            return True
+
+        # without a context the model is read-only, so rows are scored by
+        # nthreads threads at once (ctypes releases the GIL during each call);
+        # the threads only call, and the rows are assembled afterwards
+        ntasks = max(1, min(n, self.nthreads or os.cpu_count() or 1))
+        if 1 == ntasks:
+            ok = rows(0, n)
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+
+            bounds = [n * t // ntasks for t in range(ntasks + 1)]
+            with ThreadPoolExecutor(ntasks) as pool:
+                ok = all(
+                    pool.map(
+                        lambda t: rows(bounds[t], bounds[t + 1]), range(ntasks)
+                    )
+                )
+        if ok:
+            held = np.arange(k)[None, :] < sizes[:, None]
+            idx = np.clip(np.rint(values), 0, k - 1).astype(int)
+            r = np.nonzero(held)[0]
+            proba[r, idx[held]] = probs[held]
+            total = proba.sum(axis=1, keepdims=True)
+            np.divide(proba, total, out=proba, where=0 < total)
+        kind = "distribution" if ok else "top-class"
         if "top-class" == kind:
             y, conf = self.model_.eval_flat(x)
             p = ctypes.c_double()
