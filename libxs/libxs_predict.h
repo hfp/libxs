@@ -1108,7 +1108,9 @@ LIBXS_API int libxs_predict_build_task(libxs_predict_t* model,
  *         vote at every count: a blend averages the clusters' answers, and the
  *         average of two labels is a third that no neighbour holds.
  * The lock is optional (NULL if single-threaded); concurrent eval
- * calls with distinct locks or NULL are safe on a built model.
+ * calls with distinct locks or NULL are safe on a built model as long as
+ * info is NULL: info points into a buffer of the model, so concurrent calls
+ * asking for it share one lock (libxs_predict_eval_flat needs none).
  */
 LIBXS_API void libxs_predict_eval(libxs_lock_t* lock,
   const libxs_predict_t* model,
@@ -1136,6 +1138,7 @@ LIBXS_API int libxs_predict_shape(const libxs_predict_t* model,
  *
  * Where the model reports no interval (no quantile level set), lower and upper
  * both receive the prediction: a point, which covers nothing but is not garbage.
+ * Concurrent calls on one built model are safe without a lock.
  */
 LIBXS_API void libxs_predict_eval_flat(const libxs_predict_t* model,
   const double inputs[], double outputs[], double confidence[],

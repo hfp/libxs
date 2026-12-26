@@ -7787,10 +7787,15 @@ LIBXS_API void libxs_predict_eval_flat(const libxs_predict_t* model,
 {
   if (NULL != model && NULL != inputs) {
     const int n = model->noutputs;
+    /* info points into this call's own scratch, so concurrent calls on one model are safe */
+    double local[64];
+    const size_t nbytes = INTERNAL_LIBXS_PREDICT_EVALBYTES(n);
+    int pool = 0, j;
+    double* const scratch = (nbytes <= sizeof(local)) ? local
+      : (double*)LIBXS_PREDICT_MALLOC(nbytes, pool);
     libxs_predict_info_t info;
-    int j;
     memset(&info, 0, sizeof(info));
-    libxs_predict_eval(NULL, model, inputs, outputs, &info, 0);
+    internal_libxs_predict_eval_scratch(NULL, model, inputs, outputs, &info, 0, scratch);
     for (j = 0; j < n; ++j) {
       const double value = (NULL != info.values) ? info.values[j]
         : ((NULL != outputs) ? outputs[j] : 0.0);
@@ -7809,6 +7814,7 @@ LIBXS_API void libxs_predict_eval_flat(const libxs_predict_t* model,
           ? info.upper[j] : value;
       }
     }
+    if (NULL != scratch && scratch != local) LIBXS_PREDICT_FREE(scratch, pool);
   }
 }
 
