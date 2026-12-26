@@ -80,9 +80,9 @@
 #if !defined(LIBXS_PREDICT_FOCUSMAX)
 #  define LIBXS_PREDICT_FOCUSMAX 65536
 #endif
-/* Held-out entries times coordinates the focus trial scores at most. */
+/* Work of a focus round beyond which its held-out entries are thinned (see focus_prep). */
 #if !defined(LIBXS_PREDICT_FOCUSWORK)
-#  define LIBXS_PREDICT_FOCUSWORK (1 << 20)
+#  define LIBXS_PREDICT_FOCUSWORK 4294967296.0
 #endif
 /* Inputs beyond which no focus is tried: grouping them is quadratic in their count. */
 #if !defined(LIBXS_PREDICT_FOCUSDIMS)
@@ -9307,16 +9307,31 @@ LIBXS_API_INLINE int internal_libxs_predict_focus_prep(libxs_predict_t* model,
           trial->active[j] = (unsigned char)((0 != model->discrete[j]) ? 1 : 0);
         }
         /**
-         * A held-out entry costs a scan per group and round, and a scan grows
-         * with the coordinates, so a wide table is thinned where a narrow one
-         * of the same length is not. On 17 tables of 21 to 212 inputs the trial
-         * gave no final model a focus beyond 23 inputs, while on APSFailure
-         * (44000 entries, 156 coordinates) it was most of the build; at a
-         * sixth of the entries it settled the same.
+         * A held-out entry is scanned against its own cluster, per group and
+         * round, so a round costs the coordinates times the sum of the squared
+         * sizes of the clusters scored. Where that exceeds the budget, every
+         * stride-th member is held out. Measured on tables of 21 to 212
+         * inputs, this cost was two orders of magnitude apart between crystal
+         * (whose final model keeps a focus) and APSFailure (44000 entries, 156
+         * coordinates, where the trial was most of the build and settled the
+         * same at a tenth of its entries). The input count alone did not tell
+         * the two apart: a budget on entries times coordinates thinned crystal
+         * as well, and moved its result.
          */
-        { const int hold = LIBXS_MIN(LIBXS_PREDICT_FOCUSMAX,
-            LIBXS_MAX(LIBXS_PREDICT_FOCUSWORK / LIBXS_MAX(model->ncoord, 1), 1));
-          trial->stride = LIBXS_MAX(model->nentries / hold, 1);
+        { double work = 0;
+          int c, stride = LIBXS_MAX(model->nentries / LIBXS_PREDICT_FOCUSMAX, 1);
+          for (c = 0; c < model->nclusters; ++c) {
+            const internal_libxs_predict_cluster_t* cl = &model->clusters[c];
+            if (0 != internal_libxs_predict_loo_ok(cl) && NULL != cl->mode) {
+              work += (double)cl->nentries * cl->nentries;
+            }
+          }
+          work *= model->ncoord;
+          if (LIBXS_PREDICT_FOCUSWORK < work) {
+            stride = LIBXS_MAX(stride, (int)LIBXS_MIN(
+              ceil(work / LIBXS_PREDICT_FOCUSWORK), (double)model->nentries));
+          }
+          trial->stride = stride;
         }
         model->sync_ftrial = trial;
         result = EXIT_SUCCESS;
