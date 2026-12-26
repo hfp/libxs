@@ -148,6 +148,14 @@
 #if !defined(LIBXS_PREDICT_RF_CALIB_SAMPLE)
 #  define LIBXS_PREDICT_RF_CALIB_SAMPLE 8192
 #endif
+/**
+ * How many standard errors a fitted power must gain over a power of one, on the
+ * calibration rows, to be kept. Below that its gain is the noise of a few
+ * hundred rows, and the forest keeps the distribution its trees cast.
+ */
+#if !defined(LIBXS_PREDICT_RF_POWER_Z)
+#  define LIBXS_PREDICT_RF_POWER_Z 2.0
+#endif
 /** Calibration rows are divided over this many disjoint groups of trees. */
 #if !defined(LIBXS_PREDICT_RF_CALIB_FOLDS)
 #  define LIBXS_PREDICT_RF_CALIB_FOLDS 4
@@ -2425,21 +2433,25 @@ LIBXS_API_INLINE double internal_libxs_predict_rf_eval_output_impl(
  * vote cast by a pure, well-populated leaf outweigh one cast by a mixed leaf,
  * the same reading the confidence takes; the pseudo-vote is what keeps a class
  * no tree chose from a zero that log-loss punishes without bound.
+ * With calib_fold non-negative, only that fold's trees are read, and stand for
+ * the whole forest as in the read-out; power is applied before normalizing.
  * Returns the number of trees reached.
  */
-LIBXS_API_INLINE int internal_libxs_predict_rf_dist(
+LIBXS_API_INLINE int internal_libxs_predict_rf_dist_impl(
   const internal_libxs_predict_rf_t* rf, int output_idx, const double* inputs,
-  double dist[128])
+  double dist[128], int calib_fold, double power)
 {
   const int nc = LIBXS_CLMP((NULL != rf->nclass) ? rf->nclass[output_idx] : 1, 1, 128);
   const int base = output_idx * rf->ntrees;
-  double bscore[128];
+  double bscore[128], scale = 1.0;
   int nvalid = 0, t, k;
   memset(bscore, 0, sizeof(bscore));
   memset(dist, 0, 128 * sizeof(double));
   for (t = 0; t < rf->ntrees; ++t) {
     const internal_libxs_predict_rf_tree_t* const tree = &rf->trees[base + t];
-    const int ni = internal_libxs_predict_rf_leafof(tree, inputs);
+    const int ni = (0 > calib_fold
+      || calib_fold == ((base + t) % LIBXS_PREDICT_RF_CALIB_FOLDS))
+      ? internal_libxs_predict_rf_leafof(tree, inputs) : -1;
     if (0 <= ni && ni < tree->nnodes) {
       const double lp = tree->nodes[ni].data.leafp;
       dist[tree->nodes[ni].label & 127] += (0 < lp) ? lp : 1.0;
@@ -2449,11 +2461,16 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_dist(
       ++nvalid;
     }
   }
+  if (0 <= calib_fold && 0 < nvalid) scale = (double)rf->ntrees / nvalid;
   { double total = 0;
     for (k = 0; k < 128; ++k) {
-      const double d = (k < nc)
-        ? ((dist[k] + 1.0 / nc) / (nvalid + 1.0) + bscore[k]) : 0.0;
-      dist[k] = (0 < d) ? d : 0.0;
+      double d = (k < nc) ? ((scale * dist[k] + 1.0 / nc)
+        / (scale * nvalid + 1.0) + scale * bscore[k]) : 0.0;
+      if (0 < d) {
+        if (1.0 != power) d = pow(d, power);
+      }
+      else d = 0;
+      dist[k] = d;
       total += dist[k];
     }
     for (k = 0; k < 128; ++k) {
@@ -2461,6 +2478,114 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_dist(
     }
   }
   return nvalid;
+}
+
+
+LIBXS_API_INLINE int internal_libxs_predict_rf_dist(
+  const internal_libxs_predict_rf_t* rf, int output_idx, const double* inputs,
+  double dist[128])
+{
+  return internal_libxs_predict_rf_dist_impl(rf, output_idx, inputs, dist, -1,
+    (NULL != rf->power) ? rf->power[output_idx] : 1.0);
+}
+
+
+/** Weighted log-loss of the distributions in lnd (m rows of nc) raised to a power. */
+LIBXS_API_INLINE double internal_libxs_predict_rf_power_loss(const double* lnd,
+  const int* label, const double* weight, int m, int nc, double power, double* gain)
+{
+  double result = 0, sw = 0, s1 = 0, s2 = 0;
+  int i, k;
+  for (i = 0; i < m; ++i) {
+    const double* const li = lnd + (size_t)i * nc;
+    double sp = 0, loss;
+    for (k = 0; k < nc; ++k) sp += exp(power * li[k]);
+    loss = log(sp) - power * li[label[i]];
+    result += weight[i] * loss;
+    if (NULL != gain) { /* at a power of one a row sums to one, and its loss is -li[label] */
+      const double g = -li[label[i]] - loss;
+      sw += weight[i]; s1 += weight[i] * g; s2 += weight[i] * g * g;
+    }
+  }
+  if (NULL != gain) { /* the mean gain in standard errors */
+    const double mean = (0 < sw) ? (s1 / sw) : 0.0;
+    const double var = (0 < sw) ? LIBXS_MAX(s2 / sw - mean * mean, 0.0) : 0.0;
+    *gain = (0 < var) ? (mean / sqrt(var / m)) : 0.0;
+  }
+  return result;
+}
+
+
+/**
+ * The power that makes a folded output's class distribution least surprising on
+ * the calibration rows, each read from the trees whose bootstrap left it out.
+ * Trees that agree are not right as often as their agreement says on some data,
+ * and more often on other data; one number per output corrects that, and is
+ * kept only where it beats a power of one by LIBXS_PREDICT_RF_POWER_Z standard
+ * errors. The loss is convex in the power, so a golden section finds it.
+ */
+LIBXS_API_INLINE void internal_libxs_predict_rf_power_fit(libxs_predict_t* model)
+{
+  internal_libxs_predict_rf_t* const rf = model->rf;
+  const int p = model->nentries, n = rf->noutputs;
+  int oi, row, m = 0, lnd_pool = 0, label_pool = 0, weight_pool = 0;
+  double *lnd = NULL, *weight = NULL;
+  int* label = NULL;
+  for (row = 0; row < p; ++row) m += (0 < rf->calib_fold[row]) ? 1 : 0;
+  if (0 < m && NULL == rf->power) rf->power = (double*)malloc((size_t)n * sizeof(double));
+  if (NULL != rf->power) {
+    lnd = (double*)LIBXS_PREDICT_MALLOC((size_t)m * 128 * sizeof(double), lnd_pool);
+    label = (int*)LIBXS_PREDICT_MALLOC((size_t)m * sizeof(int), label_pool);
+    weight = (double*)LIBXS_PREDICT_MALLOC((size_t)m * sizeof(double), weight_pool);
+    for (oi = 0; oi < n; ++oi) rf->power[oi] = 1.0;
+  }
+  for (oi = 0; NULL != lnd && NULL != label && NULL != weight && oi < n; ++oi) {
+    const int nc = rf->nclass[oi];
+    if (0 == rf->regress[oi] && 1 < nc && 128 >= nc) {
+      double dist[128];
+      int mm = 0, k;
+      for (row = 0; row < p; ++row) {
+        const int fold = (int)rf->calib_fold[row] - 1;
+        const int lab = LIBXS_ROUNDX(int, model->entries[row].outputs[oi])
+          + rf->label_offset[oi];
+        if (0 <= fold && 0 <= lab && lab < nc
+          && LIBXS_MAX(rf->ntrees / 10, 3) <= internal_libxs_predict_rf_dist_impl(
+            rf, oi, model->entries[row].inputs, dist, fold, 1.0))
+        {
+          for (k = 0; k < nc; ++k) {
+            lnd[(size_t)mm * nc + k] = log(LIBXS_MAX(dist[k], 1E-300));
+          }
+          label[mm] = lab;
+          weight[mm] = model->entries[row].weight;
+          ++mm;
+        }
+      }
+      if (5 * nc <= mm) {
+        const double phi = 0.6180339887498949;
+        double lo = 0.1, hi = 10.0, gain = 0;
+        double a = hi - phi * (hi - lo), b = lo + phi * (hi - lo);
+        double fa = internal_libxs_predict_rf_power_loss(lnd, label, weight, mm, nc, a, NULL);
+        double fb = internal_libxs_predict_rf_power_loss(lnd, label, weight, mm, nc, b, NULL);
+        int it;
+        for (it = 0; it < 48; ++it) {
+          if (fa < fb) {
+            hi = b; b = a; fb = fa; a = hi - phi * (hi - lo);
+            fa = internal_libxs_predict_rf_power_loss(lnd, label, weight, mm, nc, a, NULL);
+          }
+          else {
+            lo = a; a = b; fa = fb; b = lo + phi * (hi - lo);
+            fb = internal_libxs_predict_rf_power_loss(lnd, label, weight, mm, nc, b, NULL);
+          }
+        }
+        internal_libxs_predict_rf_power_loss(lnd, label, weight, mm, nc,
+          0.5 * (lo + hi), &gain);
+        if (LIBXS_PREDICT_RF_POWER_Z < gain) rf->power[oi] = 0.5 * (lo + hi);
+      }
+    }
+  }
+  LIBXS_PREDICT_FREE(weight, weight_pool);
+  LIBXS_PREDICT_FREE(label, label_pool);
+  LIBXS_PREDICT_FREE(lnd, lnd_pool);
 }
 
 
@@ -2655,6 +2780,9 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_calibrate_oob(
     free(curve);
     LIBXS_PREDICT_FREE(cnt, cnt_pool);
     LIBXS_PREDICT_FREE(hit, hit_pool);
+  }
+  if (NULL != rf && NULL != rf->calib_fold && 0 < nsample && 0 < rf->ntrees) {
+    internal_libxs_predict_rf_power_fit(model);
   }
   if (NULL != rf) {
     LIBXS_PREDICT_FREE(rf->calib_fold, rf->fold_pool);

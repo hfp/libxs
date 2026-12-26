@@ -724,6 +724,11 @@ LIBXS_API_INLINE size_t internal_libxs_predict_flat_write(unsigned char* dst,
       const int ncal = rf->noutputs * LIBXS_PREDICT_RF_CALIB;
       for (j = 0; j < ncal; ++j) WRITE_F64(rf->calib[j]);
     }
+    /* the power of each output's class distribution, from version 3 */
+    WRITE_U8(NULL != rf->power ? 1 : 0);
+    if (NULL != rf->power) {
+      for (j = 0; j < rf->noutputs; ++j) WRITE_F64(rf->power[j]);
+    }
     for (c = 0; c < total_trees; ++c) {
       const internal_libxs_predict_rf_tree_t* tree = &rf->trees[c];
       WRITE_U32(tree->nnodes);
@@ -2373,6 +2378,22 @@ LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
                   double v = 0;
                   ok = internal_libxs_predict_read(&src, end, &v, 8);
                   if (NULL != rf->calib) rf->calib[j] = v;
+                }
+              }
+            }
+            /* an older file leaves the distribution as the trees cast it */
+            if (EXIT_SUCCESS == ok && 2 < version) {
+              uint8_t haspower = 0;
+              ok = internal_libxs_predict_read(&src, end, &haspower, 1);
+              if (EXIT_SUCCESS == ok && 0 != haspower) {
+                ok = internal_libxs_predict_avail(src, end,
+                  (size_t)rf_nouts, sizeof(double));
+                if (EXIT_SUCCESS == ok) {
+                  rf->power = (double*)malloc((size_t)rf_nouts * sizeof(double));
+                  if (NULL == rf->power) ok = EXIT_FAILURE;
+                }
+                for (j = 0; j < (int)rf_nouts && EXIT_SUCCESS == ok; ++j) {
+                  ok = internal_libxs_predict_read(&src, end, &rf->power[j], 8);
                 }
               }
             }

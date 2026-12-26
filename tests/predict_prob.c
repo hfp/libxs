@@ -398,7 +398,7 @@ static int check_commit_survives_roundtrip(const libxs_predict_t* model)
  * label and eight times the say: the vote follows them where they are near,
  * and a distribution that ignored the weights (or gathered other neighbours
  * than the vote) agreed on 26 of 100. A forest reports its trees' votes, which
- * must sum to one and leave no class at zero.
+ * must sum to one, leave no class at zero, and survive save/load.
  */
 static int check_dist_follows_eval(int weighted, int forest)
 {
@@ -424,8 +424,19 @@ static int check_dist_follows_eval(int weighted, int forest)
     if (EXIT_SUCCESS == ok && EXIT_SUCCESS == libxs_predict_build(model,
       (0 != forest) ? 0 : 1, (0 != forest) ? 1 : 0, 0.0))
     {
-      for (i = 0; i < 100; ++i) {
-        double in[2], out[1], values[4], probs[4];
+      /* a forest's distribution, its fitted power included, survives save/load */
+      libxs_predict_t* loaded = NULL;
+      void* buffer = NULL;
+      size_t nbytes = 0;
+      if (0 != forest && EXIT_SUCCESS == libxs_predict_save(model, NULL, &nbytes)
+        && NULL != (buffer = malloc(nbytes))
+        && EXIT_SUCCESS == libxs_predict_save(model, buffer, &nbytes))
+      {
+        loaded = libxs_predict_load(buffer, nbytes);
+      }
+      free(buffer);
+      for (i = 0; i < 100 && (0 == forest || NULL != loaded); ++i) {
+        double in[2], out[1], values[4], probs[4], lprobs[4];
         int size, j, top = 0;
         seed = seed * 1103515245u + 12345u;
         in[0] = 1000.0 + (double)((seed >> 8) % 1000u);
@@ -434,6 +445,12 @@ static int check_dist_follows_eval(int weighted, int forest)
         libxs_predict_eval(NULL, model, in, out, NULL, 0);
         size = libxs_predict_prob_observe(NULL, model, NULL, in, 0, NULL,
           values, probs, 4, NULL, NULL, 0, 0);
+        if (NULL != loaded && (size != libxs_predict_prob_observe(NULL, loaded,
+          NULL, in, 0, NULL, values, lprobs, 4, NULL, NULL, 0, 0)
+          || (0 < size && 0 != memcmp(probs, lprobs, (size_t)size * sizeof(double)))))
+        {
+          break;
+        }
         if (0 < size && size <= 4) {
           double total = probs[0], low = probs[0];
           for (j = 1; j < size; ++j) {
@@ -453,6 +470,7 @@ static int check_dist_follows_eval(int weighted, int forest)
           agree, scored, (0 != weighted) ? " (weighted)" : "",
           (0 != forest) ? " (forest)" : "");
       }
+      libxs_predict_destroy(loaded);
     }
     libxs_predict_destroy(model);
   }

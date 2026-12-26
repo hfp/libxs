@@ -1303,8 +1303,9 @@ LIBXS_API void libxs_predict_prob(libxs_lock_t* lock,
  * context are as for libxs_predict_prob.
  *
  * An output a forest answers (LIBXS_PREDICT_RF) reports its trees' votes, each
- * weighted by its leaf's share, plus one pseudo-vote spread over the classes;
- * novel is zero. It has no escape weights to learn, so it is scored without a
+ * weighted by its leaf's share, plus one pseudo-vote spread over the classes,
+ * raised to a power fitted at build on rows the trees left out (one unless it
+ * clearly lowers their log-loss); novel is zero. It has no escape weights to learn, so it is scored without a
  * context only (with one, the result is 0).
  */
 LIBXS_API int libxs_predict_prob_observe(libxs_lock_t* lock,

@@ -538,6 +538,12 @@ typedef struct internal_libxs_predict_rf_t {
    * still reported unchanged by eval either way.
    */
   double* calib;
+  /**
+   * Per output, the power a folded output's class distribution is raised to
+   * before it is normalized, fitted at build on the calibration rows. NULL,
+   * or one, leaves the distribution as the trees cast it.
+   */
+  double* power;
   /** Build-only contexts where caller tasks outnumber trees. */
   internal_libxs_predict_rf_team_t* build_team;
   int build_nteams;
@@ -963,6 +969,7 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_free(internal_libxs_predict_rf_t
     free(rf->nclass);
     free(rf->depth);
     free(rf->calib);
+    free(rf->power);
     free(rf->build_team);
     free(rf->unit_end);
     free(rf);
