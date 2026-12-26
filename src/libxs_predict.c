@@ -731,6 +731,8 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   int central;
   /** Error the build's trials are decided by (2: squared, else absolute). */
   int loss;
+  /** Non-zero: every output is a quantity, whatever values it holds. */
+  int quantity;
   /** Per-output resolved choice, noutputs entries, NULL until built. */
   int* central_out;
   /** A choice handed over instead of tried (an ensemble's member takes the model's), NULL for the trial. */
@@ -3137,6 +3139,13 @@ LIBXS_API void libxs_predict_set_loss(libxs_predict_t* model, int loss)
 }
 
 
+LIBXS_API void libxs_predict_set_quantity(libxs_predict_t* model, int quantity)
+{
+  LIBXS_ASSERT(NULL != model);
+  model->quantity = (0 != quantity) ? 1 : 0;
+}
+
+
 LIBXS_API void libxs_predict_set_series_persist(libxs_predict_t* model, int enable)
 {
   LIBXS_ASSERT(NULL != model);
@@ -3926,7 +3935,9 @@ LIBXS_API_INLINE int internal_libxs_predict_score_classes(
   const int kmax = LIBXS_MIN(LIBXS_PREDICT_SCOREMAXK,
     (int)(sqrt((double)p) + 0.5));
   int nk = 0, i, k;
-  if (1 == model->noutputs && 0 >= model->nseries && 0 < model->ninputs) {
+  if (1 == model->noutputs && 0 >= model->nseries && 0 < model->ninputs
+    && 0 == model->quantity)
+  {
     for (i = 0; i < p && 0 <= nk; ++i) {
       const double v = model->entries[i].outputs[0];
       if (LIBXS_NOTNAN(v)) {
@@ -4396,7 +4407,7 @@ LIBXS_API_INLINE int internal_libxs_predict_discrete_all(libxs_predict_t* model)
   for (j = 0; j < n && EXIT_SUCCESS == result; ++j) {
     /* a set and not a sort: either test fails early, and a label has few values */
     double seen[LIBXS_PREDICT_TRIALMAXK];
-    int nd = 0, discrete = (0 < p) ? 1 : 0, k;
+    int nd = 0, discrete = (0 < p && 0 == model->quantity) ? 1 : 0, k;
     for (i = 0; i < p && 0 != discrete; ++i) {
       const double v = model->entries[i].outputs[j];
       if (v != floor(v)) discrete = 0;
@@ -5025,6 +5036,7 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
             probe->smooth = model->smooth;
             probe->central = model->central;
             probe->loss = model->loss;
+            probe->quantity = model->quantity;
             probe->nbank = model->nbank;
             /* the shape as settled: a probe holds no trial of its own */
             probe->ts_level = (0 < model->ts_level_eff) ? model->ts_level_eff : -1;
@@ -5447,6 +5459,7 @@ LIBXS_API_INLINE libxs_predict_t* internal_libxs_predict_ens_member(
     result->eval_mode = model->eval_mode;
     result->central = model->central;
     result->loss = model->loss;
+    result->quantity = model->quantity;
     result->refine = model->refine;
     result->smooth = model->smooth;
     result->consistency = model->consistency;

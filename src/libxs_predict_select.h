@@ -101,7 +101,7 @@ LIBXS_API_INLINE int internal_libxs_predict_decompose_ok(
    * four times.
    */
   else if ((LIBXS_PREDICT_FISHER == mode || LIBXS_PREDICT_SETDIFF == mode)
-    && 1 != model->noutputs)
+    && (1 != model->noutputs || 0 != model->quantity))
   {
     result = 0;
   }
@@ -240,6 +240,7 @@ LIBXS_API_INLINE void internal_libxs_predict_decompose_kind(
         }
         kind[j] = integral;
       }
+      if (0 != model->quantity) kind[j] = 0; /* declared: scored by its error */
       sum = 0;
       for (i = 0; i < model->nentries; ++i) {
         if (0 == role[i]) {
@@ -273,6 +274,7 @@ LIBXS_API_INLINE libxs_predict_t* internal_libxs_predict_decompose_make(
     probe->coord = (0 != score) ? LIBXS_PREDICT_SCORE : LIBXS_PREDICT_RANK;
     probe->central = model->central;
     probe->loss = model->loss;
+    probe->quantity = model->quantity;
     probe->consistency = model->consistency;
     probe->smooth = model->smooth;
     probe->floor = model->floor;
@@ -668,6 +670,7 @@ internal_libxs_predict_neighbors_prep(libxs_predict_t* model, int ntasks)
       probe->decompose = model->decompose;
       probe->central = model->central;
       probe->loss = model->loss;
+      probe->quantity = model->quantity;
       probe->consistency = model->consistency;
       probe->smooth = model->smooth;
       probe->floor = model->floor;
