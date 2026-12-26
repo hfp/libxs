@@ -397,9 +397,10 @@ static int check_commit_survives_roundtrip(const libxs_predict_t* model)
  * query was normalized. Weighted, a quarter of the entries carry the wrong
  * label and eight times the say: the vote follows them where they are near,
  * and a distribution that ignored the weights (or gathered other neighbours
- * than the vote) agreed on 26 of 100.
+ * than the vote) agreed on 26 of 100. A forest reports its trees' votes, which
+ * must sum to one and leave no class at zero.
  */
-static int check_dist_follows_eval(int weighted)
+static int check_dist_follows_eval(int weighted, int forest)
 {
   int result = EXIT_FAILURE;
   libxs_predict_t* model = libxs_predict_create(2, 1);
@@ -419,7 +420,10 @@ static int check_dist_follows_eval(int weighted)
       }
       else ok = libxs_predict_push(NULL, model, in, out);
     }
-    if (EXIT_SUCCESS == ok && EXIT_SUCCESS == libxs_predict_build(model, 1, 0, 0.0)) {
+    if (0 != forest) libxs_predict_set_decompose(model, LIBXS_PREDICT_RF);
+    if (EXIT_SUCCESS == ok && EXIT_SUCCESS == libxs_predict_build(model,
+      (0 != forest) ? 0 : 1, (0 != forest) ? 1 : 0, 0.0))
+    {
       for (i = 0; i < 100; ++i) {
         double in[2], out[1], values[4], probs[4];
         int size, j, top = 0;
@@ -431,17 +435,23 @@ static int check_dist_follows_eval(int weighted)
         size = libxs_predict_prob_observe(NULL, model, NULL, in, 0, NULL,
           values, probs, 4, NULL, NULL, 0, 0);
         if (0 < size && size <= 4) {
+          double total = probs[0], low = probs[0];
           for (j = 1; j < size; ++j) {
             if (probs[j] > probs[top]) top = j;
+            if (probs[j] < low) low = probs[j];
+            total += probs[j];
           }
+          /* a forest's pseudo-vote leaves no class at zero */
+          if (1E-12 < fabs(total - 1.0) || (0 != forest && 0 >= low)) break;
           if (values[top] == out[0]) ++agree;
           ++scored;
         }
       }
       if (100 == scored && 90 <= agree) result = EXIT_SUCCESS;
       else {
-        fprintf(stderr, "distribution follows the prediction on %i of %i%s\n",
-          agree, scored, (0 != weighted) ? " (weighted)" : "");
+        fprintf(stderr, "distribution follows the prediction on %i of %i%s%s\n",
+          agree, scored, (0 != weighted) ? " (weighted)" : "",
+          (0 != forest) ? " (forest)" : "");
       }
     }
     libxs_predict_destroy(model);
@@ -481,10 +491,13 @@ int main(int argc, char* argv[])
     result = check_commit_survives_roundtrip(model);
   }
   if (EXIT_SUCCESS == result) {
-    result = check_dist_follows_eval(0);
+    result = check_dist_follows_eval(0, 0);
   }
   if (EXIT_SUCCESS == result) {
-    result = check_dist_follows_eval(1);
+    result = check_dist_follows_eval(1, 0);
+  }
+  if (EXIT_SUCCESS == result) {
+    result = check_dist_follows_eval(0, 1);
   }
   libxs_predict_destroy(model);
   return result;

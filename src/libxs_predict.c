@@ -10068,6 +10068,37 @@ LIBXS_API void libxs_predict_prob(libxs_lock_t* lock,
 
 
 /**
+ * A forest's class distribution over the output's support: the values the model
+ * holds when it holds them (a forest beside clusters), else the forest's own
+ * labels from the smallest class to the largest. Returns the support size.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_rf_prob(const libxs_predict_t* model,
+  int output, const double inputs[], double values[], double probs[], int capacity)
+{
+  const internal_libxs_predict_rf_t* const rf = model->rf;
+  const int loff = rf->label_offset[output];
+  const int held = (NULL != model->sup_n && NULL != model->sup_vals
+    && NULL != model->sup_vals[output]) ? 1 : 0;
+  const int ns = (0 != held) ? model->sup_n[output]
+    : LIBXS_CLMP(rf->nclass[output], 1, 128);
+  if (ns <= capacity && NULL != values && NULL != probs) {
+    double dist[128], total;
+    int k;
+    internal_libxs_predict_rf_dist(rf, output, inputs, dist);
+    for (k = 0; k < ns; ++k) {
+      values[k] = (0 != held) ? model->sup_vals[output][k] : (double)(k - loff);
+      probs[k] = dist[(LIBXS_ROUNDX(int, values[k]) + loff) & 127];
+    }
+    total = libxs_sum2(probs, ns);
+    for (k = 0; k < ns; ++k) {
+      probs[k] = (0 < total) ? (probs[k] / total) : (1.0 / ns);
+    }
+  }
+  return ns;
+}
+
+
+/**
  * Report the distribution for one output and, optionally, observe an outcome -
  * in that order, inside one call. Splitting these across two entry points made
  * the ordering a caller obligation with no failure symptom: observing first
@@ -10085,7 +10116,19 @@ LIBXS_API int libxs_predict_prob_observe(libxs_lock_t* lock,
   LIBXS_ASSERT(NULL != model && 0 != model->built && NULL != inputs);
   /* info aliases the context, and observing requires somewhere to learn into */
   LIBXS_ASSERT(NULL == info || NULL != context);
-  if (NULL != model->sup_n && NULL != model->sup_vals
+  if (0 <= output && output < model->noutputs && NULL != model->rf
+    && NULL != model->rf->regress && 0 == model->rf->regress[output])
+  {
+    /* a forest's trees vote, and there are no escape weights to learn from */
+    if (NULL == context) {
+      if (NULL != lock) LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, lock);
+      result = internal_libxs_predict_rf_prob(model, output, inputs,
+        values, probs, capacity);
+      if (NULL != lock) LIBXS_LOCK_RELEASE(LIBXS_LOCK, lock);
+      if (NULL != novel) *novel = 0;
+    }
+  }
+  else if (NULL != model->sup_n && NULL != model->sup_vals
     && 0 <= output && output < model->noutputs
     && (NULL == context
       || 0 != internal_libxs_predict_ctx_valid(model, context)))

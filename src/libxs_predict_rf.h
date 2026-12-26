@@ -2416,6 +2416,54 @@ LIBXS_API_INLINE double internal_libxs_predict_rf_eval_output_impl(
 }
 
 
+/**
+ * Class distribution of a folded output, indexed by label (dist has 128 slots).
+ * Each tree adds what its leaf was worth - the smoothed majority share it holds
+ * (leafp) - to the class it voted for, the stages' corrections are added as in
+ * the read-out, and one pseudo-vote spread over the classes keeps every class
+ * above zero. Weighting by the leaf rather than counting votes is what lets a
+ * vote cast by a pure, well-populated leaf outweigh one cast by a mixed leaf,
+ * the same reading the confidence takes; the pseudo-vote is what keeps a class
+ * no tree chose from a zero that log-loss punishes without bound.
+ * Returns the number of trees reached.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_rf_dist(
+  const internal_libxs_predict_rf_t* rf, int output_idx, const double* inputs,
+  double dist[128])
+{
+  const int nc = LIBXS_CLMP((NULL != rf->nclass) ? rf->nclass[output_idx] : 1, 1, 128);
+  const int base = output_idx * rf->ntrees;
+  double bscore[128];
+  int nvalid = 0, t, k;
+  memset(bscore, 0, sizeof(bscore));
+  memset(dist, 0, 128 * sizeof(double));
+  for (t = 0; t < rf->ntrees; ++t) {
+    const internal_libxs_predict_rf_tree_t* const tree = &rf->trees[base + t];
+    const int ni = internal_libxs_predict_rf_leafof(tree, inputs);
+    if (0 <= ni && ni < tree->nnodes) {
+      const double lp = tree->nodes[ni].data.leafp;
+      dist[tree->nodes[ni].label & 127] += (0 < lp) ? lp : 1.0;
+      if (NULL != tree->incr) {
+        for (k = 0; k < nc; ++k) bscore[k] += tree->incr[(size_t)ni * nc + k];
+      }
+      ++nvalid;
+    }
+  }
+  { double total = 0;
+    for (k = 0; k < 128; ++k) {
+      const double d = (k < nc)
+        ? ((dist[k] + 1.0 / nc) / (nvalid + 1.0) + bscore[k]) : 0.0;
+      dist[k] = (0 < d) ? d : 0.0;
+      total += dist[k];
+    }
+    for (k = 0; k < 128; ++k) {
+      dist[k] = (0 < total) ? (dist[k] / total) : ((k < nc) ? (1.0 / nc) : 0.0);
+    }
+  }
+  return nvalid;
+}
+
+
 LIBXS_API_INLINE double internal_libxs_predict_rf_eval_output(
   const internal_libxs_predict_rf_t* rf, int output_idx,
   const double* inputs, double* confidence, double* variance)

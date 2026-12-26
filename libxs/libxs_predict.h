@@ -1301,6 +1301,11 @@ LIBXS_API void libxs_predict_prob(libxs_lock_t* lock,
  * Because normalization enumerates the whole support anyway, reporting the
  * distribution costs no more than scoring a single candidate. vocabulary and
  * context are as for libxs_predict_prob.
+ *
+ * An output a forest answers (LIBXS_PREDICT_RF) reports its trees' votes, each
+ * weighted by its leaf's share, plus one pseudo-vote spread over the classes;
+ * novel is zero. It has no escape weights to learn, so it is scored without a
+ * context only (with one, the result is 0).
  */
 LIBXS_API int libxs_predict_prob_observe(libxs_lock_t* lock,
   const libxs_predict_t* model, void* context, const double inputs[],
