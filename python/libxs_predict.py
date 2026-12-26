@@ -336,6 +336,8 @@ class _Estimator(object):
     default is plain kNN at a derived count. Absent inputs take the median.
     """
 
+    defaults = {}
+
     def __init__(
         self, decompose=AUTO_DECOMPOSE, neighbors=-1, nthreads=None, **options
     ):
@@ -360,7 +362,7 @@ class _Estimator(object):
             y.shape[1],
             decompose=self.decompose,
             neighbors=self.neighbors,
-            **self.options,
+            **dict(self.defaults, **self.options),
         )
         self.model_.push(x, y, weights)
         self.model_.build(nthreads=self.nthreads)
@@ -368,6 +370,14 @@ class _Estimator(object):
 
 
 class Regressor(_Estimator):
+    """
+    Every output is a quantity (libxs_predict_set_quantity), even one that
+    holds few integers, and the build's trials decide by squared error
+    (libxs_predict_set_loss), the error a regressor is usually judged by.
+    Either can be passed as an option to say otherwise.
+    """
+
+    defaults = {"quantity": 1, "loss": 2}
 
     def fit(self, x, y, sample_weight=None):
         return self._fit(x, y, sample_weight)
