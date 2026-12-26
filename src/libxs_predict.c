@@ -3491,51 +3491,190 @@ LIBXS_API_INLINE void internal_libxs_predict_decompose_inverse(
 }
 
 
-LIBXS_API_INLINE void internal_libxs_predict_jacobi(
+/* sqrt(a*a + b*b) without overflow or underflow in the squares */
+LIBXS_API_INLINE double internal_libxs_predict_hypot(double a, double b)
+{
+  const double x = LIBXS_FABS(a), y = LIBXS_FABS(b);
+  const double hi = LIBXS_MAX(x, y), lo = LIBXS_MIN(x, y);
+  double result = hi;
+  if (0 < hi) {
+    const double r = lo / hi;
+    result = hi * sqrt(1.0 + r * r);
+  }
+  return result;
+}
+
+
+/**
+ * Eigenvalues and eigenvectors of the symmetric m-by-m matrix a (row-major):
+ * eval[j] in descending order, evec[k * m + j] the k-th component of the j-th
+ * vector. The matrix is overwritten.
+ *
+ * Householder reduction to tridiagonal form, then the implicit QL iteration
+ * (tred2 and tql2 of EISPACK, by way of JAMA): one pass of O(m^3). It replaced
+ * classical Jacobi, which searched the whole off-diagonal before each rotation
+ * and stopped after 100 m rotations. Diagonalizing takes on the order of m^2
+ * rotations, so beyond a few dozen inputs that cap returned a basis that was
+ * not yet diagonal, and at 1776 inputs (Bioresponse) one decomposition took
+ * most of a build on one task.
+ *
+ * Without workspace the vectors are the identity and the values the diagonal.
+ */
+LIBXS_API_INLINE void internal_libxs_predict_eigen(
   double* a, int m, double* evec, double* eval)
 {
-  int j, k;
-  for (j = 0; j < m; ++j) {
-    for (k = 0; k < m; ++k) evec[j * m + k] = (j == k) ? 1.0 : 0.0;
+  int e_pool = 0, i, j, k, l;
+  double* const e = (double*)LIBXS_PREDICT_MALLOC(
+    (size_t)LIBXS_MAX(m, 1) * sizeof(double), e_pool);
+  /* V[r][c] = v[c * m + r]: every O(m^3) loop below walks a column of V,
+   * which is a row here, and a row here is a vector of the QL iteration */
+  double* const v = evec;
+  double* const d = eval;
+  if (NULL == e || 1 >= m) {
+    for (j = 0; j < m; ++j) {
+      d[j] = a[j * m + j];
+      for (k = 0; k < m; ++k) evec[j * m + k] = (j == k) ? 1.0 : 0.0;
+    }
   }
-  { int iter;
-    for (iter = 0; iter < 100 * m; ++iter) {
-      int pi = 0, qi = 1;
-      double maxoff = 0;
-      for (j = 0; j < m; ++j) {
-        for (k = j + 1; k < m; ++k) {
-          const double v = a[j * m + k] < 0 ? -a[j * m + k] : a[j * m + k];
-          if (v > maxoff) { maxoff = v; pi = j; qi = k; }
+  else {
+    memcpy(v, a, (size_t)m * m * sizeof(double)); /* symmetric: V = A^T */
+    /* Householder reduction to tridiagonal form */
+    for (j = 0; j < m; ++j) d[j] = v[j * m + m - 1];
+    for (i = m - 1; i > 0; --i) {
+      double scale = 0, h = 0;
+      for (k = 0; k < i; ++k) scale += LIBXS_FABS(d[k]);
+      if (0 == scale) {
+        e[i] = d[i - 1];
+        for (j = 0; j < i; ++j) {
+          d[j] = v[j * m + i - 1];
+          v[j * m + i] = 0;
+          v[i * m + j] = 0;
         }
       }
-      if (maxoff < 1e-12) break;
-      { const double app = a[pi * m + pi], aqq = a[qi * m + qi];
-        const double apq = a[pi * m + qi];
-        const double tau = (aqq - app) / (2.0 * apq);
-        const double t = (tau >= 0 ? 1.0 : -1.0)
-          / (LIBXS_FABS(tau) + sqrt(1.0 + tau * tau));
-        const double c = 1.0 / sqrt(1.0 + t * t);
-        const double s = t * c;
-        for (k = 0; k < m; ++k) {
-          const double ik = a[k * m + pi], jk = a[k * m + qi];
-          a[k * m + pi] = c * ik - s * jk;
-          a[k * m + qi] = s * ik + c * jk;
-          a[pi * m + k] = a[k * m + pi];
-          a[qi * m + k] = a[k * m + qi];
+      else {
+        double f, g, hh;
+        for (k = 0; k < i; ++k) {
+          d[k] /= scale;
+          h += d[k] * d[k];
         }
-        a[pi * m + pi] = c * c * app - 2.0 * s * c * apq + s * s * aqq;
-        a[qi * m + qi] = s * s * app + 2.0 * s * c * apq + c * c * aqq;
-        a[pi * m + qi] = 0;
-        a[qi * m + pi] = 0;
-        for (k = 0; k < m; ++k) {
-          const double ek = evec[k * m + pi], fk = evec[k * m + qi];
-          evec[k * m + pi] = c * ek - s * fk;
-          evec[k * m + qi] = s * ek + c * fk;
+        f = d[i - 1];
+        g = sqrt(h);
+        if (f > 0) g = -g;
+        e[i] = scale * g;
+        h -= f * g;
+        d[i - 1] = f - g;
+        for (j = 0; j < i; ++j) e[j] = 0;
+        for (j = 0; j < i; ++j) {
+          const double* const vj = v + (size_t)j * m;
+          f = d[j];
+          v[i * m + j] = f;
+          g = e[j] + vj[j] * f;
+          for (k = j + 1; k <= i - 1; ++k) {
+            g += vj[k] * d[k];
+            e[k] += vj[k] * f;
+          }
+          e[j] = g;
         }
+        f = 0;
+        for (j = 0; j < i; ++j) {
+          e[j] /= h;
+          f += e[j] * d[j];
+        }
+        hh = f / (h + h);
+        for (j = 0; j < i; ++j) e[j] -= hh * d[j];
+        for (j = 0; j < i; ++j) {
+          double* const vj = v + (size_t)j * m;
+          f = d[j];
+          g = e[j];
+          for (k = j; k <= i - 1; ++k) vj[k] -= (f * e[k] + g * d[k]);
+          d[j] = vj[i - 1];
+          vj[i] = 0;
+        }
+      }
+      d[i] = h;
+    }
+    /* accumulate the transformations */
+    for (i = 0; i < m - 1; ++i) {
+      const double h = d[i + 1];
+      double* const vi1 = v + (size_t)(i + 1) * m;
+      v[i * m + m - 1] = v[i * m + i];
+      v[i * m + i] = 1;
+      if (0 != h) {
+        for (k = 0; k <= i; ++k) d[k] = vi1[k] / h;
+        for (j = 0; j <= i; ++j) {
+          double* const vj = v + (size_t)j * m;
+          double g = 0;
+          for (k = 0; k <= i; ++k) g += vi1[k] * vj[k];
+          for (k = 0; k <= i; ++k) vj[k] -= g * d[k];
+        }
+      }
+      for (k = 0; k <= i; ++k) vi1[k] = 0;
+    }
+    for (j = 0; j < m; ++j) {
+      d[j] = v[j * m + m - 1];
+      v[j * m + m - 1] = 0;
+    }
+    v[(m - 1) * m + m - 1] = 1;
+    e[0] = 0;
+    /* implicit QL iteration on the tridiagonal matrix */
+    for (i = 1; i < m; ++i) e[i - 1] = e[i];
+    e[m - 1] = 0;
+    { double f = 0, tst1 = 0;
+      for (l = 0; l < m; ++l) {
+        int n = l, iter = 0;
+        tst1 = LIBXS_MAX(tst1, LIBXS_FABS(d[l]) + LIBXS_FABS(e[l]));
+        while (n < m - 1 && LIBXS_FABS(e[n]) > DBL_EPSILON * tst1) ++n;
+        /* a NaN fails these comparisons, and the cap bounds a slow convergence */
+        while (n > l && LIBXS_FABS(e[l]) > DBL_EPSILON * tst1 && iter < 64) {
+          double g = d[l], p = (d[l + 1] - g) / (2.0 * e[l]);
+          double r = internal_libxs_predict_hypot(p, 1.0), dl1, h;
+          double c = 1, c2 = 1, c3 = 1, el1 = e[l + 1], s = 0, s2 = 0;
+          ++iter;
+          if (p < 0) r = -r;
+          d[l] = e[l] / (p + r);
+          d[l + 1] = e[l] * (p + r);
+          dl1 = d[l + 1];
+          h = g - d[l];
+          for (i = l + 2; i < m; ++i) d[i] -= h;
+          f += h;
+          p = d[n];
+          for (i = n - 1; i >= l; --i) {
+            double* const vi = v + (size_t)i * m;
+            double* const vi1 = vi + m;
+            c3 = c2;
+            c2 = c;
+            s2 = s;
+            g = c * e[i];
+            h = c * p;
+            r = internal_libxs_predict_hypot(p, e[i]);
+            e[i + 1] = s * r;
+            s = e[i] / r;
+            c = p / r;
+            p = c * d[i] - s * g;
+            d[i + 1] = h + s * (c * g + s * d[i]);
+            for (k = 0; k < m; ++k) {
+              const double t = vi1[k];
+              vi1[k] = s * vi[k] + c * t;
+              vi[k] = c * vi[k] - s * t;
+            }
+          }
+          p = -s * s2 * c3 * el1 * e[l] / dl1;
+          e[l] = s * p;
+          d[l] = c * p;
+        }
+        d[l] += f;
+        e[l] = 0;
+      }
+    }
+    for (j = 0; j < m; ++j) { /* the vectors as columns */
+      for (k = j + 1; k < m; ++k) {
+        const double t = v[j * m + k];
+        v[j * m + k] = v[k * m + j];
+        v[k * m + j] = t;
       }
     }
   }
-  for (j = 0; j < m; ++j) eval[j] = a[j * m + j];
+  LIBXS_PREDICT_FREE(e, e_pool);
   for (j = 0; j < m - 1; ++j) {
     int best = j;
     for (k = j + 1; k < m; ++k) {
@@ -3581,7 +3720,7 @@ LIBXS_API_INLINE void internal_libxs_predict_symeig(
       cov[k * m + j] = cov[j * m + k];
     }
   }
-  internal_libxs_predict_jacobi(cov, m, evec, eval);
+  internal_libxs_predict_eigen(cov, m, evec, eval);
 }
 
 
@@ -3922,7 +4061,7 @@ LIBXS_API_INLINE int internal_libxs_predict_fit_scores(libxs_predict_t* model)
             cross[(size_t)b * nb + c] = s;
           }
         }
-        internal_libxs_predict_jacobi(cross, nb, evec, eval);
+        internal_libxs_predict_eigen(cross, nb, evec, eval);
         { const double nval = total - nb * alpha;
           const double edge = sqrt((double)nb - 1) + sqrt((double)nk - 1);
           const double chance = (0 < nval) ? (edge * edge / nval) : DBL_MAX;
