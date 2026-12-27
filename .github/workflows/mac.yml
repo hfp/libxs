@@ -18,6 +18,7 @@ jobs:
     runs-on: macos-latest
 
     strategy:
+      max-parallel: 2
       matrix:
         clang: [default]
         flags: [DBG=0, DBG=1 PEDANTIC=2 UPLOAD=0]
@@ -51,6 +52,7 @@ jobs:
     runs-on: macos-latest
 
     strategy:
+      max-parallel: 2
       matrix:
         shared: [static, shared]
 
