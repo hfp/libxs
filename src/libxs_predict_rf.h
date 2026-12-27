@@ -548,13 +548,12 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_random(
       /* a uniform point inside the node's range of this input (splitmix64) */
       unsigned long long h = (unsigned long long)seed * 0x9E3779B97F4A7C15ULL
         + (unsigned long long)(trial + 1) * 0xBF58476D1CE4E5B9ULL;
+      double t, sl = 0, ql = 0, sr = 0, qr = 0;
+      int nl = 0, nr = 0;
       h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9ULL;
       h = (h ^ (h >> 27)) * 0x94D049BB133111EBULL;
       h ^= h >> 31;
-      const double u = (double)(h >> 11) * (1.0 / 9007199254740992.0);
-      double t = lo + u * (hi - lo);
-      double sl = 0, ql = 0, sr = 0, qr = 0;
-      int nl = 0, nr = 0;
+      t = lo + (double)(h >> 11) * (1.0 / 9007199254740992.0) * (hi - lo);
       if (!(t < hi)) t = lo;
       for (i = 0; i < nsub; ++i) {
         const internal_libxs_predict_entry_t* const e = &entries[subset[i]];
