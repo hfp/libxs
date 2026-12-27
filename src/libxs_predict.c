@@ -6846,7 +6846,8 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
     double level = 0;
     /* a series query's nearest windows, gathered once for all its outputs */
     internal_libxs_predict_gscan_t gscan;
-    int *rels, c, j, best_c = 0, voted = 0, shape_pool = 0;
+    int *rels, c, j, best_c = 0, voted = 0, shape_pool = 0, vals_pool = 0;
+    double* vals_own = NULL;
     gscan.nfound = -1;
     if (NULL != src || NULL != src_mode || NULL != src_out
       || NULL != src_nout)
@@ -6939,7 +6940,10 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
      * The model's buffer is the last resort, because it is shared: info points
      * into whichever buffer this picks, so two callers writing the model's at
      * once read each other's results. A caller evaluating concurrently without
-     * a lock brings its own (EVALBYTES), which is what makes it safe.
+     * a lock brings its own (EVALBYTES), which is what makes it safe. A call
+     * asking for no info is concurrent by contract and gets a buffer of its own
+     * at any output count: past the stack's, the model's was taken, and a
+     * series forecasting 96 steps returned its neighbours' forecasts.
      */
     if (NULL != scratch) {
       vals = scratch;
@@ -6948,6 +6952,11 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
       && n * 6 + n <= 256)
     {
       vals = local_buf;
+    }
+    else if (NULL == lock && NULL == info && NULL != outputs) {
+      vals_own = (double*)LIBXS_PREDICT_MALLOC(
+        INTERNAL_LIBXS_PREDICT_EVALBYTES(n), vals_pool);
+      vals = (NULL != vals_own) ? vals_own : model->eval_buf;
     }
     else {
       vals = model->eval_buf;
@@ -7642,6 +7651,7 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
     if (NULL != decomp_inputs) LIBXS_PREDICT_FREE(decomp_inputs, decomp_pool);
     if (NULL != diff_inputs) LIBXS_PREDICT_FREE(diff_inputs, diff_pool);
     if (NULL != shape_inputs) LIBXS_PREDICT_FREE(shape_inputs, shape_pool);
+    if (NULL != vals_own) LIBXS_PREDICT_FREE(vals_own, vals_pool);
     if (NULL != lock) LIBXS_LOCK_RELEASE(LIBXS_LOCK, lock);
   }
 }
