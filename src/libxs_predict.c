@@ -4999,12 +4999,16 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_score(
  * instead would leave the exact window in the training set for the neighbor
  * search to find, which reads as near-perfect accuracy for every candidate.
  *
+ * A team builds each fold's probe together and deals the scored windows across
+ * its tasks; shared is then the model whose fields carry the team's state, as
+ * in the mode trial. A single task passes NULL for barrier and shared.
+ *
  * Returns the weighted mean absolute error over the horizon, or a large value
  * if the window cannot be scored.
  */
 LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
-  const libxs_predict_t* model, int w, int nfold, int decompose,
-  double* persist, int cum)
+  libxs_barrier_t* barrier, libxs_predict_t* shared, const libxs_predict_t* model,
+  int w, int nfold, int decompose, double* persist, int cum, int tid, int ntasks)
 {
   const int s = model->nseries;
   const int a = model->naux;
@@ -5012,26 +5016,36 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
   const int nts = model->nts;
   const int nwin = nts - w - h + 1;
   const int nval = (nwin / 5 > 256) ? 256 : ((nwin / 5 > 0) ? (nwin / 5) : 1);
+  /* a task's partial: the error, the windows scored, and each blend's error */
+  const int npart = 2 + LIBXS_PREDICT_PERSISTGRID;
   double result = 1e30;
   if (nwin >= 8) {
-    double fold_err = 0, fold_wsum = 0;
-    int f;
-    for (f = 0; f < nfold; ++f) {
+    double own[2 + LIBXS_PREDICT_PERSISTGRID];
+    double fold_err = 0, fold_wsum = 0, *part = own;
+    int f, ok = 1;
+    if (1 < ntasks) {
+      if (0 == tid) {
+        shared->sync_partial = (double*)LIBXS_PREDICT_MALLOC(
+          (size_t)ntasks * npart * sizeof(double), shared->sync_partial_pool);
+        ok = (NULL != shared->sync_partial) ? 1 : 0;
+      }
+      ok = libxs_barrier_bcast(barrier, tid, 0, ok);
+      if (0 != ok) part = shared->sync_partial + (size_t)tid * npart;
+    }
+    for (f = 0; f < nfold && 0 != ok; ++f) {
       const int cut = nts - (nfold - f) * nval;
       const double fw = (double)(f + 1);
-      if (cut > w + h) {
-        libxs_predict_t* probe = libxs_predict_create(s * w + a + model->nderiv, h);
+      libxs_predict_t* probe = NULL;
+      int built = 0;
+      if (cut <= w + h) continue; /* the same verdict on every task */
+      if (0 == tid) {
+        probe = libxs_predict_create(s * w + a + model->nderiv, h);
         if (NULL != probe) {
-          int step_pool = 0, x_pool = 0, y_pool = 0;
+          int step_pool = 0;
           double* step = (double*)LIBXS_PREDICT_MALLOC(
             (size_t)(s + a) * sizeof(double), step_pool);
-          double* x = (double*)LIBXS_PREDICT_MALLOC(
-            (size_t)(s * w + a + model->nderiv) * sizeof(double), x_pool);
-          double* y = (double*)LIBXS_PREDICT_MALLOC(
-            (size_t)h * sizeof(double), y_pool);
-          if (NULL != step && NULL != x && NULL != y) {
-            double err = 0;
-            int t, j, nsc = 0;
+          if (NULL != step) {
+            int t, j;
             /* one model is scored: the probe plans no ensemble, not even when the variable asks */
             probe->nens = 0;
             probe->persist_mode = -1;
@@ -5066,69 +5080,117 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
               }
               libxs_predict_push(NULL, probe, step, NULL);
             }
-            if (EXIT_SUCCESS == libxs_predict_build(probe, 0, 2, 0.0)) {
-              libxs_predict_query_t qi;
-              LIBXS_MEMZERO(&qi);
-              libxs_predict_query(probe, &qi);
-              for (t = cut; t + h <= cut + nval && t + h <= nts; ++t) {
-                const int we = qi.window;
-                if (t >= we) {
-                  int si;
-                  /* one series after the other, as the build lays out its windows */
-                  for (si = 0; si < s; ++si) {
-                    for (j = 0; j < we; ++j) {
-                      x[si * we + j] = model->ts_buf[(size_t)(t - we + j) * s + si];
-                    }
-                  }
-                  /* sampled at the first forecast step, as the build samples them */
-                  for (j = 0; j < a; ++j) {
-                    x[we * s + j] = model->aux_buf[(size_t)t * a + j];
-                  }
-                  libxs_predict_eval(NULL, probe, x, y, NULL, 1);
-                  for (j = 0; j < h; ++j) {
-                    const double d = y[j]
-                      - model->ts_buf[(size_t)(t + j) * s + model->target];
-                    err += internal_libxs_predict_loss(model, d);
-                  }
-                  if (NULL != persist) { /* the same forecasts drawn toward the last value */
-                    const double last = model->ts_buf[(size_t)(t - 1) * s + model->target];
-                    double cy = 0, ct = 0;
-                    int g;
-                    for (j = 0; j < h; ++j) {
-                      const double truth = model->ts_buf[(size_t)(t + j) * s + model->target];
-                      /* changes add up to the values, in which the last one cancels */
-                      if (0 != cum) { cy += y[j]; ct += truth; }
-                      for (g = 0; g < LIBXS_PREDICT_PERSISTGRID; ++g) {
-                        const double wg = (double)g / (LIBXS_PREDICT_PERSISTGRID - 1);
-                        const double d = (0 != cum) ? ((1.0 - wg) * cy - ct)
-                          : (y[j] + wg * (last - y[j]) - truth);
-                        persist[LIBXS_PREDICT_PERSISTGRID + g] += internal_libxs_predict_loss(model, d);
-                      }
-                    }
-                  }
-                  ++nsc;
-                }
+            LIBXS_PREDICT_FREE(step, step_pool);
+          }
+          else {
+            libxs_predict_destroy(probe);
+            probe = NULL;
+          }
+        }
+        if (1 < ntasks) shared->sync_probe = probe;
+      }
+      if (1 < ntasks) {
+        built = libxs_barrier_bcast(barrier, tid, 0, (NULL != probe) ? 1 : 0);
+        probe = shared->sync_probe;
+      }
+      else built = (NULL != probe) ? 1 : 0;
+      if (0 != built) {
+        /* a single task builds as it always has; a team builds the probe together */
+        if (1 < ntasks) {
+          libxs_predict_build_task(probe, 0, 2, 0.0, tid, ntasks);
+          libxs_barrier_wait(barrier); /* every task reads the verdict of one build */
+          built = probe->built;
+        }
+        else built = (EXIT_SUCCESS == libxs_predict_build(probe, 0, 2, 0.0)) ? 1 : 0;
+      }
+      if (0 != built) {
+        int x_pool = 0, y_pool = 0, g;
+        double* x = (double*)LIBXS_PREDICT_MALLOC(
+          (size_t)(s * w + a + model->nderiv) * sizeof(double), x_pool);
+        double* y = (double*)LIBXS_PREDICT_MALLOC(
+          (size_t)h * sizeof(double), y_pool);
+        libxs_predict_query_t qi;
+        int t, j, k = 0;
+        for (g = 0; g < npart; ++g) part[g] = 0;
+        LIBXS_MEMZERO(&qi);
+        libxs_predict_query(probe, &qi);
+        for (t = cut; t + h <= cut + nval && t + h <= nts; ++t) {
+          const int we = qi.window;
+          /* the scored windows are dealt across the tasks */
+          if (t >= we && tid == (k++) % ntasks && NULL != x && NULL != y) {
+            int si;
+            /* one series after the other, as the build lays out its windows */
+            for (si = 0; si < s; ++si) {
+              for (j = 0; j < we; ++j) {
+                x[si * we + j] = model->ts_buf[(size_t)(t - we + j) * s + si];
               }
-              if (0 < nsc) {
-                const double fs = err / ((double)nsc * h);
-                fold_err += fw * fs;
-                fold_wsum += fw;
-                if (NULL != persist) { /* a fold's errors weigh as its error does */
-                  int g;
-                  for (g = 0; g < LIBXS_PREDICT_PERSISTGRID; ++g) {
-                    persist[g] += fw * persist[LIBXS_PREDICT_PERSISTGRID + g] / ((double)nsc * h);
-                    persist[LIBXS_PREDICT_PERSISTGRID + g] = 0;
-                  }
+            }
+            /* sampled at the first forecast step, as the build samples them */
+            for (j = 0; j < a; ++j) {
+              x[we * s + j] = model->aux_buf[(size_t)t * a + j];
+            }
+            libxs_predict_eval(NULL, probe, x, y, NULL, 1);
+            for (j = 0; j < h; ++j) {
+              const double d = y[j]
+                - model->ts_buf[(size_t)(t + j) * s + model->target];
+              part[0] += internal_libxs_predict_loss(model, d);
+            }
+            if (NULL != persist) { /* the same forecasts drawn toward the last value */
+              const double last = model->ts_buf[(size_t)(t - 1) * s + model->target];
+              double cy = 0, ct = 0;
+              for (j = 0; j < h; ++j) {
+                const double truth = model->ts_buf[(size_t)(t + j) * s + model->target];
+                /* changes add up to the values, in which the last one cancels */
+                if (0 != cum) { cy += y[j]; ct += truth; }
+                for (g = 0; g < LIBXS_PREDICT_PERSISTGRID; ++g) {
+                  const double wg = (double)g / (LIBXS_PREDICT_PERSISTGRID - 1);
+                  const double d = (0 != cum) ? ((1.0 - wg) * cy - ct)
+                    : (y[j] + wg * (last - y[j]) - truth);
+                  part[2 + g] += internal_libxs_predict_loss(model, d);
                 }
               }
             }
+            part[1] += 1.0;
           }
-          LIBXS_PREDICT_FREE(y, y_pool);
-          LIBXS_PREDICT_FREE(x, x_pool);
-          LIBXS_PREDICT_FREE(step, step_pool);
-          libxs_predict_destroy(probe);
+        }
+        /* a buffer that could not be had fails the fold on every task */
+        if (NULL == x || NULL == y) part[1] = -1e30;
+        LIBXS_PREDICT_FREE(y, y_pool);
+        LIBXS_PREDICT_FREE(x, x_pool);
+      }
+      if (1 < ntasks) {
+        /* every task sums the partials in task order, and so agrees with the rest */
+        libxs_barrier_wait(barrier);
+        if (0 != built) {
+          int i, g;
+          for (g = 0; g < npart; ++g) own[g] = 0;
+          for (i = 0; i < ntasks; ++i) {
+            for (g = 0; g < npart; ++g) {
+              own[g] += shared->sync_partial[(size_t)i * npart + g];
+            }
+          }
+        }
+        libxs_barrier_wait(barrier); /* every task has read the partials */
+      }
+      if (0 != built && 0 < own[1]) {
+        const double nsc = own[1];
+        fold_err += fw * own[0] / (nsc * h);
+        fold_wsum += fw;
+        if (NULL != persist) { /* a fold's errors weigh as its error does */
+          int g;
+          for (g = 0; g < LIBXS_PREDICT_PERSISTGRID; ++g) {
+            persist[g] += fw * own[2 + g] / (nsc * h);
+          }
         }
       }
+      if (0 == tid) {
+        libxs_predict_destroy(probe);
+        if (1 < ntasks) shared->sync_probe = NULL;
+      }
+    }
+    if (0 == tid && 1 < ntasks) {
+      LIBXS_PREDICT_FREE(shared->sync_partial, shared->sync_partial_pool);
+      shared->sync_partial = NULL;
     }
     if (0 < fold_wsum) result = fold_err / fold_wsum;
   }
@@ -5139,7 +5201,8 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
 LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe(
   const libxs_predict_t* model, int w, int nfold, int decompose)
 {
-  return internal_libxs_predict_ts_window_probe_ex(model, w, nfold, decompose, NULL, 0);
+  return internal_libxs_predict_ts_window_probe_ex(NULL, NULL, model, w, nfold,
+    decompose, NULL, 0, 0, 1);
 }
 
 
@@ -5165,15 +5228,25 @@ LIBXS_API_INLINE int internal_libxs_predict_ts_persist_on(const libxs_predict_t*
  * Where the decomposition trial built this model on these folds already, its
  * errors are taken from there and nothing is built. A differenced model is
  * scored on its changes, which add up to the values it forecasts.
+ *
+ * Every task of the team enters, and each fold's probe is built by all of them
+ * with its windows dealt across the tasks. The builder alone used to build the
+ * folds while the rest of the team had returned, which was most of the build
+ * on a long series. A different team sums the errors in a different order,
+ * which can tip a near-tie, as in the mean/median trial.
  */
-LIBXS_API_INLINE void internal_libxs_predict_ts_persist_trial(libxs_predict_t* model)
+LIBXS_API_INLINE void internal_libxs_predict_ts_persist_trial(libxs_barrier_t* barrier,
+  libxs_predict_t* model, int tid, int ntasks)
 {
   /* the buffer holds the series differenced as built, of which one order is undone */
   const int cum = (0 < model->diff_order) ? model->diff_order : 0;
   if (0 != internal_libxs_predict_ts_persist_on(model) && 0 < model->window && 1 >= cum) {
-    const int reuse = (NULL != model->ts_cand_persist && 0 < model->ts_cand_won) ? 1 : 0;
+    /* the builder's verdict: the candidates' errors are freed by it below */
+    const int reuse = libxs_barrier_bcast(barrier, tid, 0,
+      (NULL != model->ts_cand_persist && 0 < model->ts_cand_won) ? 1 : 0);
     double own[2 * LIBXS_PREDICT_PERSISTGRID] = { 0 };
-    double* const err = (0 != reuse)
+    /* only the builder reads the candidates' errors, which it frees afterwards */
+    double* const err = (0 != reuse && 0 == tid)
       ? (model->ts_cand_persist + (size_t)(model->ts_cand_won - 1) * 2 * LIBXS_PREDICT_PERSISTGRID)
       : own;
     double score = 0;
@@ -5182,10 +5255,10 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_persist_trial(libxs_predict_t* m
         ? model->ens_wtrial : model->window;
       const char* const fe = getenv("LIBXS_PREDICT_WINDOW_FOLDS");
       const int nfold = (NULL != fe) ? LIBXS_MAX(atoi(fe), 1) : 3;
-      score = internal_libxs_predict_ts_window_probe_ex(
-        model, w - cum, nfold, model->decompose, err, cum);
+      score = internal_libxs_predict_ts_window_probe_ex(barrier, model,
+        model, w - cum, nfold, model->decompose, err, cum, tid, ntasks);
     }
-    if (1e30 > score) {
+    if (0 == tid && 1e30 > score) {
       int g, best = 0;
       for (g = 1; g < LIBXS_PREDICT_PERSISTGRID; ++g) if (err[g] < err[best]) best = g;
       /* a gain the folds cannot tell from noise leaves the forecast as it is */
@@ -5193,8 +5266,10 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_persist_trial(libxs_predict_t* m
       model->ts_persist = (double)best / (LIBXS_PREDICT_PERSISTGRID - 1);
     }
   }
-  free(model->ts_cand_persist);
-  model->ts_cand_persist = NULL;
+  if (0 == tid) {
+    free(model->ts_cand_persist);
+    model->ts_cand_persist = NULL;
+  }
 }
 
 
@@ -6721,7 +6796,7 @@ LIBXS_API int libxs_predict_build(libxs_predict_t* model,
   }
   if (EXIT_SUCCESS == result) {
     internal_libxs_predict_ens_build(NULL, model, nclusters, order, quality, 0, 1);
-    internal_libxs_predict_ts_persist_trial(model);
+    internal_libxs_predict_ts_persist_trial(NULL, model, 0, 1);
   }
   return result;
 }
@@ -6795,7 +6870,7 @@ LIBXS_API int libxs_predict_build_task(libxs_predict_t* model,
   }
   if (EXIT_SUCCESS == result) {
     internal_libxs_predict_ens_build(team, model, nclusters, order, quality, tid, ntasks);
-    if (0 == tid) internal_libxs_predict_ts_persist_trial(model);
+    internal_libxs_predict_ts_persist_trial(team, model, tid, ntasks);
   }
   return result;
 }

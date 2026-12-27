@@ -440,9 +440,9 @@ LIBXS_API_INLINE void internal_libxs_predict_decompose_score(
       if (0 != internal_libxs_predict_cand_ok(model, c)) {
         /* in its own slot: the weights of the winner then need no build of their own */
         total[c] = internal_libxs_predict_ts_window_probe_ex(
-          model, wtrial, nfold, internal_libxs_predict_cand_mode(c),
+          NULL, NULL, model, wtrial, nfold, internal_libxs_predict_cand_mode(c),
           (NULL != model->ts_cand_persist) ? (model->ts_cand_persist
-            + (size_t)c * 2 * LIBXS_PREDICT_PERSISTGRID) : NULL, 0);
+            + (size_t)c * 2 * LIBXS_PREDICT_PERSISTGRID) : NULL, 0, 0, 1);
       }
     }
   }
