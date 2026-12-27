@@ -835,4 +835,5 @@ All are read at build and default to the behavior without them.
 | `LIBXS_PREDICT_LOSS`            | Overrides `libxs_predict_set_loss` at build (same values). |
 | `LIBXS_PREDICT_RF_FRONTIER`     | N > 0 builds each forest tree in up to N (at most 64) frontier parts; the trees are the same. Off by default. |
 | `LIBXS_PREDICT_RF_RANDOM`       | Split kind of a regression forest: 1 cuts at random points (extremely randomized trees), 0 at the best point; unset, it is scored per output at build. |
+| `LIBXS_PREDICT_RF_SEED`         | Seed of the forest's bootstraps, split trials and held-back rows (default 1013). Other seeds draw other forests of the same kind, to measure how much a result owes to the draw. |
 | `LIBXS_PREDICT_RF_RATE`         | Shrinkage of the forest's boosted corrections (default 0.1, applied to regression outputs). Setting it also enables corrections for classification outputs; 0 or less disables them. |

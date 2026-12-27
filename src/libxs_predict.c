@@ -450,6 +450,8 @@ typedef struct internal_libxs_predict_rf_grow_t {
   int output_idx, label_off, regress, nclass;
   /** The tree grown, and non-zero where its splits take a random point. */
   int tree, random;
+  /** Added to every node's seed: zero for the default forest seed. */
+  size_t seed;
 } internal_libxs_predict_rf_grow_t;
 
 typedef struct internal_libxs_predict_rf_tree_t {
@@ -536,6 +538,9 @@ typedef struct internal_libxs_predict_rf_t {
   /** Per-output split kind, chosen at build (non-zero: a random point). Not
    *  serialized: the stored nodes hold their thresholds whichever way. */
   int* random;
+  /** Seed of the bootstraps, the split trials and the held-back rows (build
+   *  only, not serialized): LIBXS_PREDICT_RF_SEED unless the environment says. */
+  size_t seed;
   /**
    * What native RF confidence is worth as the probability that the final hybrid
    * class is right: noutputs * LIBXS_PREDICT_RF_CALIB bins, cross-fitted at

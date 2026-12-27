@@ -83,6 +83,9 @@
 #if !defined(LIBXS_PREDICT_RF_SEED)
 #  define LIBXS_PREDICT_RF_SEED 1013
 #endif
+/* odd multipliers that spread a seed's offset from the default over draws */
+#define INTERNAL_LIBXS_PREDICT_RF_BOOTMIX 0x9E3779B9u
+#define INTERNAL_LIBXS_PREDICT_RF_NODEMIX 0x85EBCA6Bu
 /* smallest parent worth splitting; a finer one buys capacity, and costs it */
 #if !defined(LIBXS_PREDICT_RF_MINLEAF)
 #  define LIBXS_PREDICT_RF_MINLEAF 3
@@ -746,7 +749,8 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_part(
         &split, &split_bin,
         /* random points differ by tree, and a best split stays as it was */
         (size_t)si * 2654435761u + (size_t)nc
-          + ((0 != g->random) ? (size_t)g->tree * 0x51ED27u : 0), output_idx,
+          + ((0 != g->random) ? (size_t)g->tree * 0x51ED27u : 0) + g->seed,
+        output_idx,
         label_off, regress, leaf_floor, nclass, g->values_scratch,
         g->index_scratch, g->random))
     {
@@ -959,14 +963,23 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_tree_parts(
 }
 
 
+/** The forest's seed: LIBXS_PREDICT_RF_SEED in the environment, else compiled. */
+LIBXS_API_INLINE size_t internal_libxs_predict_rf_seed(void)
+{
+  const char* const env = getenv("LIBXS_PREDICT_RF_SEED");
+  return (NULL != env && '\0' != *env) ? (size_t)strtoul(env, NULL, 10)
+    : (size_t)LIBXS_PREDICT_RF_SEED;
+}
+
+
 /** Calibration fold of one row, or -1 where the row fits corrections. */
 LIBXS_API_INLINE int internal_libxs_predict_rf_calib_fold(
-  int row, int p, size_t hold_inv)
+  int row, int p, size_t hold_inv, size_t seed)
 {
   int result = -1;
   if (0 < hold_inv && 0 <= row && row < p) {
     const size_t h = LIBXS_UNSHUFFLE_INDEX((size_t)row, (size_t)p,
-      hold_inv, LIBXS_PREDICT_RF_SEED);
+      hold_inv, seed);
     if (h < (size_t)(p / LIBXS_PREDICT_RF_HOLD) && 0 != (h & 1)) {
       result = (int)((h / 2) % LIBXS_PREDICT_RF_CALIB_FOLDS);
     }
@@ -996,7 +1009,8 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_boot_draw(
   const internal_libxs_predict_rf_t* rf, size_t i, size_t boot_n,
   size_t coprime, size_t tree, int p)
 {
-  int result = internal_libxs_predict_rf_draw(i, boot_n, coprime, tree * 7 + 13,
+  int result = internal_libxs_predict_rf_draw(i, boot_n, coprime, tree * 7 + 13
+      + (rf->seed - LIBXS_PREDICT_RF_SEED) * INTERNAL_LIBXS_PREDICT_RF_BOOTMIX,
     internal_libxs_predict_rf_nunits(rf, p));
   if (NULL != rf->unit_end) {
     const int unit = result;
@@ -1092,6 +1106,7 @@ LIBXS_API_INLINE double internal_libxs_predict_rf_score(libxs_barrier_t* barrier
 {
   const internal_libxs_predict_entry_t* const entries = model->entries;
   const int* const input_rep = model->input_rep;
+  const size_t seed = internal_libxs_predict_rf_seed() - LIBXS_PREDICT_RF_SEED;
   const int nt = LIBXS_PREDICT_RF_PROBE;
   /* the probe holds every one of its trees at once, so it is bounded by the
    * same budget divided among them rather than by one of its own */
@@ -1143,7 +1158,8 @@ LIBXS_API_INLINE double internal_libxs_predict_rf_score(libxs_barrier_t* barrier
       }
       for (i = 0; i < ntrain; ++i) {
         bootstrap[i] = internal_libxs_predict_rf_draw((size_t)i, boot_n,
-          boot_coprime, (size_t)t * 7 + 13, ntrain);
+          boot_coprime, (size_t)t * 7 + 13
+            + seed * INTERNAL_LIBXS_PREDICT_RF_BOOTMIX, ntrain);
       }
       /* the probe splits exactly: it runs before the bins are filled, and it
        * ranks depths against each other rather than reporting an error */
@@ -1155,6 +1171,7 @@ LIBXS_API_INLINE double internal_libxs_predict_rf_score(libxs_barrier_t* barrier
         g.nfeatsub = (0 != g.random) ? m : internal_libxs_predict_rf_nfeatsub(m, regress);
         g.max_depth = max_depth; g.min_leaf = min_leaf; g.leaf_floor = min_leaf;
         g.output_idx = output_idx; g.label_off = label_off; g.tree = t;
+        g.seed = seed * INTERNAL_LIBXS_PREDICT_RF_NODEMIX;
         g.regress = regress; g.nclass = nclass;
         nn[t] = internal_libxs_predict_rf_build_tree(&g, bootstrap, ntrain,
           nodes + (size_t)t * max_nodes, max_nodes);
@@ -1371,6 +1388,7 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_build(libxs_predict_t* model)
     rf->nclass = (int*)malloc((size_t)n * sizeof(int));
     rf->depth = (int*)malloc((size_t)n * sizeof(int));
     rf->random = (int*)calloc((size_t)n, sizeof(int));
+    rf->seed = internal_libxs_predict_rf_seed();
     rf->ntrees = ntrees;
     rf->noutputs = n;
     if (NULL != rf->trees && NULL != rf->label_offset && NULL != rf->depth
@@ -1474,11 +1492,11 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_build(libxs_predict_t* model)
         for (ci = 0; ci < ncalib; ci += step) {
           const int h = ci * 2 + 1;
           row = (int)LIBXS_SHUFFLE_INDEX((size_t)h, (size_t)p,
-            hold_coprime, LIBXS_PREDICT_RF_SEED);
+            hold_coprime, rf->seed);
           /* an input's fold is its first entry's, and goes to every entry of it */
           if (NULL == rep || row == rep[row]) {
             rf->calib_fold[row] = (unsigned char)(1
-              + internal_libxs_predict_rf_calib_fold(row, p, hold_inv));
+              + internal_libxs_predict_rf_calib_fold(row, p, hold_inv, rf->seed));
           }
         }
         if (NULL != rep) {
@@ -1706,6 +1724,7 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_grow_init(
   g->leaf_floor = leaf_floor; g->output_idx = output;
   g->label_off = rf->label_offset[output]; g->regress = rf->regress[output];
   g->tree = 0;
+  g->seed = (rf->seed - LIBXS_PREDICT_RF_SEED) * INTERNAL_LIBXS_PREDICT_RF_NODEMIX;
   g->nclass = rf->nclass[output];
 }
 
@@ -2294,7 +2313,7 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_boost(libxs_predict_t* model)
         memset(hold, 0, (size_t)p);
         for (h = 0; h < p / LIBXS_PREDICT_RF_HOLD; ++h) {
           hold[(int)LIBXS_SHUFFLE_INDEX((size_t)h, (size_t)p, hold_coprime,
-            LIBXS_PREDICT_RF_SEED)] = (unsigned char)(1 + (h & 1));
+            rf->seed)] = (unsigned char)(1 + (h & 1));
         }
         if (NULL != rep) {
           for (h = 0; h < p; ++h) hold[h] = hold[rep[h]];
