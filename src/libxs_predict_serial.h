@@ -244,7 +244,9 @@ LIBXS_API_INLINE size_t internal_libxs_predict_rf_tree_write(unsigned char* dst,
   int k, nleaf = 0;
   for (k = 0; k < tree->nnodes; ++k) {
     const internal_libxs_predict_rf_node_t* const nd = tree->nodes + k;
-    WRITE_U16(nd->feature);
+    /* a split that sends absent inputs left says so in its feature (version 3) */
+    WRITE_U16((UINT16_MAX != nd->feature && 0 != nd->miss)
+      ? (uint16_t)(nd->feature | INTERNAL_LIBXS_PREDICT_RF_MISSLEFT) : nd->feature);
     WRITE_U8(nd->label);
     /* a split's jump, which a leaf has not (int32 as stored) */
     if (UINT16_MAX != nd->feature) WRITE_U32((int32_t)nd->data.right);
@@ -1235,7 +1237,8 @@ LIBXS_API_INLINE int internal_libxs_predict_hknn_cluster_read(const unsigned cha
  * the next node and its right child the jump away.
  */
 LIBXS_API_INLINE int internal_libxs_predict_rf_tree_read(const unsigned char** src,
-  const unsigned char* end, int ninp, int nn, internal_libxs_predict_rf_tree_t* tree)
+  const unsigned char* end, int ninp, int nn, int flagged,
+  internal_libxs_predict_rf_tree_t* tree)
 {
   int result = internal_libxs_predict_avail(*src, end, (size_t)nn, 3);
   int scratch_pool = 0, nleaf = 0, k;
@@ -1255,6 +1258,14 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_tree_read(const unsigned char** s
     uint8_t lab = 0;
     result = internal_libxs_predict_read(src, end, &f, 2);
     if (EXIT_SUCCESS == result) result = internal_libxs_predict_read(src, end, &lab, 1);
+    /* the flag is an index out of range that its bit brings into range */
+    nd->miss = 0;
+    if (0 != flagged && UINT16_MAX != f && ninp <= f
+      && ninp > (f & ~INTERNAL_LIBXS_PREDICT_RF_MISSLEFT))
+    {
+      f = (uint16_t)(f & ~INTERNAL_LIBXS_PREDICT_RF_MISSLEFT);
+      nd->miss = 1;
+    }
     nd->feature = f;
     nd->label = lab;
     nd->value = 0;
@@ -1968,6 +1979,7 @@ LIBXS_API_INLINE int internal_libxs_predict_load_rf_tree_v1(
       }
       if (EXIT_SUCCESS == result) {
         nodes[k].feature = (int)feature;
+        nodes[k].miss_left = 0;
         nodes[k].left = (int)left;
         nodes[k].right = (int)right;
         nodes[k].label = (int)label;
@@ -2416,7 +2428,7 @@ LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
                 if (INT_MAX < nn) ok = EXIT_FAILURE;
                 if (EXIT_SUCCESS == ok) {
                   ok = internal_libxs_predict_rf_tree_read(&src, end, (int)ninp,
-                    (int)nn, &rf->trees[ti]);
+                    (int)nn, 2 < version, &rf->trees[ti]);
                 }
                 if (EXIT_SUCCESS == ok && 0 != hasincr) {
                   const int nk = (int)nn * rf->nclass[ti / (int)rf_ntrees];

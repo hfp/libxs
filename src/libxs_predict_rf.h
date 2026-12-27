@@ -83,6 +83,12 @@
 #if !defined(LIBXS_PREDICT_RF_SEED)
 #  define LIBXS_PREDICT_RF_SEED 1013
 #endif
+/**
+ * Most inputs a corpus may have for its splits to learn the side an absent input
+ * goes: beyond it, the serialized flag (INTERNAL_LIBXS_PREDICT_RF_MISSLEFT) could
+ * not be told from an index, and absent inputs go right as they always did.
+ */
+#define LIBXS_PREDICT_RF_MISSMAX 0x8000
 /* odd multipliers that spread a seed's offset from the default over draws */
 #define INTERNAL_LIBXS_PREDICT_RF_BOOTMIX 0x9E3779B9u
 #define INTERNAL_LIBXS_PREDICT_RF_NODEMIX 0x85EBCA6Bu
@@ -231,6 +237,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_sort(
     ord = (int*)LIBXS_PREDICT_MALLOC((size_t)nsub * sizeof(int), ord_pool);
   }
   node->feature = -1;
+  node->miss_left = 0;
   node->label = -1;
   if (NULL != keys && NULL != ord) {
     /**
@@ -247,18 +254,26 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_sort(
     for (trial = 0; trial < nfeatsub; ++trial) {
       const int f = (int)(LIBXS_SHUFFLE_INDEX(
         (size_t)trial, (size_t)nfeat, feat_coprime, seed) % (size_t)nfeat);
-      int nleft, nright;
+      int nleft, nright, nmiss = 0, both;
       for (i = 0; i < nsub; ++i) {
-        keys[i] = entries[subset[i]].inputs[f];
+        const double v = entries[subset[i]].inputs[f];
+        /* an absent value sorts last, where a cut below it sends it right */
+        if (0 != LIBXS_NOTNAN(v)) keys[i] = v;
+        else { keys[i] = HUGE_VAL; ++nmiss; }
         ord[i] = i;
       }
       libxs_sort(ord, nsub, sizeof(*ord), libxs_cmp_f64_idx, keys);
+      /* absent values are also scored on the left of every cut between two
+       * present ones, which the split then records (miss_left) */
+      both = (0 < nmiss && LIBXS_PREDICT_RF_MISSMAX >= nfeat) ? 1 : 0;
       if (0 != regress) {
-        double sum_l = 0, sqr_l = 0, sum_t = 0, sqr_t = 0;
+        double sum_l = 0, sqr_l = 0, sum_t = 0, sqr_t = 0, sum_m = 0, sqr_m = 0;
         for (i = 0; i < nsub; ++i) {
-          const double d = entries[subset[ord[i]]].outputs[output_idx] - mu;
+          const internal_libxs_predict_entry_t* const e = &entries[subset[ord[i]]];
+          const double d = e->outputs[output_idx] - mu;
           sum_t += d;
           sqr_t += d * d;
+          if (0 == LIBXS_NOTNAN(e->inputs[f])) { sum_m += d; sqr_m += d * d; }
         }
         nright = nsub; nleft = 0;
         for (i = 0; i < nsub - 1; ++i) {
@@ -270,33 +285,51 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_sort(
            *  floor is otherwise only a reason not to split a parent, so a parent
            *  just above it splits off a single entry and the tree grows a leaf per
            *  entry. Honouring it on both sides is what makes 2*nsub/min_leaf the
-           *  bound the caller sizes the node budget from.
+           *  bound the caller sizes the node budget from. The right side is the
+           *  total less the left rather than a second running sum: subtracting
+           *  each element in turn would accumulate the cancellation of every
+           *  step, and the right side ends near zero.
            */
-          if (nleft < min_leaf || nright < min_leaf) continue;
-          /** The right side is the total less the left rather than a second
-           *  running sum: subtracting each element in turn would accumulate the
-           *  cancellation of every step, and the right side ends near zero. */
-          { const double sum_r = sum_t - sum_l;
+          if (nleft >= min_leaf && nright >= min_leaf) {
+            const double sum_r = sum_t - sum_l;
             const double sqr_r = sqr_t - sqr_l;
             const double sse = (sqr_l - sum_l * sum_l / nleft)
               + (sqr_r - sum_r * sum_r / nright);
             if (0 > best_score || sse < best_score) {
               best_score = sse;
               node->feature = f;
+              node->miss_left = 0;
+              node->threshold = 0.5 * (keys[ord[i]] + keys[ord[i + 1]]);
+            }
+          }
+          if (0 != both && HUGE_VAL > keys[ord[i + 1]]
+            && nleft + nmiss >= min_leaf && nright - nmiss >= min_leaf)
+          {
+            const int nl = nleft + nmiss, nr = nright - nmiss;
+            const double sl = sum_l + sum_m, ql = sqr_l + sqr_m;
+            const double sr = sum_t - sl, qr = sqr_t - ql;
+            const double sse = (ql - sl * sl / nl) + (qr - sr * sr / nr);
+            if (0 > best_score || sse < best_score) {
+              best_score = sse;
+              node->feature = f;
+              node->miss_left = 1;
               node->threshold = 0.5 * (keys[ord[i]] + keys[ord[i + 1]]);
             }
           }
         }
       }
       else {
-        int left_counts[128], right_counts[128];
+        int left_counts[128], right_counts[128], miss_counts[128];
         int k;
         memset(right_counts, 0, (size_t)ncls * sizeof(int));
+        memset(miss_counts, 0, (size_t)ncls * sizeof(int));
         nright = nsub; nleft = 0;
         for (i = 0; i < nsub; ++i) {
-          int lab = (LIBXS_ROUNDX(int, entries[subset[ord[i]]].outputs[output_idx]) + label_off) & 127;
+          const internal_libxs_predict_entry_t* const e = &entries[subset[ord[i]]];
+          int lab = (LIBXS_ROUNDX(int, e->outputs[output_idx]) + label_off) & 127;
           if (lab >= ncls) lab = ncls - 1;
           ++right_counts[lab];
+          if (0 == LIBXS_NOTNAN(e->inputs[f])) ++miss_counts[lab];
         }
         memset(left_counts, 0, (size_t)ncls * sizeof(int));
         for (i = 0; i < nsub - 1; ++i) {
@@ -305,8 +338,8 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_sort(
           ++left_counts[label]; ++nleft;
           --right_counts[label]; --nright;
           if (keys[ord[i]] == keys[ord[i + 1]]) continue;
-          if (nleft < min_leaf || nright < min_leaf) continue;
-          { double gini_l = 1.0, gini_r = 1.0, gini;
+          if (nleft >= min_leaf && nright >= min_leaf) {
+            double gini_l = 1.0, gini_r = 1.0, gini;
             for (k = 0; k < ncls; ++k) {
               if (left_counts[k] > 0) {
                 double p = (double)left_counts[k] / nleft;
@@ -321,6 +354,32 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_sort(
             if (0 > best_score || gini < best_score) {
               best_score = gini;
               node->feature = f;
+              node->miss_left = 0;
+              node->threshold = 0.5 * (keys[ord[i]] + keys[ord[i + 1]]);
+            }
+          }
+          if (0 != both && HUGE_VAL > keys[ord[i + 1]]
+            && nleft + nmiss >= min_leaf && nright - nmiss >= min_leaf)
+          {
+            const int nl = nleft + nmiss, nr = nright - nmiss;
+            double gini_l = 1.0, gini_r = 1.0, gini;
+            for (k = 0; k < ncls; ++k) {
+              const int cl = left_counts[k] + miss_counts[k];
+              const int cr = right_counts[k] - miss_counts[k];
+              if (cl > 0) {
+                const double p = (double)cl / nl;
+                gini_l -= p * p;
+              }
+              if (cr > 0) {
+                const double p = (double)cr / nr;
+                gini_r -= p * p;
+              }
+            }
+            gini = ((double)nl * gini_l + (double)nr * gini_r) / nsub;
+            if (0 > best_score || gini < best_score) {
+              best_score = gini;
+              node->feature = f;
+              node->miss_left = 1;
               node->threshold = 0.5 * (keys[ord[i]] + keys[ord[i + 1]]);
             }
           }
@@ -369,7 +428,9 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
   /** Count, sum and sum of squares per bin for a quantity, a count per class for
    *  a label: one array serves both read-outs at two widths. */
   const int width = (0 != regress) ? 3 : ncls;
-  const size_t per = (size_t)nbins * width;
+  /* a slot past the last bin for absent values (see the binning) */
+  const size_t per = (size_t)(nbins + 1) * width;
+  const int both_ok = (LIBXS_PREDICT_RF_MISSMAX >= nfeat) ? 1 : 0;
   const size_t feat_coprime = libxs_coprime2((size_t)nfeat);
   double best_score = -1.0, mu = 0;
   int nfused = (int)(LIBXS_PREDICT_RF_HISTMAX / (per * sizeof(double)));
@@ -388,6 +449,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
       (size_t)nfeatsub * sizeof(int), fsel_pool);
   }
   node->feature = -1;
+  node->miss_left = 0;
   node->label = -1;
   if (NULL != acc && NULL != fsel) {
     /* the same draw the sorted search makes, so the two paths differ in the
@@ -410,7 +472,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
           const double d = entries[row].outputs[output_idx] - mu;
           for (j = 0; j < nf; ++j) {
             double* const h = acc
-              + ((size_t)j * nbins + bin[fsel[base + j]]) * width;
+              + ((size_t)j * (nbins + 1) + bin[fsel[base + j]]) * width;
             h[0] += 1.0;
             h[1] += d;
             h[2] += d * d;
@@ -421,7 +483,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
             entries[row].outputs[output_idx]) + label_off) & 127);
           if (lab >= ncls) lab = ncls - 1;
           for (j = 0; j < nf; ++j) {
-            acc[((size_t)j * nbins + bin[fsel[base + j]]) * width + lab] += 1.0;
+            acc[((size_t)j * (nbins + 1) + bin[fsel[base + j]]) * width + lab] += 1.0;
           }
         }
       }
@@ -430,30 +492,51 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
         const double* const edge = bin_edge
           + (size_t)fsel[base + j] * (nbins + 1);
         if (0 != regress) {
+          const double* const hm = hist + (size_t)nbins * width;
           double tot_n = 0, tot_s = 0, tot_q = 0, nl = 0, sl = 0, ql = 0;
-          for (b = 0; b < nbins; ++b) {
+          int last;
+          for (b = 0; b <= nbins; ++b) {
             const double* const h = hist + (size_t)b * width;
             tot_n += h[0];
             tot_s += h[1];
             tot_q += h[2];
           }
-          for (b = 0; b < nbins - 1; ++b) {
+          /* with absent values, the last bin can cut them off from the rest */
+          last = (0 < hm[0]) ? nbins : (nbins - 1);
+          for (b = 0; b < last; ++b) {
             const double* const h = hist + (size_t)b * width;
             /* an empty bin would score the partition its predecessor scored */
             if (0 >= h[0]) continue;
             nl += h[0];
             sl += h[1];
             ql += h[2];
+            /** The right side is the total less the left, as in the sorted
+             *  search: a second running sum ends near zero and collects the
+             *  cancellation of every step it took to get there. */
             { const double nr = tot_n - nl;
-              if (nl < min_leaf || nr < min_leaf) continue;
-              /** The right side is the total less the left, as in the sorted
-               *  search: a second running sum ends near zero and collects the
-               *  cancellation of every step it took to get there. */
-              { const double sr = tot_s - sl, qr = tot_q - ql;
+              if (nl >= min_leaf && nr >= min_leaf) {
+                const double sr = tot_s - sl, qr = tot_q - ql;
                 const double sse = (ql - sl * sl / nl) + (qr - sr * sr / nr);
                 if (0 > best_score || sse < best_score) {
                   best_score = sse;
                   node->feature = fsel[base + j];
+                  node->miss_left = 0;
+                  /* past the top edge, every present value goes left */
+                  node->threshold = (b + 1 < nbins) ? edge[b + 1] : HUGE_VAL;
+                  *bin_out = b;
+                }
+              }
+            }
+            if (0 != both_ok && 0 < hm[0] && b + 1 < nbins) {
+              const double nl2 = nl + hm[0], nr2 = tot_n - nl2;
+              if (nl2 >= min_leaf && nr2 >= min_leaf && 0 < nr2) {
+                const double sl2 = sl + hm[1], ql2 = ql + hm[2];
+                const double sr = tot_s - sl2, qr = tot_q - ql2;
+                const double sse = (ql2 - sl2 * sl2 / nl2) + (qr - sr * sr / nr2);
+                if (0 > best_score || sse < best_score) {
+                  best_score = sse;
+                  node->feature = fsel[base + j];
+                  node->miss_left = 1;
                   node->threshold = edge[b + 1];
                   *bin_out = b;
                 }
@@ -462,18 +545,22 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
           }
         }
         else {
+          const double* const hm = hist + (size_t)nbins * width;
           double tot[128], cl[128];
-          double tot_n = 0, nl = 0;
+          double tot_n = 0, nl = 0, nm = 0;
+          int last;
           for (k = 0; k < ncls; ++k) {
             tot[k] = 0;
             cl[k] = 0;
           }
-          for (b = 0; b < nbins; ++b) {
+          for (b = 0; b <= nbins; ++b) {
             const double* const h = hist + (size_t)b * width;
             for (k = 0; k < ncls; ++k) tot[k] += h[k];
           }
-          for (k = 0; k < ncls; ++k) tot_n += tot[k];
-          for (b = 0; b < nbins - 1; ++b) {
+          for (k = 0; k < ncls; ++k) { tot_n += tot[k]; nm += hm[k]; }
+          /* with absent values, the last bin can cut them off from the rest */
+          last = (0 < nm) ? nbins : (nbins - 1);
+          for (b = 0; b < last; ++b) {
             const double* const h = hist + (size_t)b * width;
             double nb = 0;
             for (k = 0; k < ncls; ++k) {
@@ -483,8 +570,8 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
             if (0 >= nb) continue;
             nl += nb;
             { const double nr = tot_n - nl;
-              if (nl < min_leaf || nr < min_leaf) continue;
-              { double gini_l = 1.0, gini_r = 1.0, gini;
+              if (nl >= min_leaf && nr >= min_leaf) {
+                double gini_l = 1.0, gini_r = 1.0, gini;
                 for (k = 0; k < ncls; ++k) {
                   const double cr = tot[k] - cl[k];
                   if (0 < cl[k]) {
@@ -500,6 +587,33 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
                 if (0 > best_score || gini < best_score) {
                   best_score = gini;
                   node->feature = fsel[base + j];
+                  node->miss_left = 0;
+                  /* past the top edge, every present value goes left */
+                  node->threshold = (b + 1 < nbins) ? edge[b + 1] : HUGE_VAL;
+                  *bin_out = b;
+                }
+              }
+            }
+            if (0 != both_ok && 0 < nm && b + 1 < nbins) {
+              const double nl2 = nl + nm, nr2 = tot_n - nl2;
+              if (nl2 >= min_leaf && nr2 >= min_leaf && 0 < nr2) {
+                double gini_l = 1.0, gini_r = 1.0, gini;
+                for (k = 0; k < ncls; ++k) {
+                  const double cl2 = cl[k] + hm[k], cr = tot[k] - cl2;
+                  if (0 < cl2) {
+                    const double q = cl2 / nl2;
+                    gini_l -= q * q;
+                  }
+                  if (0 < cr) {
+                    const double q = cr / nr2;
+                    gini_r -= q * q;
+                  }
+                }
+                gini = (nl2 * gini_l + nr2 * gini_r) / nsub;
+                if (0 > best_score || gini < best_score) {
+                  best_score = gini;
+                  node->feature = fsel[base + j];
+                  node->miss_left = 1;
                   node->threshold = edge[b + 1];
                   *bin_out = b;
                 }
@@ -535,14 +649,15 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_random(
   double best = -1.0, mu = 0;
   int trial, i;
   node->feature = -1;
+  node->miss_left = 0;
   node->label = -1;
   for (i = 0; i < nsub; ++i) mu += entries[subset[i]].outputs[output_idx];
   if (0 < nsub) mu /= nsub;
   for (trial = 0; trial < nfeatsub; ++trial) {
     const int f = (int)(LIBXS_SHUFFLE_INDEX(
       (size_t)trial, (size_t)nfeat, feat_coprime, seed) % (size_t)nfeat);
-    double lo = entries[subset[0]].inputs[f], hi = lo;
-    for (i = 1; i < nsub; ++i) {
+    double lo = HUGE_VAL, hi = -HUGE_VAL;
+    for (i = 0; i < nsub; ++i) { /* an absent value fails both */
       const double v = entries[subset[i]].inputs[f];
       if (v < lo) lo = v;
       if (v > hi) hi = v;
@@ -551,8 +666,8 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_random(
       /* a uniform point inside the node's range of this input (splitmix64) */
       unsigned long long h = (unsigned long long)seed * 0x9E3779B97F4A7C15ULL
         + (unsigned long long)(trial + 1) * 0xBF58476D1CE4E5B9ULL;
-      double t, sl = 0, ql = 0, sr = 0, qr = 0;
-      int nl = 0, nr = 0;
+      double t, sl = 0, ql = 0, sr = 0, qr = 0, sm = 0, qm = 0;
+      int nl = 0, nr = 0, nm = 0;
       h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9ULL;
       h = (h ^ (h >> 27)) * 0x94D049BB133111EBULL;
       h ^= h >> 31;
@@ -562,13 +677,31 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_random(
         const internal_libxs_predict_entry_t* const e = &entries[subset[i]];
         const double d = e->outputs[output_idx] - mu;
         if (e->inputs[f] <= t) { sl += d; ql += d * d; ++nl; }
-        else { sr += d; qr += d * d; ++nr; }
+        else {
+          sr += d; qr += d * d; ++nr;
+          if (0 == LIBXS_NOTNAN(e->inputs[f])) { sm += d; qm += d * d; ++nm; }
+        }
       }
       if (nl >= min_leaf && nr >= min_leaf) {
         const double sse = (ql - sl * sl / nl) + (qr - sr * sr / nr);
         if (0 > best || sse < best) {
           best = sse;
           node->feature = f;
+          node->miss_left = 0;
+          node->threshold = t;
+        }
+      }
+      /* the absent values on the left of the same point instead */
+      if (0 < nm && LIBXS_PREDICT_RF_MISSMAX >= nfeat
+        && nl + nm >= min_leaf && nr - nm >= min_leaf && 0 < nr - nm)
+      {
+        const double sl2 = sl + sm, ql2 = ql + qm, sr2 = sr - sm, qr2 = qr - qm;
+        const double sse = (ql2 - sl2 * sl2 / (nl + nm))
+          + (qr2 - sr2 * sr2 / (nr - nm));
+        if (0 > best || sse < best) {
+          best = sse;
+          node->feature = f;
+          node->miss_left = 1;
           node->threshold = t;
         }
       }
@@ -694,6 +827,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_part(
   stack[0] = *unit;
   stack[0].node = nnodes++;
   nodes[0].feature = -1;
+  nodes[0].miss_left = 0;
   nodes[0].left = -1;
   nodes[0].right = -1;
   nodes[0].label = 0;
@@ -761,6 +895,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_part(
       int i, nleft = 0, nright = 0, part_pool = 0;
       int* part = g->index_scratch;
       nodes[ni].feature = split.feature;
+      nodes[ni].miss_left = split.miss_left;
       nodes[ni].threshold = split.threshold;
       if (NULL == part) {
         part = (int*)LIBXS_PREDICT_MALLOC((size_t)nc * sizeof(int), part_pool);
@@ -774,8 +909,12 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_part(
       for (i = 0; i < nc; ++i) {
         const int row = sub[i];
         if ((0 <= split_bin)
-          ? (bins[(size_t)row * stride + split.feature] <= split_bin)
-          : (entries[row].inputs[split.feature] <= split.threshold))
+          ? (bins[(size_t)row * stride + split.feature] <= split_bin
+            || (0 != split.miss_left
+              && nbins == bins[(size_t)row * stride + split.feature]))
+          : (entries[row].inputs[split.feature] <= split.threshold
+            || (0 != split.miss_left
+              && 0 == LIBXS_NOTNAN(entries[row].inputs[split.feature]))))
         {
           sub[nleft++] = row;
         }
@@ -799,6 +938,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_part(
         if (0 == k) nodes[ni].left = nnodes;
         else nodes[ni].right = nnodes;
         nodes[nnodes].feature = -1;
+        nodes[nnodes].miss_left = 0;
         nodes[nnodes].left = -1;
         nodes[nnodes].right = -1;
         nodes[nnodes].label = best_label;
@@ -1197,7 +1337,8 @@ LIBXS_API_INLINE double internal_libxs_predict_rf_score(libxs_barrier_t* barrier
         int ni = 0;
         if (0 >= nn[t]) continue;
         while (ni >= 0 && ni < nn[t] && tn[ni].feature >= 0) {
-          ni = (inputs[tn[ni].feature] <= tn[ni].threshold)
+          ni = (inputs[tn[ni].feature] <= tn[ni].threshold
+            || (0 != tn[ni].miss_left && 0 == LIBXS_NOTNAN(inputs[tn[ni].feature])))
             ? tn[ni].left : tn[ni].right;
         }
         if (ni >= 0 && ni < nn[t]) {
@@ -1261,7 +1402,8 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_edges(libxs_predict_t* model)
   const int p = model->nentries;
   const int m = model->ninputs;
   if (NULL != rf && LIBXS_PREDICT_RF_BINROWS <= p && 0 < m) {
-    const int nb = LIBXS_PREDICT_RF_NBINS;
+    /* a corpus with absent inputs gives up one bin to hold them (a byte each) */
+    const int nb = LIBXS_PREDICT_RF_NBINS - ((0 != model->has_missing) ? 1 : 0);
     const int stride = m + model->noutputs;
     int bins_pool = 0, edge_pool = 0;
     unsigned char* const bins = (unsigned char*)LIBXS_PREDICT_MALLOC(
@@ -1333,10 +1475,11 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_bins_tasks(
         const double* const edge = rf->bin_edge + (size_t)j * (nb + 1);
         const double v = inputs[j];
         int lo = 0, hi = nb - 1;
-        /** A value that is not a number is not ordered against the edges, and
-         *  the raw comparison the tree re-forms the partition with sends it
-         *  right. The last bin is where the histogram says the same thing. */
-        if (0 == LIBXS_NOTNAN(v)) lo = nb - 1;
+        /** A value that is not a number is not ordered against the edges. It
+         *  takes the bin past the last, which only a corpus with absent inputs
+         *  has (see internal_libxs_predict_rf_edges), so a split can score it
+         *  on either side. */
+        if (0 == LIBXS_NOTNAN(v)) lo = nb;
         else while (lo < hi) { /* first bin whose upper edge holds v */
           const int mid = (lo + hi) / 2;
           if (v <= edge[mid + 1]) hi = mid; else lo = mid + 1;
@@ -1595,6 +1738,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_pack_part(
     if (UINT16_MAX <= sn->feature) result = EXIT_FAILURE;
     else {
       dn->feature = (0 <= sn->feature) ? (uint16_t)sn->feature : UINT16_MAX;
+      dn->miss = (uint8_t)((0 <= sn->feature && 0 != sn->miss_left) ? 1 : 0);
       dn->value = (0 <= sn->feature) ? sn->threshold : sn->value;
       dn->label = (uint8_t)sn->label;
       if (0 > sn->feature) {
@@ -2114,7 +2258,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_leafof(
       && UINT16_MAX != tree->nodes[result].feature)
     {
       const internal_libxs_predict_rf_node_t* nd = &tree->nodes[result];
-      result += (inputs[nd->feature] <= nd->value) ? 1 : nd->data.right;
+      result += INTERNAL_LIBXS_PREDICT_RF_LEFT(nd, inputs) ? 1 : nd->data.right;
     }
     if (result >= tree->nnodes) result = -1;
   }
@@ -2495,7 +2639,7 @@ LIBXS_API_INLINE double internal_libxs_predict_rf_eval_output_impl(
           const int at = leaf[v];
           if (0 <= at && at < tv->nnodes && UINT16_MAX != tv->nodes[at].feature) {
             const internal_libxs_predict_rf_node_t* const nd = &tv->nodes[at];
-            leaf[v] = at + ((inputs[nd->feature] <= nd->value) ? 1 : nd->data.right);
+            leaf[v] = at + (INTERNAL_LIBXS_PREDICT_RF_LEFT(nd, inputs) ? 1 : nd->data.right);
             active = 1;
           }
         }
@@ -2845,7 +2989,7 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_eval_batch_folded(
                   tr->nodes + ni;
                 const double* const input = block + (size_t)lane * ninputs;
                 node[lane] = ni
-                  + ((input[nd->feature] <= nd->value) ? 1 : nd->data.right);
+                  + (INTERNAL_LIBXS_PREDICT_RF_LEFT(nd, input) ? 1 : nd->data.right);
                 ++active;
               }
             }

@@ -666,7 +666,7 @@ LIBXS_API void libxs_predict_set_target(libxs_predict_t* model, int target);
  *
  * Scoring costs one build per candidate (per fold on a timeseries), so this is
  * requested rather than the default. Modes that cannot apply are skipped:
- * SPREAD needs at least two series, and RF and HKNN cannot take absent inputs.
+ * SPREAD needs at least two series, and PCA and HKNN cannot take absent inputs.
  * A window requested as LIBXS_PREDICT_AUTO_WINDOW is resolved first, under the
  * default mode, and the trial then runs at that window; searching both jointly
  * costs the product of the two and was not worth it.
@@ -923,16 +923,18 @@ LIBXS_API void libxs_predict_set_floor(libxs_predict_t* model, double floor);
  * no way to omit a term, so admitting one would silently poison the fit for
  * every other entry in the cluster rather than only for that one.
  *
- * libxs_predict_build FAILS on absences under a tree-based decomposition
- * (LIBXS_PREDICT_RF, LIBXS_PREDICT_HKNN) rather than guessing. A tree reads one
- * coordinate per node and the serialized node has no field in which to record
- * which way an absent one should go; imputing a median instead would work at
- * build and not survive a round trip, since the medians are not recoverable
- * from what is written. Use LIBXS_PREDICT_RAW, or supply complete inputs.
+ * A forest (LIBXS_PREDICT_RF) learns at every split which side an absent input
+ * takes: the absent rows are scored on both sides, and a split can also cut
+ * them off from all present values. The direction is serialized with the node,
+ * so a round trip answers the same; such a model needs a reader of format 3.
+ * Absence then counts as evidence in itself, which a median would hide.
+ *
+ * libxs_predict_build FAILS on absences under LIBXS_PREDICT_HKNN rather than
+ * guessing: its partition reads one coordinate per node and has no direction
+ * to record. Use LIBXS_PREDICT_RAW or RF, or supply complete inputs.
  *
  * Must be called before push. The flag governs ingestion only: a loaded model
- * derives what it needs from the values themselves, so the serialization format
- * is unchanged and a model built this way loads into any released version.
+ * derives what it needs from the values themselves.
  */
 LIBXS_API void libxs_predict_set_missing(libxs_predict_t* model, int enable);
 

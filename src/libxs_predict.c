@@ -230,6 +230,19 @@
 #define INTERNAL_LIBXS_PREDICT_EVALBYTES(N) \
   ((size_t)(N) * 6 * sizeof(double) + INTERNAL_LIBXS_PREDICT_NBINT(N))
 
+/**
+ * Where a stored split sends an input: left at or below the threshold, right
+ * above it, and an absent value the way the split learned (right unless miss).
+ */
+#define INTERNAL_LIBXS_PREDICT_RF_LEFT(ND, X) ((X)[(ND)->feature] <= (ND)->value \
+  || (0 != (ND)->miss && 0 == LIBXS_NOTNAN((X)[(ND)->feature])))
+/**
+ * The bit a split's feature carries in a file where absent inputs go left. A
+ * reader takes it as the flag only where the index is out of range without it,
+ * so a split learns a side only where the corpus has at most this many inputs.
+ */
+#define INTERNAL_LIBXS_PREDICT_RF_MISSLEFT 0x8000
+
 
 /** Lines of a file read through one large buffer rather than one call each. */
 typedef struct internal_libxs_predict_lines_t {
@@ -395,6 +408,9 @@ typedef struct internal_libxs_predict_ftrial_t {
 
 typedef struct internal_libxs_predict_rf_build_node_t {
   int feature;
+  /** Non-zero where an absent input goes left (right otherwise); it fills the
+   *  padding ahead of the threshold. */
+  int miss_left;
   double threshold;
   /** Leaf read-out. Carries the subset mean for a real-valued output and the
    *  majority label for a folded one, so a leaf serves either read-out. */
@@ -426,6 +442,9 @@ typedef struct internal_libxs_predict_rf_node_t {
   } data;
   uint16_t feature;
   uint8_t label;
+  /** Non-zero where an absent input goes left; the struct's last padding byte.
+   *  Serialized as INTERNAL_LIBXS_PREDICT_RF_MISSLEFT in the feature. */
+  uint8_t miss;
 } internal_libxs_predict_rf_node_t;
 
 /**
@@ -1099,13 +1118,13 @@ LIBXS_API_INLINE int internal_libxs_predict_incomplete(const double* v, int m)
  * ones it did use, so anything that reads coordinates independently can express
  * "not known here". A rotation cannot: every output component is a combination
  * of every input, so one absent coordinate contaminates the whole vector rather
- * than one place in it, and no rescaling undoes that. A tree is refused for the
- * separate reason given at its build site.
+ * than one place in it, and no rescaling undoes that. The hKNN partition is
+ * refused for the reason given at its build site; a forest learns a side.
  */
 LIBXS_API_INLINE int internal_libxs_predict_gaps_ok(int mode)
 {
   return (LIBXS_PREDICT_PCA != mode && LIBXS_PREDICT_SPREAD != mode
-    && LIBXS_PREDICT_RF != mode && LIBXS_PREDICT_HKNN != mode) ? 1 : 0;
+    && LIBXS_PREDICT_HKNN != mode) ? 1 : 0;
 }
 
 
@@ -6055,11 +6074,10 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
         internal_libxs_predict_cand_apply(model, -1);
       }
       /**
-       * A tree reads one coordinate per node and has nowhere to record which way
-       * an absent one should go, so it would sort NaN into an arbitrary side and
-       * build a tree on it. Imputing instead would work at build and not survive
-       * a round trip, because the medians are not recoverable from what is
-       * serialized. A rotation is refused for a different reason, given at
+       * The hKNN partition reads one coordinate per node and has nowhere to
+       * record which way an absent one should go, so it would sort NaN into an
+       * arbitrary side. A forest learns and serializes that direction per split.
+       * A rotation is refused for a different reason, given at
        * internal_libxs_predict_gaps_ok. Refusing is the only option here that
        * cannot mislead: the alternative is a model that silently answers from a
        * coordinate it never had.

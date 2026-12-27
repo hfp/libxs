@@ -333,7 +333,8 @@ class _Estimator(object):
     """
     Shared by Regressor and Classifier. The decomposition and the neighbour
     count are chosen by trial at build, as the samples do; the library's own
-    default is plain kNN at a derived count. Absent inputs take the median.
+    default is plain kNN at a derived count. Absent inputs stay absent (NaN):
+    the library omits them from distances, and a forest learns their side.
     """
 
     defaults = {}
@@ -346,12 +347,8 @@ class _Estimator(object):
 
     def _inputs(self, x, fit=False):
         x = _rows(x).copy()
-        if fit:  # a tree decomposition refuses absent inputs at build
-            med = np.nanmedian(np.where(np.isfinite(x), x, np.nan), axis=0)
-            self.median_ = np.where(np.isfinite(med), med, 0.0)
-        bad = ~np.isfinite(x)
-        if bad.any():
-            x[bad] = np.take(self.median_, np.nonzero(bad)[1])
+        # absent: the library decides where it goes
+        x[~np.isfinite(x)] = np.nan
         return x
 
     def _fit(self, x, y, weights):

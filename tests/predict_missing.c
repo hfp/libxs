@@ -166,13 +166,69 @@ int main(void)
     }
     else result = EXIT_FAILURE;
   }
-  /* a tree cannot record a direction for an absent coordinate: build must fail */
+  /* a partition tree has no direction for an absent coordinate: build must fail */
   if (EXIT_SUCCESS == result) {
-    libxs_predict_set_decompose(rfmodel, LIBXS_PREDICT_RF);
+    libxs_predict_set_decompose(rfmodel, LIBXS_PREDICT_HKNN);
     if (EXIT_SUCCESS == libxs_predict_build(rfmodel, 0, 2, 0.0)) {
-      fprintf(stderr, "RF accepted absent inputs instead of refusing\n");
+      fprintf(stderr, "hKNN accepted absent inputs instead of refusing\n");
       result = EXIT_FAILURE;
     }
+  }
+  /**
+   * A forest learns where an absent input goes.  Here absence behaves like a
+   * small value, so the split must send it to the low side, which the walk
+   * reaches only through the recorded direction (NaN compares false).
+   */
+  if (EXIT_SUCCESS == result) {
+    libxs_predict_t* forest = libxs_predict_create(2, 1);
+    result = (NULL != forest) ? EXIT_SUCCESS : EXIT_FAILURE;
+    for (i = 0; i < 4 * NENTRY && EXIT_SUCCESS == result; ++i) {
+      double inputs[2], out;
+      inputs[0] = (double)(i % 5);
+      inputs[1] = (0 == (i % 3)) ? absent() : (double)(i % 7);
+      out = (0 == LIBXS_NOTNAN(inputs[1]) || 3 > inputs[1]) ? 0.0 : 100.0;
+      result = libxs_predict_push(NULL, forest, inputs, &out);
+    }
+    if (EXIT_SUCCESS == result) {
+      libxs_predict_set_decompose(forest, LIBXS_PREDICT_RF);
+      result = libxs_predict_build(forest, 0, 2, 0.0);
+      if (EXIT_SUCCESS != result) {
+        fprintf(stderr, "RF rejected a corpus with absent inputs\n");
+      }
+    }
+    if (EXIT_SUCCESS == result) {
+      result = check_eval(forest, "RF, absent like small", 2.0, absent(), 0.0, 20.0, -1);
+    }
+    if (EXIT_SUCCESS == result) {
+      result = check_eval(forest, "RF, small", 2.0, 1.0, 0.0, 20.0, -1);
+    }
+    if (EXIT_SUCCESS == result) {
+      result = check_eval(forest, "RF, large", 2.0, 5.0, 100.0, 20.0, -1);
+    }
+    if (EXIT_SUCCESS == result) { /* the direction survives a round trip */
+      size_t size = 0;
+      void* buffer;
+      libxs_predict_save(forest, NULL, &size);
+      buffer = malloc(size);
+      result = (NULL != buffer) ? libxs_predict_save(forest, buffer, &size) : EXIT_FAILURE;
+      if (EXIT_SUCCESS == result) {
+        libxs_predict_t* loaded = libxs_predict_load(buffer, size);
+        if (NULL != loaded) {
+          double x[2], a = 0, b = 1;
+          x[0] = 2.0; x[1] = absent();
+          libxs_predict_eval(NULL, forest, x, &a, NULL, 1);
+          libxs_predict_eval(NULL, loaded, x, &b, NULL, 1);
+          if (a != b) {
+            fprintf(stderr, "RF, loaded: absent query %f, expected %f\n", b, a);
+            result = EXIT_FAILURE;
+          }
+          libxs_predict_destroy(loaded);
+        }
+        else result = EXIT_FAILURE;
+      }
+      free(buffer);
+    }
+    libxs_predict_destroy(forest);
   }
   /* the loader admits an empty input field only when asked to */
   if (EXIT_SUCCESS == result) {

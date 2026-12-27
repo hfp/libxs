@@ -262,7 +262,9 @@ typedef enum libxs_predict_coord_t {
 
 Absent inputs (NaN, pushed directly or admitted by `set_missing`) are omitted
 from the distance. Interpolation abstains for a query with an absent input, and
-build fails under PCA, SPREAD, RF or HKNN when an absence is present.
+build fails under PCA, SPREAD or HKNN when an absence is present. A forest (RF)
+learns at every split which side an absent input takes, and saves it with the
+model.
 
 ## Timeseries Configuration
 
