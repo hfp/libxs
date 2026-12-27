@@ -2845,7 +2845,11 @@ LIBXS_API_INLINE double internal_libxs_predict_rf_power_loss(const double* lnd,
  * Trees that agree are not right as often as their agreement says on some data,
  * and more often on other data; one number per output corrects that, and is
  * kept only where it beats a power of one by LIBXS_PREDICT_RF_POWER_Z standard
- * errors. The loss is convex in the power, so a golden section finds it.
+ * errors. The loss is convex in the power, so a golden section finds it. It
+ * has a minimum only where some calibration row's label is not its most likely
+ * class: where every label is, the loss falls toward zero as the power grows,
+ * and the rows can neither size the power nor show what it costs the rows they
+ * lack. On a small table with a rare class that ran the power into its bound.
  */
 LIBXS_API_INLINE void internal_libxs_predict_rf_power_fit(libxs_predict_t* model)
 {
@@ -2866,7 +2870,7 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_power_fit(libxs_predict_t* model
     const int nc = rf->nclass[oi];
     if (0 == rf->regress[oi] && 1 < nc && 128 >= nc) {
       double dist[128];
-      int mm = 0, k;
+      int mm = 0, nmiss = 0, k;
       for (row = 0; row < p; ++row) {
         const int fold = (int)rf->calib_fold[row] - 1;
         const int lab = LIBXS_ROUNDX(int, model->entries[row].outputs[oi])
@@ -2875,15 +2879,18 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_power_fit(libxs_predict_t* model
           && LIBXS_MAX(rf->ntrees / 10, 3) <= internal_libxs_predict_rf_dist_impl(
             rf, oi, model->entries[row].inputs, dist, fold, 1.0))
         {
+          int missed = 0;
           for (k = 0; k < nc; ++k) {
             lnd[(size_t)mm * nc + k] = log(LIBXS_MAX(dist[k], 1E-300));
+            if (k != lab && dist[lab] <= dist[k]) missed = 1;
           }
+          nmiss += missed;
           label[mm] = lab;
           weight[mm] = model->entries[row].weight;
           ++mm;
         }
       }
-      if (5 * nc <= mm) {
+      if (5 * nc <= mm && 0 < nmiss) {
         const double phi = 0.6180339887498949;
         double lo = 0.1, hi = 10.0, gain = 0;
         double a = hi - phi * (hi - lo), b = lo + phi * (hi - lo);
