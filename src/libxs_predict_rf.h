@@ -515,6 +515,68 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
 
 
 /**
+ * Split of a quantity at a random point: each candidate feature is cut at a point
+ * drawn uniformly within the node's range of it, and the cut that leaves the
+ * smallest sum of squares is kept (extremely randomized trees). Averaged over
+ * the trees, the random cuts describe a smooth response by many small steps
+ * where the best cuts all land on the same few. Every feature is a candidate,
+ * since the randomness is in the point; one pass per feature and no sort.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_rf_split_random(
+  const internal_libxs_predict_entry_t* entries,
+  const int* subset, int nsub, int nfeat, int nfeatsub,
+  internal_libxs_predict_rf_build_node_t* node, size_t seed,
+  int output_idx, int min_leaf)
+{
+  const size_t feat_coprime = libxs_coprime2((size_t)nfeat);
+  double best = -1.0, mu = 0;
+  int trial, i;
+  node->feature = -1;
+  node->label = -1;
+  for (i = 0; i < nsub; ++i) mu += entries[subset[i]].outputs[output_idx];
+  if (0 < nsub) mu /= nsub;
+  for (trial = 0; trial < nfeatsub; ++trial) {
+    const int f = (int)(LIBXS_SHUFFLE_INDEX(
+      (size_t)trial, (size_t)nfeat, feat_coprime, seed) % (size_t)nfeat);
+    double lo = entries[subset[0]].inputs[f], hi = lo;
+    for (i = 1; i < nsub; ++i) {
+      const double v = entries[subset[i]].inputs[f];
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    if (lo < hi) {
+      /* a uniform point inside the node's range of this input (splitmix64) */
+      unsigned long long h = (unsigned long long)seed * 0x9E3779B97F4A7C15ULL
+        + (unsigned long long)(trial + 1) * 0xBF58476D1CE4E5B9ULL;
+      h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9ULL;
+      h = (h ^ (h >> 27)) * 0x94D049BB133111EBULL;
+      h ^= h >> 31;
+      const double u = (double)(h >> 11) * (1.0 / 9007199254740992.0);
+      double t = lo + u * (hi - lo);
+      double sl = 0, ql = 0, sr = 0, qr = 0;
+      int nl = 0, nr = 0;
+      if (!(t < hi)) t = lo;
+      for (i = 0; i < nsub; ++i) {
+        const internal_libxs_predict_entry_t* const e = &entries[subset[i]];
+        const double d = e->outputs[output_idx] - mu;
+        if (e->inputs[f] <= t) { sl += d; ql += d * d; ++nl; }
+        else { sr += d; qr += d * d; ++nr; }
+      }
+      if (nl >= min_leaf && nr >= min_leaf) {
+        const double sse = (ql - sl * sl / nl) + (qr - sr * sr / nr);
+        if (0 > best || sse < best) {
+          best = sse;
+          node->feature = f;
+          node->threshold = t;
+        }
+      }
+    }
+  }
+  return (0 <= node->feature) ? 1 : 0;
+}
+
+
+/**
  * A wide node is split over the bins and a narrow one over the sorted column,
  * because each is the cheaper of the two where it is used. The crossover is what
  * confines the approximation to the top of a tree: the coarse splits, where 256
@@ -529,11 +591,15 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split(
   const int* subset, int nsub, int nfeat, int nfeatsub,
   internal_libxs_predict_rf_build_node_t* node, int* bin_out, size_t seed,
   int output_idx, int label_off, int regress, int min_leaf, int nclass,
-  double* values_scratch, int* index_scratch)
+  double* values_scratch, int* index_scratch, int random)
 {
   int result;
   *bin_out = -1;
-  if (NULL != bins && NULL != bin_edge && 0 < nbins
+  if (0 != regress && 0 != random) {
+    result = internal_libxs_predict_rf_split_random(entries, subset, nsub,
+      nfeat, nfeatsub, node, seed, output_idx, min_leaf);
+  }
+  else if (NULL != bins && NULL != bin_edge && 0 < nbins
     && LIBXS_PREDICT_RF_BINMIN <= nsub)
   {
     result = internal_libxs_predict_rf_split_hist(entries, bins, stride,
@@ -679,9 +745,11 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_part(
       || 0 == internal_libxs_predict_rf_split(entries, bins, stride,
         label_at, bin_edge, nbins, subset + si, nc, nfeat, nfeatsub,
         &split, &split_bin,
-        (size_t)si * 2654435761u + (size_t)nc, output_idx,
+        /* random points differ by tree, and a best split stays as it was */
+        (size_t)si * 2654435761u + (size_t)nc
+          + ((0 != g->random) ? (size_t)g->tree * 0x51ED27u : 0), output_idx,
         label_off, regress, leaf_floor, nclass, g->values_scratch,
-        g->index_scratch))
+        g->index_scratch, g->random))
     {
       nodes[ni].feature = -1;
       continue;
@@ -1011,45 +1079,69 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_boot_sort(int* bootstrap, int n,
  * Error of a small forest grown to max_depth over the first ntrain entries,
  * measured on the rest: the misclassification rate of a folded output, the mean
  * absolute error of a real-valued one. The two are never compared against each
- * other, only across the depth candidates of one output. Depth is scored
- * rather than derived because the derived 2*log2(p) is a function of the corpus
- * size alone: it says 20 for a corpus of 1339 whether that corpus has three
+ * other, only across the candidates of one output: its depths, or a quantity's
+ * split kind (random, see internal_libxs_predict_rf_split_random). Depth is
+ * scored rather than derived because the derived 2*log2(p) is a function of the
+ * corpus size alone: it says 20 for a corpus of 1339 whether that corpus has three
  * features or three hundred, and a tree that deep on three features is fitting
  * the sample.
  */
-LIBXS_API_INLINE double internal_libxs_predict_rf_score(
-  const internal_libxs_predict_entry_t* entries,
-  int p, int m,
+LIBXS_API_INLINE double internal_libxs_predict_rf_score(libxs_barrier_t* barrier,
+  libxs_predict_t* model, int p, int m,
   int output_idx, int label_off, int max_depth, int min_leaf, int ntrain,
-  int regress, int nclass, const int* input_rep)
+  int regress, int nclass, int random, int tid, int ntasks)
 {
+  const internal_libxs_predict_entry_t* const entries = model->entries;
+  const int* const input_rep = model->input_rep;
   const int nt = LIBXS_PREDICT_RF_PROBE;
   /* the probe holds every one of its trees at once, so it is bounded by the
    * same budget divided among them rather than by one of its own */
   const int max_nodes = LIBXS_MIN(ntrain / min_leaf * 2 + 1,
     LIBXS_MAX(LIBXS_PREDICT_RF_MAXNODES / LIBXS_PREDICT_RF_PROBE, 1));
-  int nodes_pool = 0, boot_pool = 0, nn_pool = 0;
-  int values_pool = 0, index_pool = 0;
-  internal_libxs_predict_rf_build_node_t* nodes =
-    (internal_libxs_predict_rf_build_node_t*)LIBXS_PREDICT_MALLOC(
-      (size_t)nt * (size_t)max_nodes
-        * sizeof(internal_libxs_predict_rf_build_node_t), nodes_pool);
-  int* bootstrap = (int*)LIBXS_PREDICT_MALLOC((size_t)ntrain * sizeof(int),
-    boot_pool);
-  int* nn = (int*)LIBXS_PREDICT_MALLOC((size_t)nt * sizeof(int), nn_pool);
-  double* values_scratch = (double*)LIBXS_PREDICT_MALLOC(
-    (size_t)ntrain * sizeof(double), values_pool);
-  int* index_scratch = (int*)LIBXS_PREDICT_MALLOC(
-    (size_t)ntrain * sizeof(int), index_pool);
+  const size_t nodes_size = (size_t)nt * (size_t)max_nodes
+    * sizeof(internal_libxs_predict_rf_build_node_t);
+  int block_pool = 0, part_pool = 0, boot_pool = 0;
+  int values_pool = 0, index_pool = 0, ok = 0;
+  /* the trees and the tree sizes in one block, and a partial per task */
+  char* block = NULL;
+  double* part = NULL;
   double result = 1.0;
-  if (NULL != nodes && NULL != bootstrap && NULL != nn
-    && NULL != values_scratch && NULL != index_scratch)
-  {
+  if (0 == tid) {
+    block = (char*)LIBXS_PREDICT_MALLOC(nodes_size + (size_t)nt * sizeof(int),
+      block_pool);
+    part = (double*)LIBXS_PREDICT_MALLOC((size_t)ntasks * 2 * sizeof(double),
+      part_pool);
+    ok = (NULL != block && NULL != part) ? 1 : 0;
+    if (1 < ntasks) {
+      model->sync_rf = block;
+      model->sync_partial = part;
+    }
+  }
+  if (1 < ntasks) {
+    ok = libxs_barrier_bcast(barrier, tid, 0, ok);
+    block = (char*)model->sync_rf;
+    part = model->sync_partial;
+  }
+  if (0 != ok) {
+    internal_libxs_predict_rf_build_node_t* const nodes =
+      (internal_libxs_predict_rf_build_node_t*)block;
+    int* const nn = (int*)(block + nodes_size);
+    int* bootstrap = (int*)LIBXS_PREDICT_MALLOC((size_t)ntrain * sizeof(int),
+      boot_pool);
+    double* values_scratch = (double*)LIBXS_PREDICT_MALLOC(
+      (size_t)ntrain * sizeof(double), values_pool);
+    int* index_scratch = (int*)LIBXS_PREDICT_MALLOC(
+      (size_t)ntrain * sizeof(int), index_pool);
     const size_t boot_n = (size_t)ntrain * 2 + 1;
     const size_t boot_coprime = libxs_coprime2(boot_n);
     int t, i, wrong = 0, scored = 0;
     double err = 0;
-    for (t = 0; t < nt; ++t) {
+    /* the trees are dealt across the tasks; a tree depends on its index alone */
+    for (t = tid; t < nt; t += ntasks) {
+      nn[t] = 0;
+      if (NULL == bootstrap || NULL == values_scratch || NULL == index_scratch) {
+        continue;
+      }
       for (i = 0; i < ntrain; ++i) {
         bootstrap[i] = internal_libxs_predict_rf_draw((size_t)i, boot_n,
           boot_coprime, (size_t)t * 7 + 13, ntrain);
@@ -1060,15 +1152,21 @@ LIBXS_API_INLINE double internal_libxs_predict_rf_score(
         g.entries = entries; g.bins = NULL; g.bin_edge = NULL; g.nbins = 0;
         g.bin_stride = 0; g.label_at = -1;
         g.values_scratch = values_scratch; g.index_scratch = index_scratch;
-        g.nfeat = m; g.nfeatsub = internal_libxs_predict_rf_nfeatsub(m, regress);
+        g.nfeat = m; g.random = (0 != regress) ? random : 0;
+        g.nfeatsub = (0 != g.random) ? m : internal_libxs_predict_rf_nfeatsub(m, regress);
         g.max_depth = max_depth; g.min_leaf = min_leaf; g.leaf_floor = min_leaf;
-        g.output_idx = output_idx; g.label_off = label_off;
+        g.output_idx = output_idx; g.label_off = label_off; g.tree = t;
         g.regress = regress; g.nclass = nclass;
         nn[t] = internal_libxs_predict_rf_build_tree(&g, bootstrap, ntrain,
           nodes + (size_t)t * max_nodes, max_nodes);
       }
     }
-    for (i = ntrain; i < p; ++i) {
+    LIBXS_PREDICT_FREE(index_scratch, index_pool);
+    LIBXS_PREDICT_FREE(values_scratch, values_pool);
+    LIBXS_PREDICT_FREE(bootstrap, boot_pool);
+    libxs_barrier_wait(barrier); /* every tree is grown before any is read */
+    /* and the held-out entries are dealt across the tasks */
+    for (i = ntrain + tid; i < p; i += ntasks) {
       const double* inputs = entries[i].inputs;
       const int label =
         (LIBXS_ROUNDX(int, entries[i].outputs[output_idx]) + label_off) & 127;
@@ -1104,15 +1202,27 @@ LIBXS_API_INLINE double internal_libxs_predict_rf_score(
       }
       ++scored;
     }
-    if (0 < scored) {
-      result = (0 != regress) ? (err / scored) : ((double)wrong / scored);
+    part[2 * tid + 0] = (0 != regress) ? err : (double)wrong;
+    part[2 * tid + 1] = (double)scored;
+    libxs_barrier_wait(barrier);
+    /* every task sums the partials in task order, and so agrees with the rest */
+    { double total = 0, count = 0;
+      for (i = 0; i < ntasks; ++i) {
+        total += part[2 * i + 0];
+        count += part[2 * i + 1];
+      }
+      if (0 < count) result = total / count;
     }
+    libxs_barrier_wait(barrier); /* every task has read the partials */
   }
-  LIBXS_PREDICT_FREE(index_scratch, index_pool);
-  LIBXS_PREDICT_FREE(values_scratch, values_pool);
-  LIBXS_PREDICT_FREE(nn, nn_pool);
-  LIBXS_PREDICT_FREE(bootstrap, boot_pool);
-  LIBXS_PREDICT_FREE(nodes, nodes_pool);
+  if (0 == tid) {
+    if (1 < ntasks) {
+      model->sync_rf = NULL;
+      model->sync_partial = NULL;
+    }
+    LIBXS_PREDICT_FREE(part, part_pool);
+    LIBXS_PREDICT_FREE(block, block_pool);
+  }
   return result;
 }
 
@@ -1261,6 +1371,7 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_build(libxs_predict_t* model)
     rf->regress = (int*)malloc((size_t)n * sizeof(int));
     rf->nclass = (int*)malloc((size_t)n * sizeof(int));
     rf->depth = (int*)malloc((size_t)n * sizeof(int));
+    rf->random = (int*)calloc((size_t)n, sizeof(int));
     rf->ntrees = ntrees;
     rf->noutputs = n;
     if (NULL != rf->trees && NULL != rf->label_offset && NULL != rf->depth
@@ -1339,9 +1450,9 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_build(libxs_predict_t* model)
         for (ci = 0; ci < 4; ++ci) {
           const int d = (3 > cand[ci]) ? 3 : cand[ci];
           if (0 < ci && d == ((3 > cand[ci-1]) ? 3 : cand[ci-1])) continue;
-          { const double err = internal_libxs_predict_rf_score(model->entries,
+          { const double err = internal_libxs_predict_rf_score(NULL, model,
               p, model->ninputs, oi, rf->label_offset[oi], d, min_leaf, ntrain,
-              rf->regress[oi], rf->nclass[oi], model->input_rep);
+              rf->regress[oi], rf->nclass[oi], 0, 0, 1);
             if (0 > best_err || err < best_err) { best_err = err; best = d; }
           }
         }
@@ -1413,6 +1524,44 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_build(libxs_predict_t* model)
       internal_libxs_predict_rf_edges(model);
     }
     else internal_libxs_predict_rf_free(rf);
+  }
+}
+
+
+/**
+ * A quantity's split kind is scored: a random point fits a smooth response
+ * better and the best cut a response that steps. On thirteen regression
+ * tables the random point won nine (airfoil noise 2.18 to 1.73, concrete
+ * 6.12 to 5.34), and on two of the four it lost it lost 4%, which the
+ * score avoids. LIBXS_PREDICT_RF_RANDOM=0 or 1 settles it without a score.
+ *
+ * Every task of the team enters once the builder has set the forest up, and
+ * each probe's trees and held-out entries are dealt across the tasks: the
+ * builder scoring both kinds alone left the team waiting on it.
+ */
+LIBXS_API_INLINE void internal_libxs_predict_rf_random_trial(libxs_barrier_t* barrier,
+  libxs_predict_t* model, int tid, int ntasks)
+{
+  internal_libxs_predict_rf_t* const rf = model->rf;
+  const char* const xenv = getenv("LIBXS_PREDICT_RF_RANDOM");
+  const int p = model->nentries;
+  const int min_leaf = 5;
+  const int ntrain = (int)(p * 0.8 + 0.5);
+  int oi;
+  for (oi = 0; NULL != rf->random && oi < rf->noutputs; ++oi) {
+    if (0 == rf->regress[oi]) continue;
+    if (NULL != xenv) {
+      if (0 == tid) rf->random[oi] = (0 != atoi(xenv)) ? 1 : 0;
+    }
+    else if (min_leaf < ntrain && ntrain < p) {
+      const double eb = internal_libxs_predict_rf_score(barrier, model, p,
+        model->ninputs, oi, 0, rf->depth[oi], min_leaf, ntrain, 1, 1, 0,
+        tid, ntasks);
+      const double er = internal_libxs_predict_rf_score(barrier, model, p,
+        model->ninputs, oi, 0, rf->depth[oi], min_leaf, ntrain, 1, 1, 1,
+        tid, ntasks);
+      if (0 == tid) rf->random[oi] = (er < eb) ? 1 : 0;
+    }
   }
 }
 
@@ -1551,10 +1700,13 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_grow_init(
   g->label_at = (NULL != rf->bins && 0 == rf->regress[output])
     ? (m + output) : -1;
   g->values_scratch = values_scratch; g->index_scratch = index_scratch;
-  g->nfeat = m; g->nfeatsub = internal_libxs_predict_rf_nfeatsub(m, rf->regress[output]);
+  g->nfeat = m;
+  g->random = (NULL != rf->random && 0 != rf->regress[output]) ? rf->random[output] : 0;
+  g->nfeatsub = (0 != g->random) ? m : internal_libxs_predict_rf_nfeatsub(m, rf->regress[output]);
   g->max_depth = rf->depth[output]; g->min_leaf = LIBXS_PREDICT_RF_MINLEAF;
   g->leaf_floor = leaf_floor; g->output_idx = output;
   g->label_off = rf->label_offset[output]; g->regress = rf->regress[output];
+  g->tree = 0;
   g->nclass = rf->nclass[output];
 }
 
@@ -1664,6 +1816,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_tasks_independent(
           internal_libxs_predict_rf_grow_t g;
           internal_libxs_predict_rf_grow_init(&g, model, oi, leaf_floor,
             values_scratch, index_scratch);
+          g.tree = ti;
           /* the decomposition must answer as the single pass does, so it is
            * selectable and off by default until a task actually holds a unit */
           { const char* fenv = getenv("LIBXS_PREDICT_RF_FRONTIER");
@@ -1766,6 +1919,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_tree_team(
       ctx->index_scratch);
     internal_libxs_predict_rf_grow_init(&g, model, output, leaf_floor,
       ctx->values_scratch, ctx->index_scratch);
+    g.tree = tree;
     ctx->fr[0].si = 0; ctx->fr[0].nc = nb; ctx->fr[0].depth = 0;
     ctx->top_n = internal_libxs_predict_rf_build_part(&g, ctx->bootstrap,
       ctx->fr, ctx->nodes, max_nodes, LIBXS_MIN(team_size
@@ -1803,6 +1957,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_tree_team(
     }
     internal_libxs_predict_rf_grow_init(&g, model, output, leaf_floor,
       values_scratch, index_scratch);
+    g.tree = tree;
     while (u < ctx->nfrontier
       && 0 == LIBXS_ATOMIC_LOAD(&ctx->failed, LIBXS_ATOMIC_SEQ_CST))
     {

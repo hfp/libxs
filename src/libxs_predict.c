@@ -448,6 +448,8 @@ typedef struct internal_libxs_predict_rf_grow_t {
   int nbins, nfeat, nfeatsub;
   int max_depth, min_leaf, leaf_floor;
   int output_idx, label_off, regress, nclass;
+  /** The tree grown, and non-zero where its splits take a random point. */
+  int tree, random;
 } internal_libxs_predict_rf_grow_t;
 
 typedef struct internal_libxs_predict_rf_tree_t {
@@ -531,6 +533,9 @@ typedef struct internal_libxs_predict_rf_t {
   /** Per-output tree depth, chosen at build. Not serialized: the stored nodes
    *  already encode the depth they were grown to, and nothing reads it again. */
   int* depth;
+  /** Per-output split kind, chosen at build (non-zero: a random point). Not
+   *  serialized: the stored nodes hold their thresholds whichever way. */
+  int* random;
   /**
    * What native RF confidence is worth as the probability that the final hybrid
    * class is right: noutputs * LIBXS_PREDICT_RF_CALIB bins, cross-fitted at
@@ -821,6 +826,8 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   struct internal_libxs_predict_hknn_team_t* sync_hknn;
   /* A probe of the mode trial between the builder's making and unmaking of it. */
   libxs_predict_t* sync_probe;
+  /* The trees of the forest's probe between the builder's making and unmaking of them. */
+  void* sync_rf;
 };
 
 /**
@@ -970,6 +977,7 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_free(internal_libxs_predict_rf_t
     free(rf->regress);
     free(rf->nclass);
     free(rf->depth);
+    free(rf->random);
     free(rf->calib);
     free(rf->power);
     free(rf->build_team);
@@ -5896,7 +5904,7 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
   libxs_predict_t* model, int nclusters, int order, double quality,
   int tid, int ntasks)
 {
-  int result = EXIT_SUCCESS;
+  int result = EXIT_SUCCESS, rf_new = 0;
   /**
    * A count without a corpus is refused rather than built on. A loaded model
    * carries nentries from the file but recovers the entries themselves only
@@ -6068,10 +6076,14 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
     if (0 == tid) {
       internal_libxs_predict_rf_build(model);
       if (NULL == model->rf) result = EXIT_FAILURE;
+      else rf_new = 1;
     }
   }
   /* as above: the test reads model->rf, which the stage itself sets */
   result = libxs_barrier_bcast(barrier, tid, 0, result);
+  if (0 != libxs_barrier_bcast(barrier, tid, 0, rf_new)) {
+    internal_libxs_predict_rf_random_trial(barrier, model, tid, ntasks);
+  }
   if (EXIT_SUCCESS != result || NULL == model || 0 >= model->nentries) {
     result = EXIT_FAILURE;
   }
