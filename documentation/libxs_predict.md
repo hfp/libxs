@@ -58,7 +58,8 @@ Controls input processing and prediction strategy:
 
 - AUTO_DECOMPOSE (-1): choose among the applicable modes at
   build by trial (each is built on part of the corpus and scored
-  on a held-back part). Read the chosen mode from
+  on a held-back part: a class output by the Brier score of its
+  class distribution, a quantity by its error). Read the chosen mode from
   `libxs_predict_query_t::decompose`.
 - RAW (0): no decomposition, standard kNN (default).
 - SPREAD: sum/diff modes for anti-correlated pairs (2 series).

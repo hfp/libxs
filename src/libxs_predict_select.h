@@ -55,6 +55,9 @@
 #if !defined(LIBXS_PREDICT_TRIALCAP)
 # define LIBXS_PREDICT_TRIALCAP 8192
 #endif
+#if !defined(LIBXS_PREDICT_BRIERCAP)
+# define LIBXS_PREDICT_BRIERCAP 64
+#endif
 /* Candidates: the modes, then the two a score applies to again with one. */
 #define LIBXS_PREDICT_NCAND (LIBXS_PREDICT_NDECOMPOSE + 2)
 #if (LIBXS_PREDICT_NCAND > LIBXS_PREDICT_NTRIAL)
@@ -204,8 +207,13 @@ LIBXS_API_INLINE void internal_libxs_predict_cand_apply(
  * Per-output error kind and scale, taken from the fit slice alone.
  *
  * Outputs are scored together and do not share a unit, so each contributes a
- * dimensionless number: a discrete output its miss rate, a continuous one its
- * absolute error over its own mean absolute deviation. The threshold on
+ * dimensionless number: a discrete output the Brier score of the probe's class
+ * distribution (halved, so a sure miss costs one), a continuous one its absolute
+ * error over its own mean absolute deviation. The miss rate it replaced cannot
+ * tell modes apart where a rare class is what matters: every mode names the
+ * common class and they tie, so the first candidate won on bankruptcy and
+ * readmission tables a forest ranks far better. A discrete output's kind is its
+ * number of classes, which the distribution is asked over. The threshold on
  * distinct values is the one the cluster refit uses to decide the same question;
  * an output of integers is discrete up to LIBXS_PREDICT_TRIALMAXK values.
  */
@@ -232,13 +240,13 @@ LIBXS_API_INLINE void internal_libxs_predict_decompose_kind(
       for (i = 1; i < nfit; ++i) {
         if (buf[i] != buf[i - 1]) ++ndistinct;
       }
-      kind[j] = (ndistinct <= (int)(sqrt((double)nfit) + 0.5)) ? 1 : 0;
+      kind[j] = (ndistinct <= (int)(sqrt((double)nfit) + 0.5)) ? ndistinct : 0;
       if (0 == kind[j] && ndistinct <= LIBXS_PREDICT_TRIALMAXK) {
         int integral = 1;
         for (i = 0; i < nfit && 0 != integral; ++i) {
           if (buf[i] != floor(buf[i])) integral = 0;
         }
-        kind[j] = integral;
+        kind[j] = (0 != integral) ? ndistinct : 0;
       }
       if (0 != model->quantity) kind[j] = 0; /* declared: scored by its error */
       sum = 0;
@@ -369,9 +377,12 @@ LIBXS_API_INLINE double internal_libxs_predict_decompose_probe(
     libxs_barrier_wait(barrier); /* every task reads the verdict of one build */
     built = probe->built;
     if (0 != built) {
-      int pred_pool = 0;
+      int pred_pool = 0, dist_pool = 0;
       double* pred = (double*)LIBXS_PREDICT_MALLOC(
         (size_t)n * sizeof(double), pred_pool);
+      /* a class output's distribution: values, then masses */
+      double* dist = (double*)LIBXS_PREDICT_MALLOC(
+        (size_t)2 * LIBXS_PREDICT_BRIERCAP * sizeof(double), dist_pool);
       double err = (NULL != pred) ? 0.0 : 1e30;
       for (i = 0; i < model->nentries; ++i) {
         if (1 == role[i]) {
@@ -380,15 +391,37 @@ LIBXS_API_INLINE double internal_libxs_predict_decompose_probe(
               NULL, 1);
             for (j = 0; j < n; ++j) {
               const double actual = model->entries[i].outputs[j];
-              err += (0 != kind[j])
-                ? ((LIBXS_ROUNDX(int, pred[j]) == LIBXS_ROUNDX(int, actual))
-                  ? 0.0 : 1.0)
-                : internal_libxs_predict_loss(model, (pred[j] - actual) / mad[j]);
+              if (0 != kind[j]) {
+                const int ns = (NULL != dist && kind[j] <= LIBXS_PREDICT_BRIERCAP)
+                  ? libxs_predict_prob_observe(NULL, probe, NULL,
+                    model->entries[i].inputs, j, NULL, dist,
+                    dist + LIBXS_PREDICT_BRIERCAP, LIBXS_PREDICT_BRIERCAP,
+                    NULL, NULL, kind[j], 0) : 0;
+                if (0 < ns && ns <= LIBXS_PREDICT_BRIERCAP) {
+                  /* Brier score, halved to the range of a miss */
+                  double sq = 0, pt = 0;
+                  int k;
+                  for (k = 0; k < ns; ++k) {
+                    const double q = dist[LIBXS_PREDICT_BRIERCAP + k];
+                    sq += q * q;
+                    if (LIBXS_ROUNDX(int, dist[k]) == LIBXS_ROUNDX(int, actual)) pt = q;
+                  }
+                  err += 0.5 * (1.0 - 2.0 * pt + sq);
+                }
+                else {
+                  err += (LIBXS_ROUNDX(int, pred[j]) == LIBXS_ROUNDX(int, actual))
+                    ? 0.0 : 1.0;
+                }
+              }
+              else {
+                err += internal_libxs_predict_loss(model, (pred[j] - actual) / mad[j]);
+              }
             }
           }
           ++nval;
         }
       }
+      LIBXS_PREDICT_FREE(dist, dist_pool);
       LIBXS_PREDICT_FREE(pred, pred_pool);
       model->sync_partial[tid] = err;
     }

@@ -655,7 +655,10 @@ LIBXS_API void libxs_predict_set_target(libxs_predict_t* model, int target);
  *   kd-tree partition refined by Lloyd iterations.
  *
  * LIBXS_PREDICT_AUTO_DECOMPOSE selects among the applicable modes at build,
- * by building each on part of the corpus and scoring it on a part held back.
+ * by building each on part of the corpus and scoring it on a part held back:
+ * a discrete output by the Brier score of the mode's class distribution, so a
+ * mode that ranks a rare class well wins even where every mode names the
+ * common one, and a quantity by its error.
  * The right mode moves with the corpus - a forest wins by 39 to 51% on the
  * crystal corpus and loses to hierarchical kNN on earthquakes - so a fixed
  * default costs about 22% on average against the mode a caller should have
