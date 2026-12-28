@@ -760,6 +760,8 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   int central;
   /** Error the build's trials are decided by (2: squared, else absolute). */
   int loss;
+  /** Error a class output is scored by in the decomposition trial (libxs_predict_loss_t). */
+  int closs;
   /** Non-zero: every output is a quantity, whatever values it holds. */
   int quantity;
   /** Per-output resolved choice, noutputs entries, NULL until built. */
@@ -3167,7 +3169,13 @@ LIBXS_API void libxs_predict_set_central(libxs_predict_t* model, int mode)
 LIBXS_API void libxs_predict_set_loss(libxs_predict_t* model, int loss)
 {
   LIBXS_ASSERT(NULL != model);
-  model->loss = loss;
+  if (LIBXS_PREDICT_LOSS_MISS <= loss && LIBXS_PREDICT_LOSS_LOGLOSS >= loss) {
+    model->closs = loss;
+  }
+  else {
+    model->loss = loss;
+    if (LIBXS_PREDICT_LOSS_AUTO == loss) model->closs = LIBXS_PREDICT_LOSS_AUTO;
+  }
 }
 
 
@@ -3261,8 +3269,26 @@ LIBXS_API_INLINE double internal_libxs_predict_loss(const libxs_predict_t* model
     const char* const value = getenv("LIBXS_PREDICT_LOSS");
     env = (NULL != value) ? LIBXS_MAX(atoi(value), 0) : -1;
   }
-  if (0 <= env) loss = env;
+  if (0 <= env && LIBXS_PREDICT_LOSS_MISS > env) loss = env;
   return (2 == loss) ? (d * d) : LIBXS_FABS(d);
+}
+
+
+/* The kind a class output of nclass classes is scored by (libxs_predict_set_loss). */
+LIBXS_API_INLINE int internal_libxs_predict_closs(const libxs_predict_t* model, int nclass)
+{
+  static int env = -2; /* not read yet; -1: not set */
+  int result = model->closs;
+  if (-2 == env) {
+    const char* const value = getenv("LIBXS_PREDICT_LOSS");
+    env = (NULL != value) ? LIBXS_MAX(atoi(value), 0) : -1;
+  }
+  if (LIBXS_PREDICT_LOSS_MISS <= env && LIBXS_PREDICT_LOSS_LOGLOSS >= env) result = env;
+  else if (0 == env) result = LIBXS_PREDICT_LOSS_AUTO;
+  if (LIBXS_PREDICT_LOSS_MISS > result || LIBXS_PREDICT_LOSS_LOGLOSS < result) {
+    result = (2 >= nclass) ? LIBXS_PREDICT_LOSS_BRIER : LIBXS_PREDICT_LOSS_LOGLOSS;
+  }
+  return result;
 }
 
 
@@ -5082,6 +5108,7 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
             probe->smooth = model->smooth;
             probe->central = model->central;
             probe->loss = model->loss;
+            probe->closs = model->closs;
             probe->quantity = model->quantity;
             probe->nbank = model->nbank;
             /* the shape as settled: a probe holds no trial of its own */
@@ -5566,6 +5593,7 @@ LIBXS_API_INLINE libxs_predict_t* internal_libxs_predict_ens_member(
     result->eval_mode = model->eval_mode;
     result->central = model->central;
     result->loss = model->loss;
+    result->closs = model->closs;
     result->quantity = model->quantity;
     result->refine = model->refine;
     result->smooth = model->smooth;

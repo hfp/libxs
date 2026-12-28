@@ -59,7 +59,8 @@ Controls input processing and prediction strategy:
 - AUTO_DECOMPOSE (-1): choose among the applicable modes at
   build by trial (each is built on part of the corpus and scored
   on a held-back part: a class output by the Brier score of its
-  class distribution, a quantity by its error). Read the chosen mode from
+  class distribution with two classes and by its log-loss with more,
+  a quantity by its error; see `set_loss`). Read the chosen mode from
   `libxs_predict_query_t::decompose`.
 - RAW (0): no decomposition, standard kNN (default).
 - SPREAD: sum/diff modes for anti-correlated pairs (2 series).
@@ -235,7 +236,7 @@ void libxs_predict_set_forest(libxs_predict_t* model,
 | Setter        | Values                                                                 |
 | ------------- | ---------------------------------------------------------------------- |
 | `set_central` | Vote of a many-valued output: 1 median, 2 mean, 0 (default) chosen per output at build; negative also prints the choice. |
-| `set_loss`    | Error the build's trials decide by (mean or median, reach, neighbor counts, decomposition, window and shape, the blend with the last value): 2 squared, for a forecast scored by squared error; 0 or 1 (default) absolute. Not saved. |
+| `set_loss`    | Error the build's trials decide by (mean or median, reach, neighbor counts, decomposition, window and shape, the blend with the last value), as `libxs_predict_loss_t`. Continuous outputs: `SQUARED` for a forecast scored by squared error, else `ABSOLUTE`. Class outputs in the decomposition trial: `MISS`, `BRIER` or `LOGLOSS`; by default Brier with two classes and log-loss with more. A call sets the family of its kind; `AUTO` (0) resets both. Not saved. |
 | `set_quantity` | Non-zero: every output is a quantity (averaged, scored by its error, a regression forest), even one of few integers; 0 (default) reads an output of at most 64 integers as a choice among them. Not saved. |
 | `set_neighbors` | Neighbors the vote reads: k>0 pins it, 0 (default) derives it, k<0 selects it per output at build by trial (for a discrete output the largest count not told apart from the best). Persisted. |
 | `set_reach`   | Further clusters a flat vote gathers from, scanned by the nearest any member can be and stopped once none can hold one of the k nearest: n>0 at most n, n<0 decided at build by trial (with or without at most \|n\|), 0 (default) that trial at 4, `LIBXS_PREDICT_REACH_NONE` none. With a reach in effect, an output voting through a focus reads the k nearest of all clusters whatever the cap. Set before build; persisted. |
@@ -835,7 +836,7 @@ All are read at build and default to the behavior without them.
 | `LIBXS_PREDICT_ENSEMBLE`        | Overrides `libxs_predict_set_series_ensemble` at build (same values). |
 | `LIBXS_PREDICT_PERSIST`         | 0 leaves a series forecast as the model gives it instead of drawing it toward the last value as far as the build measured (as `libxs_predict_set_series_persist` with 0). |
 | `LIBXS_PREDICT_GLOBAL`          | 0 lets a series query read the nearest windows of its cluster only, as before 2.1; by default it reads those of the whole series. |
-| `LIBXS_PREDICT_LOSS`            | Overrides `libxs_predict_set_loss` at build (same values). |
+| `LIBXS_PREDICT_LOSS`            | Overrides `libxs_predict_set_loss` at build (same values; 0 resets both families). |
 | `LIBXS_PREDICT_RF_FRONTIER`     | N > 0 builds each forest tree in up to N (at most 64) frontier parts; the trees are the same. Off by default. |
 | `LIBXS_PREDICT_RF_RANDOM`       | Split kind of a regression forest: 1 cuts at random points (extremely randomized trees), 0 at the best point; unset, it is scored per output at build. |
 | `LIBXS_PREDICT_RF_SEED`         | Seed of the forest's bootstraps, split trials and held-back rows (default 1013). Other seeds draw other forests of the same kind, to measure how much a result owes to the draw. |

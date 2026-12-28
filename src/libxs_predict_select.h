@@ -282,6 +282,7 @@ LIBXS_API_INLINE libxs_predict_t* internal_libxs_predict_decompose_make(
     probe->coord = (0 != score) ? LIBXS_PREDICT_SCORE : LIBXS_PREDICT_RANK;
     probe->central = model->central;
     probe->loss = model->loss;
+    probe->closs = model->closs;
     probe->quantity = model->quantity;
     probe->consistency = model->consistency;
     probe->smooth = model->smooth;
@@ -397,8 +398,10 @@ LIBXS_API_INLINE double internal_libxs_predict_decompose_probe(
                     model->entries[i].inputs, j, NULL, dist,
                     dist + LIBXS_PREDICT_BRIERCAP, LIBXS_PREDICT_BRIERCAP,
                     NULL, NULL, kind[j], 0) : 0;
-                if (0 < ns && ns <= LIBXS_PREDICT_BRIERCAP) {
-                  /* Brier score, halved to the range of a miss */
+                const int closs = internal_libxs_predict_closs(model, kind[j]);
+                if (0 < ns && ns <= LIBXS_PREDICT_BRIERCAP
+                  && LIBXS_PREDICT_LOSS_MISS != closs)
+                {
                   double sq = 0, pt = 0;
                   int k;
                   for (k = 0; k < ns; ++k) {
@@ -406,7 +409,14 @@ LIBXS_API_INLINE double internal_libxs_predict_decompose_probe(
                     sq += q * q;
                     if (LIBXS_ROUNDX(int, dist[k]) == LIBXS_ROUNDX(int, actual)) pt = q;
                   }
-                  err += 0.5 * (1.0 - 2.0 * pt + sq);
+                  if (LIBXS_PREDICT_LOSS_LOGLOSS == closs) {
+                    /* in units of a uniform guess; a class held at nothing costs a half-row's worth */
+                    err += -log(LIBXS_MAX(pt, 0.5 / probe->nentries))
+                      / log((double)LIBXS_MAX(kind[j], 2));
+                  }
+                  else { /* Brier score, halved to the range of a miss */
+                    err += 0.5 * (1.0 - 2.0 * pt + sq);
+                  }
                 }
                 else {
                   err += (LIBXS_ROUNDX(int, pred[j]) == LIBXS_ROUNDX(int, actual))
@@ -703,6 +713,7 @@ internal_libxs_predict_neighbors_prep(libxs_predict_t* model, int ntasks)
       probe->decompose = model->decompose;
       probe->central = model->central;
       probe->loss = model->loss;
+      probe->closs = model->closs;
       probe->quantity = model->quantity;
       probe->consistency = model->consistency;
       probe->smooth = model->smooth;

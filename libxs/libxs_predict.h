@@ -56,6 +56,19 @@ typedef enum libxs_predict_decompose_t {
   LIBXS_PREDICT_HKNN    = 6
 } libxs_predict_decompose_t;
 
+/**
+ * Error by which the build's trials decide, see libxs_predict_set_loss. The
+ * first two kinds score continuous outputs, the others class outputs.
+ */
+typedef enum libxs_predict_loss_t {
+  LIBXS_PREDICT_LOSS_AUTO     = 0,
+  LIBXS_PREDICT_LOSS_ABSOLUTE = 1,
+  LIBXS_PREDICT_LOSS_SQUARED  = 2,
+  LIBXS_PREDICT_LOSS_MISS     = 3,
+  LIBXS_PREDICT_LOSS_BRIER    = 4,
+  LIBXS_PREDICT_LOSS_LOGLOSS  = 5
+} libxs_predict_loss_t;
+
 /** Per-input coordinate the neighbour distance is taken in. */
 typedef enum libxs_predict_coord_t {
   /** Sentinel: choose at build by trial, see libxs_predict_set_coordinate. */
@@ -422,13 +435,29 @@ LIBXS_API void libxs_predict_set_central(libxs_predict_t* model, int mode);
  * Select the error by which the build decides what it tries on held-back data:
  * the mean or median of the neighbors (libxs_predict_set_central), the reach,
  * the neighbor counts, the decomposition, the window and its shape, and the
- * blend with the last value (libxs_predict_set_series).
+ * blend with the last value (libxs_predict_set_series). A kind applies to the
+ * outputs it can score, and a call sets that family alone; AUTO resets both.
  *
- * loss == 2: squared error, for a forecast scored by it: on ETTh1 the
- *   normalized MSE goes from 0.0853 to 0.0814 (and the MAE from 0.2213 to
- *   0.2177), while on the monthly sunspot series, scored by absolute error,
- *   it costs up to 0.6 at the near steps.
- * loss == 1 or 0 (default): absolute error.
+ * Continuous outputs:
+ * LIBXS_PREDICT_LOSS_SQUARED: squared error, for a forecast scored by it: on
+ *   ETTh1 the normalized MSE goes from 0.0853 to 0.0814 (and the MAE from
+ *   0.2213 to 0.2177), while on the monthly sunspot series, scored by absolute
+ *   error, it costs up to 0.6 at the near steps.
+ * LIBXS_PREDICT_LOSS_ABSOLUTE or AUTO (default): absolute error.
+ *
+ * Class outputs, as the decomposition trial scores them; the neighbor-count
+ * trial scores them by misses whatever is set:
+ * LIBXS_PREDICT_LOSS_MISS: misses of the reported class.
+ * LIBXS_PREDICT_LOSS_BRIER: Brier score of the class distribution.
+ * LIBXS_PREDICT_LOSS_LOGLOSS: log-loss of the class distribution, a held-out
+ *   class given less than half a fitted row's worth counted at that much.
+ * AUTO (default): Brier with two classes, log-loss with more. A score that
+ *   reads only the probability given to what happened is local; with more
+ *   than two outcomes log-loss is the only proper one (Bernardo 1979), while
+ *   with two every proper score is, and Brier's bounded tail is the steadier
+ *   on the hundred-odd rows a small table holds back. A two-class output
+ *   judged by the area under the ROC curve is best chosen by Brier as well:
+ *   ranked on so few rows, the area picks candidates by chance.
  * LIBXS_PREDICT_LOSS overrides the setting at build. Must be called before
  * build; the setting is not saved, a loaded model forecasts as it was built.
  */
