@@ -202,6 +202,35 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_pair_cmp(
 
 
 /**
+ * Feature a node tries at its trial: a permutation of the features keyed by the
+ * node's seed (cycle-walked Feistel rounds). A fixed-step walk would leave only
+ * as many candidate sets as there are features; this draws any subset.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_rf_feat(int trial, int nfeat, size_t seed)
+{
+  int result = 0;
+  if (1 < nfeat) {
+    const unsigned int key = (unsigned int)(seed ^ (seed >> 32)) * 0x9E3779B1u;
+    unsigned int h = 1, mask, x = (unsigned int)trial;
+    while ((1u << (2 * h)) < (unsigned int)nfeat) ++h;
+    mask = (1u << h) - 1;
+    do { /* walk the cycle until the value names a feature */
+      unsigned int l = x >> h, r = x & mask, round;
+      for (round = 0; round < 4; ++round) {
+        const unsigned int t = r;
+        unsigned int f = (r ^ (key + round * 0x85EBCA6Bu)) * 0xC2B2AE35u;
+        f ^= f >> 15; f *= 0x27D4EB2Fu; f ^= f >> 13;
+        r = (l ^ f) & mask; l = t;
+      }
+      x = (l << h) | r;
+    } while (x >= (unsigned int)nfeat);
+    result = (int)x;
+  }
+  return result;
+}
+
+
+/**
  * Split of a node found over the sorted column: every distinct value the subset
  *  holds is a candidate, and the subset is sorted once per candidate feature.
  */
@@ -224,7 +253,6 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_sort(
   double mu = 0;
   int trial, i;
   int keys_pool = 0, ord_pool = 0;
-  const size_t feat_coprime = libxs_coprime2((size_t)nfeat);
   /* sorting an order over one column reaches the radix path in libxs_sort,
    * which a value/index pair cannot: its comparator is not recognized */
   double* keys = values_scratch;
@@ -252,8 +280,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_sort(
       mu /= nsub;
     }
     for (trial = 0; trial < nfeatsub; ++trial) {
-      const int f = (int)(LIBXS_SHUFFLE_INDEX(
-        (size_t)trial, (size_t)nfeat, feat_coprime, seed) % (size_t)nfeat);
+      const int f = internal_libxs_predict_rf_feat(trial, nfeat, seed);
       int nleft, nright, nmiss = 0, both;
       for (i = 0; i < nsub; ++i) {
         const double v = entries[subset[i]].inputs[f];
@@ -431,7 +458,6 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
   /* a slot past the last bin for absent values (see the binning) */
   const size_t per = (size_t)(nbins + 1) * width;
   const int both_ok = (LIBXS_PREDICT_RF_MISSMAX >= nfeat) ? 1 : 0;
-  const size_t feat_coprime = libxs_coprime2((size_t)nfeat);
   double best_score = -1.0, mu = 0;
   int nfused = (int)(LIBXS_PREDICT_RF_HISTMAX / (per * sizeof(double)));
   int acc_pool = 0, fsel_pool = 0;
@@ -455,8 +481,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
     /* the same draw the sorted search makes, so the two paths differ in the
      * resolution of the candidates and in nothing else */
     for (i = 0; i < nfeatsub; ++i) {
-      fsel[i] = (int)(LIBXS_SHUFFLE_INDEX((size_t)i, (size_t)nfeat,
-        feat_coprime, seed) % (size_t)nfeat);
+      fsel[i] = internal_libxs_predict_rf_feat(i, nfeat, seed);
     }
     if (0 != regress) {
       for (i = 0; i < nsub; ++i) mu += entries[subset[i]].outputs[output_idx];
@@ -645,7 +670,6 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_random(
   internal_libxs_predict_rf_build_node_t* node, size_t seed,
   int output_idx, int min_leaf)
 {
-  const size_t feat_coprime = libxs_coprime2((size_t)nfeat);
   double best = -1.0, mu = 0;
   int trial, i;
   node->feature = -1;
@@ -654,8 +678,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_random(
   for (i = 0; i < nsub; ++i) mu += entries[subset[i]].outputs[output_idx];
   if (0 < nsub) mu /= nsub;
   for (trial = 0; trial < nfeatsub; ++trial) {
-    const int f = (int)(LIBXS_SHUFFLE_INDEX(
-      (size_t)trial, (size_t)nfeat, feat_coprime, seed) % (size_t)nfeat);
+    const int f = internal_libxs_predict_rf_feat(trial, nfeat, seed);
     double lo = HUGE_VAL, hi = -HUGE_VAL;
     for (i = 0; i < nsub; ++i) { /* an absent value fails both */
       const double v = entries[subset[i]].inputs[f];
@@ -881,9 +904,9 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_part(
       || 0 == internal_libxs_predict_rf_split(entries, bins, stride,
         label_at, bin_edge, nbins, subset + si, nc, nfeat, nfeatsub,
         &split, &split_bin,
-        /* random points differ by tree, and a best split stays as it was */
+        /* candidates differ by tree, for a best split as for a random one */
         (size_t)si * 2654435761u + (size_t)nc
-          + ((0 != g->random) ? (size_t)g->tree * 0x51ED27u : 0) + g->seed,
+          + (size_t)g->tree * 0x51ED27u + g->seed,
         output_idx,
         label_off, regress, leaf_floor, nclass, g->values_scratch,
         g->index_scratch, g->random))
