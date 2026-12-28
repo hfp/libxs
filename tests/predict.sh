@@ -11,10 +11,11 @@
 # A gap is a value the corpus does not have, not a value that happens to be
 # zero, and the two are only distinguishable in what the model refuses to do
 # with them. A mode that reads coordinates independently answers from the ones
-# it has; a rotation mixes every coordinate into every output and a tree sorts
-# on one at a time, so neither can express a gap and both refuse to build.
-# Refusing is the property under test: the failure it prevents is a model that
-# answers confidently from a coordinate it never had.
+# it has, and a forest learns at every split which side an absent input takes.
+# A rotation mixes every coordinate into every output, and the tree of hknn
+# sorts on one at a time with no side to record, so neither can express a gap
+# and both refuse to build. Refusing is the property under test: the failure it
+# prevents is a model that answers confidently from a coordinate it never had.
 set -eo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd -P)
@@ -44,7 +45,7 @@ head -n $((NROWS + 1)) ./predict_crystal.csv >"${CSV}"
 
 RUN="./predict_crystal.x ${CSV} 0.2 2 0"
 
-for MODE in none fisher setdiff; do
+for MODE in none fisher setdiff rf; do
   OUT=$(${RUN} "${MODE}" gaps0.15 2>&1) || true
   if ! echo "${OUT}" | grep -q "^Accuracy:"; then
     echo "${MODE} did not answer over a corpus with gaps"
@@ -53,7 +54,7 @@ for MODE in none fisher setdiff; do
   fi
 done
 
-for MODE in pca rf hknn; do
+for MODE in pca hknn; do
   # a refusal is reported through the exit code as well as the text
   OUT=$(${RUN} "${MODE}" gaps0.15 2>&1) || true
   if ! echo "${OUT}" | grep -q "^Refused:"; then

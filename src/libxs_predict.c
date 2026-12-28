@@ -2990,42 +2990,53 @@ LIBXS_API_INLINE double internal_libxs_predict_vote(
 
 
 /**
- * The stored entries a query coincides with, for a vote among them: rows of the
- * same inputs can hold different values, and the first one scanned speaks for
- * none of the others. The scan is repeated at full depth, since such a group
- * can exceed the output's own count. An entry counts only with the query's
- * hash: coordinates can coincide where the inputs do not, and counting those
- * outvoted the row a query is attested by (internal_libxs_predict_coincide).
+ * The vote among the stored rows of the query's inputs: rows of the same inputs
+ * can hold different values, and the first one scanned speaks for none of the
+ * others. The rows are found by a scan of their own, by hash as well as by
+ * distance: coordinates can coincide where the inputs do not, and the nearest
+ * the neighbour scan keeps are then a sample of the tied points that need not
+ * hold any of them (internal_libxs_predict_coincide). Returns the number of
+ * rows, with the value of the largest weight among them and its share.
  */
-LIBXS_API_INLINE int internal_libxs_predict_matches(const libxs_predict_t* model,
-  int c, const internal_libxs_predict_cluster_t* cl,
-  int m, const double* inputs, int output_j, int nouts, int extrapolate,
-  const int* po_groups, int query_group,
+LIBXS_API_INLINE int internal_libxs_predict_matches(
+  const internal_libxs_predict_cluster_t* cl, int m, const double* inputs,
+  int output_j, int nouts, const int* po_groups, int query_group,
   const internal_libxs_predict_view_t* view, int missing, const uint64_t* qhash,
-  double* values, double* dists, double* weights)
+  double* value, double* share)
 {
-  double cand[LIBXS_PREDICT_KNN], dist[LIBXS_PREDICT_KNN], iw[LIBXS_PREDICT_KNN];
-  double best = 0;
-  int idx[LIBXS_PREDICT_KNN], cls[LIBXS_PREDICT_KNN];
-  int nfound = 0, exact = 0, settled = 0, result = 0, i;
-  internal_libxs_predict_gather(model, (NULL != model) ? model->reach_eff : 0,
-    c, cl, m, inputs, output_j, nouts, extrapolate, -1, NULL, po_groups,
-    query_group, cand, dist, &nfound, &exact, &settled, &best, view, missing,
-    qhash, iw, idx, cls, NULL, LIBXS_PREDICT_KNN, NULL);
-  for (i = 0; i < nfound; ++i) {
-    if (0.0 >= dist[i]) {
-      const internal_libxs_predict_cluster_t* const src
-        = (NULL != model && 0 <= cls[i]) ? &model->clusters[cls[i]] : cl;
-      const uint64_t* const hash = (NULL != model)
-        ? internal_libxs_predict_ehash(model, src, idx[i]) : NULL;
-      if (NULL == qhash || NULL == hash || *qhash == *hash) {
-        values[result] = cand[i];
-        dists[result] = 0;
-        weights[result] = iw[i];
-        ++result;
+  double vals[LIBXS_PREDICT_KNN], wgts[LIBXS_PREDICT_KNN], total = 0;
+  int nvals = 0, result = 0, i, v;
+  for (i = 0; i < cl->nentries; ++i) {
+    if ((NULL == po_groups || NULL == cl->sorted_idx || 0 > query_group
+        || po_groups[cl->sorted_idx[i]] == query_group)
+      && (NULL == qhash || NULL == cl->ihash || *qhash == cl->ihash[i])
+      && 0.0 == internal_libxs_predict_viewdist2(inputs,
+        cl->kd_pts + (size_t)i * m, m, view, missing))
+    {
+      const double vi = cl->raw_outputs[(size_t)i * nouts + output_j];
+      const double wi = (NULL != cl->eweight) ? cl->eweight[i] : 1.0;
+      v = 0;
+      while (v < nvals && vals[v] != vi) ++v;
+      /* a value beyond the capacity counts in the total only */
+      if (v < nvals) wgts[v] += wi;
+      else if (nvals < LIBXS_PREDICT_KNN) {
+        vals[nvals] = vi;
+        wgts[nvals] = wi;
+        ++nvals;
       }
+      total += wi;
+      ++result;
     }
   }
+  if (0 < nvals && 0 < total) {
+    int top = 0;
+    for (v = 1; v < nvals; ++v) {
+      if (wgts[v] > wgts[top]) top = v;
+    }
+    *value = vals[top];
+    *share = wgts[top] / total;
+  }
+  else result = 0;
   return result;
 }
 
@@ -3049,7 +3060,7 @@ LIBXS_API_INLINE double internal_libxs_predict_classify2(
   if (NULL != confidence) *confidence = 0.0;
   if (NULL != out_variance) *out_variance = 0.0;
   if (nc > 0 && NULL != cl->raw_outputs) {
-    double mvals[LIBXS_PREDICT_KNN], mdist[LIBXS_PREDICT_KNN], mwgts[LIBXS_PREDICT_KNN];
+    double share = 1.0;
     best_val = cl->raw_outputs[output_j];
     internal_libxs_predict_gather(model, (NULL != model) ? model->reach_eff : 0,
       c, cl, m, inputs, output_j, nouts, extrapolate, skip_local, skip_set,
@@ -3060,15 +3071,10 @@ LIBXS_API_INLINE double internal_libxs_predict_classify2(
     if (0 != settled && 0 < nfound
       && 0 == internal_libxs_predict_many(cl, output_j, ndistinct))
     {
-      nmatch = internal_libxs_predict_matches(model, c, cl, m, inputs, output_j,
-        nouts, extrapolate, po_groups, query_group, view, missing, qhash,
-        mvals, mdist, mwgts);
+      nmatch = internal_libxs_predict_matches(cl, m, inputs, output_j, nouts,
+        po_groups, query_group, view, missing, qhash, &best_val, &share);
     }
     if (0 < nmatch) {
-      double share = 1.0;
-      best_val = internal_libxs_predict_vote(cl, output_j, nouts, ndistinct,
-        extrapolate, central, mvals, mdist, mwgts, nmatch, 0/*exact*/,
-        0/*settled*/, best_val, &share, NULL, 0, NULL, NULL);
       /**
        * The share first, then the size of the group, which is what tells one
        * stored row from many that agree. The band lies above the one a vote of

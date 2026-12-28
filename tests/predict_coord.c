@@ -171,6 +171,8 @@ static int multiclass(int wide, int decompose, double quality, int* ncorrect)
  * says anything alone and a score lumps distinct inputs into one point. Every
  * cell is stored twice. A stored input must still be answered as an exact match,
  * by the model as built and as reloaded: the inputs, not their score, decide it.
+ * Its confidence is the share among the rows of its inputs and then their
+ * number, which stays above what a vote of neighbours at a distance can reach.
  * The inputs between them share the score of points of both classes, and their
  * vote must say so rather than take whichever tied points were stored first.
  */
@@ -208,7 +210,7 @@ static int collide(int decompose)
         double predicted;
         libxs_predict_eval(NULL, m, stored, &predicted, &info, 0);
         if (LIBXS_ROUNDX(int, predicted) == ((i / 12 + j / 12) & 1)
-          && NULL != info.confidence && 1.0 == info.confidence[0])
+          && NULL != info.confidence && 1.0 - 0.5E-6 < info.confidence[0])
         {
           ++nexact;
         }
