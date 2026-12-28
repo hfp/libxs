@@ -2989,6 +2989,47 @@ LIBXS_API_INLINE double internal_libxs_predict_vote(
 }
 
 
+/**
+ * The stored entries a query coincides with, for a vote among them: rows of the
+ * same inputs can hold different values, and the first one scanned speaks for
+ * none of the others. The scan is repeated at full depth, since such a group
+ * can exceed the output's own count. An entry counts only with the query's
+ * hash: coordinates can coincide where the inputs do not, and counting those
+ * outvoted the row a query is attested by (internal_libxs_predict_coincide).
+ */
+LIBXS_API_INLINE int internal_libxs_predict_matches(const libxs_predict_t* model,
+  int c, const internal_libxs_predict_cluster_t* cl,
+  int m, const double* inputs, int output_j, int nouts, int extrapolate,
+  const int* po_groups, int query_group,
+  const internal_libxs_predict_view_t* view, int missing, const uint64_t* qhash,
+  double* values, double* dists, double* weights)
+{
+  double cand[LIBXS_PREDICT_KNN], dist[LIBXS_PREDICT_KNN], iw[LIBXS_PREDICT_KNN];
+  double best = 0;
+  int idx[LIBXS_PREDICT_KNN], cls[LIBXS_PREDICT_KNN];
+  int nfound = 0, exact = 0, settled = 0, result = 0, i;
+  internal_libxs_predict_gather(model, (NULL != model) ? model->reach_eff : 0,
+    c, cl, m, inputs, output_j, nouts, extrapolate, -1, NULL, po_groups,
+    query_group, cand, dist, &nfound, &exact, &settled, &best, view, missing,
+    qhash, iw, idx, cls, NULL, LIBXS_PREDICT_KNN, NULL);
+  for (i = 0; i < nfound; ++i) {
+    if (0.0 >= dist[i]) {
+      const internal_libxs_predict_cluster_t* const src
+        = (NULL != model && 0 <= cls[i]) ? &model->clusters[cls[i]] : cl;
+      const uint64_t* const hash = (NULL != model)
+        ? internal_libxs_predict_ehash(model, src, idx[i]) : NULL;
+      if (NULL == qhash || NULL == hash || *qhash == *hash) {
+        values[result] = cand[i];
+        dists[result] = 0;
+        weights[result] = iw[i];
+        ++result;
+      }
+    }
+  }
+  return result;
+}
+
+
 LIBXS_API_INLINE double internal_libxs_predict_classify2(
   const libxs_predict_t* model, int c, const internal_libxs_predict_cluster_t* cl,
   int m, const double* inputs, int output_j, int nouts,
@@ -3004,20 +3045,51 @@ LIBXS_API_INLINE double internal_libxs_predict_classify2(
   double dists[LIBXS_PREDICT_KNN];
   double iw[LIBXS_PREDICT_KNN];
   double best_val = 0.0;
-  int nfound = 0, exact = 0, settled = 0;
+  int nfound = 0, exact = 0, settled = 0, nmatch = 0;
   if (NULL != confidence) *confidence = 0.0;
   if (NULL != out_variance) *out_variance = 0.0;
   if (nc > 0 && NULL != cl->raw_outputs) {
+    double mvals[LIBXS_PREDICT_KNN], mdist[LIBXS_PREDICT_KNN], mwgts[LIBXS_PREDICT_KNN];
     best_val = cl->raw_outputs[output_j];
     internal_libxs_predict_gather(model, (NULL != model) ? model->reach_eff : 0,
       c, cl, m, inputs, output_j, nouts, extrapolate, skip_local, skip_set,
       po_groups, query_group,
       candidates, dists, &nfound, &exact, &settled, &best_val, view,
       missing, qhash, iw, NULL, NULL, NULL, 0, gscan);
-    best_val = internal_libxs_predict_vote(cl, output_j, nouts, ndistinct,
-      extrapolate, central, candidates, dists, iw, nfound, exact,
-      settled, best_val, confidence, out_variance, quantile,
-      out_lower, out_upper);
+    /* an entry held out is not settled and keeps the first of its duplicates */
+    if (0 != settled && 0 < nfound
+      && 0 == internal_libxs_predict_many(cl, output_j, ndistinct))
+    {
+      nmatch = internal_libxs_predict_matches(model, c, cl, m, inputs, output_j,
+        nouts, extrapolate, po_groups, query_group, view, missing, qhash,
+        mvals, mdist, mwgts);
+    }
+    if (0 < nmatch) {
+      double share = 1.0;
+      best_val = internal_libxs_predict_vote(cl, output_j, nouts, ndistinct,
+        extrapolate, central, mvals, mdist, mwgts, nmatch, 0/*exact*/,
+        0/*settled*/, best_val, &share, NULL, 0, NULL, NULL);
+      /**
+       * The share first, then the size of the group, which is what tells one
+       * stored row from many that agree. The band lies above the one a vote of
+       * neighbours at a distance breaks its ties in: sharing it ranked a
+       * unanimous neighbourhood among the unanimous matches.
+       */
+      if (NULL != confidence) {
+        *confidence = (1.0 - 1E-6) * share
+          + 1E-6 * (0.5 + 0.5 * nmatch / (nmatch + 1.0));
+      }
+      if (NULL != out_lower && NULL != out_upper && quantile > 0) {
+        *out_lower = best_val;
+        *out_upper = best_val;
+      }
+    }
+    else {
+      best_val = internal_libxs_predict_vote(cl, output_j, nouts, ndistinct,
+        extrapolate, central, candidates, dists, iw, nfound, exact,
+        settled, best_val, confidence, out_variance, quantile,
+        out_lower, out_upper);
+    }
     /**
      * A unanimous vote reads 1 however far its voters are, so among the many
      * queries a dense corpus answers unanimously the share cannot say which to
@@ -3033,7 +3105,7 @@ LIBXS_API_INLINE double internal_libxs_predict_classify2(
       double mean = 0;
       int i;
       for (i = 0; i < nfound; ++i) mean += dists[i];
-      *confidence = (1.0 - 1E-6) * *confidence + 1E-6 / (1.0 + mean / nfound);
+      *confidence = (1.0 - 1E-6) * *confidence + 0.5E-6 / (1.0 + mean / nfound);
     }
   }
   else if (NULL != out_lower && NULL != out_upper && quantile > 0) {
