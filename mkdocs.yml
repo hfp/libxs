@@ -74,7 +74,7 @@ nav:
   - RNG: libxs_rng.md
 - Samples:
   - Tokenizer: samples/libxs_tokenizer.md
-  - Converse: samples/libxs_converse.md
+  - Retrieval: samples/libxs_retrieval.md
   - Registry: samples/libxs_registry.md
   - Predict: samples/libxs_predict.md
   - Rosetta: samples/libxs_rosetta.md

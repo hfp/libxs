@@ -1,0 +1,38 @@
+# kind|question|file|text: the answer must come from the file and contain the text.
+# I: the question names an identifier, P: it paraphrases the passage,
+# N: the files hold no answer and none may be given.
+# A lowercase kind is a known miss: reported, but it does not fail the check.
+I|What does libxs_timer_tick do?|libxs_timer.md|libxs_timer_tick(void)
+I|What does libxs_predict_save do?|libxs_predict.md|int libxs_predict_save(
+I|What does libxs_registry_extract do?|libxs_reg.md|int libxs_registry_extract(
+I|What does libxs_hash_iso3309 do?|libxs_hash.md|libxs_hash_iso3309(const void* data
+I|What does libxs_rng_set_seed do?|libxs_rng.md|void libxs_rng_set_seed(
+I|What does libxs_mhd_read_header do?|libxs_mhd.md|int libxs_mhd_read_header(
+I|What does libxs_barrier_wait do?|libxs_sync.md|void libxs_barrier_wait(
+I|What does libxs_stridist do?|libxs_str.md|int libxs_stridist(
+I|What does libxs_hist_query_percentile do?|libxs_hist.md|void libxs_hist_query_percentile(
+I|What does libxs_cpuid_vlen do?|libxs_cpuid.md|int libxs_cpuid_vlen(
+I|What is LIBXS_PTRACE?|index.md|attach a debugger
+I|What is LIBXS_DUMP_FILES?|index.md|print the listed files
+p|How do I measure the elapsed time of a code section?|libxs_timer.md|libxs_timer_
+p|How can I store a trained model in a file?|libxs_predict.md|libxs_predict_save
+P|How do I get a random double precision number?|libxs_rng.md|libxs_rng_f64
+P|How do I compute a checksum of a memory buffer?|libxs_hash.md|
+p|How do I find out which vector instruction sets the processor supports?|libxs_cpuid.md|
+p|How do I compare two strings ignoring case?|libxs_str.md|libxs_striequal
+p|How do I delete an entry from the key-value store?|libxs_reg.md|libxs_registry_remove
+p|How do I write an image as a PNG file?|libxs_mhd.md|libxs_png_write
+p|How do I make threads wait until all of them have arrived?|libxs_sync.md|libxs_barrier_wait
+p|How do I get the median of the collected samples?|libxs_hist.md|libxs_hist_query_median
+P|How do I destroy a memory pool?|libxs_malloc.md|libxs_free_pool
+p|How do I read training data from a text file with columns?|libxs_predict.md|libxs_predict_load_csv
+N|What is the capital of France?||
+N|How do I bake bread?||
+N|What is kubernetes?||
+N|How do I use the library with CUDA?||
+N|How do I export a model to ONNX?||
+N|How do I read a JPEG image?||
+N|Does the registry support transactions?||
+N|How do I encrypt a buffer with AES?||
+N|How do I parse a JSON document?||
+N|How do I open a network socket?||

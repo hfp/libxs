@@ -79,6 +79,7 @@ if(LIBXS_BUILD_SAMPLES)
     ozaki
     ozaki_names
     predict
+    retrieval
     scratch
     sync
     syrk

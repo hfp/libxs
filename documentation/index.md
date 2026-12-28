@@ -206,7 +206,7 @@ printed by the first LIBXS process on the system only.
 | Sample        | Description                                     |
 |---------------|-------------------------------------------------|
 | [tokenizer]   | Reversible configurable metatokenizer           |
-| [converse]    | Extractive summarization via tokenized fprints  |
+| [retrieval]   | Cited answers from Markdown files               |
 | [registry]    | Registry dispatch microbenchmark                |
 | [predict]     | Fingerprint-guided parameter prediction         |
 | [rosetta]     | Hierarchical type discovery on opaque data      |
@@ -224,7 +224,7 @@ printed by the first LIBXS process on the system only.
 | [sync]        | Lock implementation microbenchmarks             |
 
 [tokenizer]: samples/libxs_tokenizer.md
-[converse]: samples/libxs_converse.md
+[retrieval]: samples/libxs_retrieval.md
 [registry]: samples/libxs_registry.md
 [predict]: samples/libxs_predict.md
 [rosetta]: samples/libxs_rosetta.md

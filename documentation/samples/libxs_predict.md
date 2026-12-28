@@ -11,10 +11,12 @@ Twelve executables demonstrating fingerprint-guided prediction:
 - **predict_discharge** — River discharge forecasting via sliding-window
   kNN with day-of-year seasonality (USGS NWIS daily streamflow).
 - **predict_soi** — Southern Oscillation Index prediction from
-  anti-correlated Tahiti/Darwin sea level pressure using SPREAD
-  decomposition (sum/diff modes).
+  anti-correlated Tahiti/Darwin sea level pressure, against RAW
+  concatenation and a single series.
 - **predict_stock** — Paired-stock timeseries prediction from CSV
   using SPREAD decomposition on two correlated price series.
+- **predict_ccm** — Convergent cross mapping: whether one series drives
+  another, from how well the nearest windows of one estimate the other.
 - **predict_crystal** — Crystal system classification from composition
   features (AFLOW ICSD, 7 classes, 60K entries).
 - **predict_bits** — Held-out code length under the model against the
@@ -128,6 +130,19 @@ the novel column is a calibration.
 `GFLOPS` is loaded as an output like every other column. A zero column means it
 is withheld and is hidden from the report. Where it is published, the report
 additionally weighs every shape by the throughput of its tuned parameters.
+
+## Per-Window Errors
+
+`PREDICT_ERRORS=file` makes `predict_soi`, `predict_stock` (prices) and
+`predict_ett` append one line per held-out window and step: the table's label,
+the window's origin, the step, and the signed error. Two tables, or two runs
+such as ETT with one channel and with seven, can then be compared window by
+window, e.g. by a Diebold-Mariano test. `predict_stock` in `vol` mode writes
+one line per window for the variance over the horizon (step 5), with the actual
+variance as a fifth column: a loss such as QLIKE needs both.
+
+    PREDICT_ERRORS=ett1.err ./predict_ett.x predict_ett.csv 1
+    PREDICT_ERRORS=ett7.err ./predict_ett.x predict_ett.csv 7
 ## predict_params
 
 Train a prediction model from a CSV file and save it for later use.
@@ -245,11 +260,14 @@ Tab-delimited RDB format.
 ## predict_soi
 
 Southern Oscillation Index prediction from anti-correlated sea level
-pressure at Tahiti and Darwin using SPREAD decomposition.
+pressure at Tahiti and Darwin, reported for both series, for their RAW
+concatenation, and for Tahiti alone. The decomposition of both series
+and of Tahiti alone is selected at build unless named; `spread` names
+the sum/diff modes of the two series (Tahiti alone is then read as it is).
 
 ### Usage
 
-    ./predict_soi.x <tahiti_file> <darwin_file> [train_fraction] [compress[Q]] [consist[C]] [hknn|rf]
+    ./predict_soi.x <tahiti_file> <darwin_file> [train_fraction] [compress[Q]] [consist[C]] [spread|hknn|rf]
 
     WINDOW=n   Fix the window (default: auto). A negative value selects it by
                trial; WINDOW=-w also offers w as a candidate.
@@ -270,13 +288,71 @@ PCA/SPREAD decomposition.
 
 ### Usage
 
-    ./predict_stock.x <csv_file> [columns] [train_fraction] [compress[Q]] [consist[C]] [hknn|rf]
+    ./predict_stock.x <csv_file> [columns] [train_fraction] [compress[Q]] [consist[C]] [hknn|rf] [vol]
 
     columns    Comma-separated 0-based column indices (default: 1,2).
+    vol        Forecast the squared daily log returns (percent squared)
+               instead of the prices, as the neighbours' mean, without
+               differencing and without the blend with the last value. The
+               squared returns are read as ratios to their mean over the 250
+               days before (a year of trading days), and every forecast is
+               multiplied back: a level that slow follows a change of regime,
+               which the 20 days of a window would take for a spike. The
+               variance over the horizon is scored by MSE and QLIKE, next to
+               the last value and the window's mean, and as the price interval
+               it implies: the 5-day log return inside +-z times its root, at
+               80% and 95%, by coverage, width (percent) and interval score.
 
 ### Example
 
     ./predict_stock.x stocks.csv 1,2,3
+    ./predict_stock.x stocks.csv 1,2 vol
+## predict_ccm
+
+Convergent cross mapping (Sugihara et al., Science 2012). Windows of E values,
+tau steps apart, of one series are the inputs; the other series at the same
+time is the output. The model is a plain kNN (E+1 neighbours, their mean),
+built on a library of windows from the first half of the series and scored on
+the second half by the correlation of estimate and truth. If X drives Y, the
+history of Y carries X, and "Y xmap X" rises with the size of the library;
+without that, it stays flat.
+
+E and tau are chosen per series, by how well its own windows forecast it one
+step ahead within the first half (simplex projection), from E=2 up. The skill
+at the whole library is tested against 99 copies of the estimated series
+shifted in time by 10% to 90% of its length: a shift keeps each series' own
+structure, its periods included, and loses only the alignment. The verdict
+"X drives Y" needs p <= 0.05 and a rise with the library.
+
+### Usage
+
+    ./predict_ccm.x [csv_file colx coly] [E] [tau] [n] [r2]
+
+    colx, coly 0-based CSV columns; rows that do not parse are skipped.
+    E          Window length; 0 (default) chooses it.
+    tau        Lag between window values; 0 (default) chooses it.
+    n          Points of the coupled logistic maps without a file (1000).
+    r2         The columns are prices, cross-mapped as squared daily log
+               returns (volatility).
+
+Without a file, two coupled logistic maps, once with X driving Y (0.1) and Y
+weakly driving X (0.02), once with X driving Y only. Both find X driving Y
+(Y xmap X 0.94 and 0.84, p 0.01). The weak link rises too (0.36), but no more
+than for a shifted Y, whose own near-periodic orbit carries as much: the test
+does not claim it. On ETT (hourly), the load HUFL drives the oil temperature
+at E=4 (p 0.04) but not at the E=3 the trial picks (p 0.09); with 17,420
+points and 2 x 99 surrogates, that run takes about a minute. On the squared
+returns of AMD and INTC, the test reads AMD driving INTC (INTC xmap AMD 0.085,
+p 0.01; the reverse 0.050, p 0.06). The skill is small, and a market shock
+both stocks feel on the same day can show up as coupling that no shift
+removes.
+
+### Example
+
+    ./predict_ccm.x
+    ./predict_ccm.x predict_ett.csv 1 7 4 6
+    ./predict_ccm.x stocks.csv 1 2 r2
+
 ## predict_crystal
 
 Crystal system prediction (7-class classification) from chemical

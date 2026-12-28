@@ -43,15 +43,13 @@ function(libxs_add_fortran_program target rel_dir output_name)
   endif()
 endfunction()
 
-# Keep the supplied corpora and normalizer data beside their executables.
+# Keep the supplied corpora beside their executables.
 file(
   GLOB LIBXS_SAMPLE_DATA
   CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/predict/*.csv"
   "${CMAKE_CURRENT_SOURCE_DIR}/predict/*.tsv"
   "${CMAKE_CURRENT_SOURCE_DIR}/predict/*.dat"
-  "${CMAKE_CURRENT_SOURCE_DIR}/converse/*.rules"
-  "${CMAKE_CURRENT_SOURCE_DIR}/converse/*.norms"
 )
 foreach(data_file IN LISTS LIBXS_SAMPLE_DATA)
   file(RELATIVE_PATH rel_file "${CMAKE_CURRENT_SOURCE_DIR}" "${data_file}")
@@ -113,73 +111,6 @@ if(LIBXS_FORTRAN)
     target_link_libraries(libxs_sample_pack PRIVATE OpenMP::OpenMP_Fortran)
   endif()
 endif()
-
-set(LIBXS_CONVERSE_DIR "${PROJECT_SOURCE_DIR}/samples/converse")
-
-add_library(
-  libxs_sample_converse_core
-  OBJECT
-  "${LIBXS_CONVERSE_DIR}/converse.c"
-)
-add_library(
-  libxs_sample_converse_qa
-  OBJECT
-  "${LIBXS_CONVERSE_DIR}/converse_qa.c"
-  "${LIBXS_CONVERSE_DIR}/converse_recomb.c"
-)
-add_library(
-  libxs_sample_converse_lm
-  OBJECT
-  "${LIBXS_CONVERSE_DIR}/converse_lm.c"
-  "${LIBXS_CONVERSE_DIR}/converse_hier.c"
-)
-
-foreach(
-  target
-  IN
-  ITEMS
-    libxs_sample_converse_core
-    libxs_sample_converse_qa
-    libxs_sample_converse_lm
-)
-  libxs_common_target_setup(${target})
-endforeach()
-
-libxs_add_c_program(
-  libxs_sample_converse
-  samples/converse
-  converse
-  "${LIBXS_CONVERSE_DIR}/main_all.c"
-  $<TARGET_OBJECTS:libxs_sample_converse_core>
-  $<TARGET_OBJECTS:libxs_sample_converse_qa>
-  $<TARGET_OBJECTS:libxs_sample_converse_lm>
-)
-libxs_add_c_program(
-  libxs_sample_converse_qa_exe
-  samples/converse
-  converse-qa
-  "${LIBXS_CONVERSE_DIR}/main_qa.c"
-  $<TARGET_OBJECTS:libxs_sample_converse_core>
-  $<TARGET_OBJECTS:libxs_sample_converse_qa>
-)
-libxs_add_c_program(
-  libxs_sample_converse_lm_exe
-  samples/converse
-  converse-lm
-  "${LIBXS_CONVERSE_DIR}/main_lm.c"
-  $<TARGET_OBJECTS:libxs_sample_converse_core>
-  $<TARGET_OBJECTS:libxs_sample_converse_lm>
-)
-
-libxs_add_c_program(
-  libxs_sample_converse_norm samples/converse converse-norm
-  "${LIBXS_CONVERSE_DIR}/main_norm.c" "${LIBXS_CONVERSE_DIR}/converse_norm.c"
-  $<TARGET_OBJECTS:libxs_sample_converse_core>
-)
-
-libxs_add_c_program(libxs_sample_summarize samples/converse summarize
-                    "${PROJECT_SOURCE_DIR}/samples/converse/summarize.c"
-)
 
 libxs_add_c_program(libxs_sample_fprint samples/fprint fprint
                     "${PROJECT_SOURCE_DIR}/samples/fprint/fprint.c"
@@ -291,6 +222,10 @@ libxs_add_c_program(libxs_sample_paircnt_dd samples/spatial paircnt_dd
 
 libxs_add_c_program(libxs_sample_tokenizer samples/tokenizer tokenizer
                     "${PROJECT_SOURCE_DIR}/samples/tokenizer/tokenizer.c"
+)
+
+libxs_add_c_program(libxs_sample_retrieval samples/retrieval retrieval
+                    "${PROJECT_SOURCE_DIR}/samples/retrieval/retrieval.c"
 )
 
 # These sample directories enable OpenMP in their GNU Make builds.
