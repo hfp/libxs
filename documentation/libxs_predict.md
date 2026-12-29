@@ -76,7 +76,12 @@ Controls input processing and prediction strategy:
 - RF: Random Forest per output, 64 trees by default (see
   `libxs_predict_set_forest`). An integral output spanning
   at most 128 levels is classified, any other output is
-  regressed. Persisted in save/load.
+  regressed. Unless the caller names the number of trees,
+  boosted trees (small trees grown one after another on what
+  is still wrong) join the forest: rows held back at build
+  (the latest of a series) end the rounds, weigh both, and tell
+  how much stored rows equal to a query count. Persisted in
+  save/load.
 - HKNN: hierarchical kNN. An output-aware partition replaces
   the clustering step; inference is kNN within each partition.
 
@@ -244,7 +249,7 @@ void libxs_predict_set_forest(libxs_predict_t* model,
 | `set_coordinate` | Coordinate an input contributes to the distance (`libxs_predict_coord_t`, default `LIBXS_PREDICT_AUTO_COORD`). |
 | `set_floor`   | Floor (0..1) the confidence rescalings pull toward; 0 (default) disables them. Persisted. |
 | `set_missing` | Non-zero: `load_csv` admits rows with an empty or unparsable input field as absent (NaN) instead of skipping them (default 0). Call before push. |
-| `set_forest`  | `LIBXS_PREDICT_RF` trees per output (ntrees>0, default 64) and depth (max_depth>0 fixed, 0 (default) derived from the entry count, <0 selected per output at build). Call before build; not persisted. |
+| `set_forest`  | `LIBXS_PREDICT_RF` trees per output (ntrees>0: that many and no boosted trees, default 64 and boosted trees) and depth (max_depth>0 fixed, 0 (default) derived from the entry count, <0 selected per output at build). Call before build; not persisted. |
 
 ```C
 typedef enum libxs_predict_coord_t {
@@ -655,7 +660,8 @@ stores no global entry order, so it abstains from
 `libxs_predict_inverse` and from recency weighting, also after
 saving it again. Version 2 adds a CRC32 trailer, so a truncated
 or corrupted file is rejected. Version 3 carries the members of a
-series ensemble and the weight of the last value in a series forecast.
+series ensemble, the weight of the last value in a series forecast, and
+the boosted trees of a forest.
 
 ## CSV Import
 
@@ -840,4 +846,4 @@ All are read at build and default to the behavior without them.
 | `LIBXS_PREDICT_RF_FRONTIER`     | N > 0 builds each forest tree in up to N (at most 64) frontier parts; the trees are the same. Off by default. |
 | `LIBXS_PREDICT_RF_RANDOM`       | Split kind of a regression forest: 1 cuts at random points (extremely randomized trees), 0 at the best point; unset, it is scored per output at build. |
 | `LIBXS_PREDICT_RF_SEED`         | Seed of the forest's bootstraps, split trials and held-back rows (default 1013). Other seeds draw other forests of the same kind, to measure how much a result owes to the draw. |
-| `LIBXS_PREDICT_RF_RATE`         | Shrinkage of the forest's boosted corrections (default 0.1, applied to regression outputs). Setting it also enables corrections for classification outputs; 0 or less disables them. Corrections stop by the error on held-back rows: the latest of a series, else rows spread over the corpus. |
+| `LIBXS_PREDICT_RF_RATE`         | Step of the boosted trees that join a forest (default 0.1, at most 1); 0 or less leaves the forest alone. A forest of a named size corrects its leaves with this step instead: a quantity by default, a class only if the variable is set. |

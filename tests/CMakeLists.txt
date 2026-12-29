@@ -24,6 +24,7 @@ set(
   perm
   perm_sort
   predict_blend
+  predict_boost
   predict_calib
   predict_coord
   predict_focus

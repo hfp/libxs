@@ -58,9 +58,10 @@
 #  define LIBXS_PREDICT_RF_HISTMAX 65536
 #endif
 /**
- * Shrinkage applied to each boosted stage. Regression uses it by default. A
- * folded vote share is already unbiased, so folded outputs attempt corrections
- * only when the RF_RATE environment variable is set explicitly.
+ * Step of a boosted tree (libxs_predict_gbt.h), or of a correction to the leaves
+ * of a forest that answers alone. There regression uses it by default. A folded
+ * vote share is already unbiased, so folded outputs attempt corrections only when
+ * the RF_RATE environment variable is set explicitly.
  */
 #if !defined(LIBXS_PREDICT_RF_RATE)
 #  define LIBXS_PREDICT_RF_RATE 0.1
@@ -2297,6 +2298,36 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_leafof(
 
 
 /**
+ * Leaves of nt trees (at most LIBXS_PREDICT_RF_LOCKSTEP), descended together.
+ * On entry leaf holds zero for a tree to read and -1 for one to skip, and on
+ * return the node reached, or -1 where there is none.
+ */
+LIBXS_API_INLINE void internal_libxs_predict_rf_leaves(
+  const internal_libxs_predict_rf_tree_t* trees, int nt, const double* inputs,
+  int* leaf)
+{
+  int active = 1, v;
+  for (v = 0; v < nt; ++v) {
+    if (NULL == trees[v].nodes || 0 >= trees[v].nnodes) leaf[v] = -1;
+  }
+  while (0 != active) {
+    active = 0;
+    for (v = 0; v < nt; ++v) {
+      const int at = leaf[v];
+      if (0 <= at && at < trees[v].nnodes && UINT16_MAX != trees[v].nodes[at].feature) {
+        const internal_libxs_predict_rf_node_t* const nd = &trees[v].nodes[at];
+        leaf[v] = at + (INTERNAL_LIBXS_PREDICT_RF_LEFT(nd, inputs) ? 1 : nd->data.right);
+        active = 1;
+      }
+    }
+  }
+  for (v = 0; v < nt; ++v) {
+    if (leaf[v] >= trees[v].nnodes) leaf[v] = -1;
+  }
+}
+
+
+/**
  * Held-back score of the read-out as it currently stands: how many rows it gets
  * wrong, and how far its scores sit from the truth. The count is what the
  * read-out promises, so it decides; the distance breaks its ties, so a stage
@@ -2661,28 +2692,12 @@ LIBXS_API_INLINE double internal_libxs_predict_rf_eval_output_impl(
     /* the leaves of the next group of trees, found together and read in order */
     if (0 == u) {
       const int nt = LIBXS_MIN(LIBXS_PREDICT_RF_LOCKSTEP, rf->ntrees - t);
-      int active = 1, v;
+      int v;
       for (v = 0; v < nt; ++v) {
-        const internal_libxs_predict_rf_tree_t* const tv = &rf->trees[base + t + v];
-        leaf[v] = (NULL != tv->nodes && 0 < tv->nnodes && (0 > calib_fold
-          || calib_fold == ((base + t + v) % LIBXS_PREDICT_RF_CALIB_FOLDS)))
-          ? 0 : -1;
+        leaf[v] = (0 > calib_fold || calib_fold == ((base + t + v)
+          % LIBXS_PREDICT_RF_CALIB_FOLDS)) ? 0 : -1;
       }
-      while (0 != active) {
-        active = 0;
-        for (v = 0; v < nt; ++v) {
-          const internal_libxs_predict_rf_tree_t* const tv = &rf->trees[base + t + v];
-          const int at = leaf[v];
-          if (0 <= at && at < tv->nnodes && UINT16_MAX != tv->nodes[at].feature) {
-            const internal_libxs_predict_rf_node_t* const nd = &tv->nodes[at];
-            leaf[v] = at + (INTERNAL_LIBXS_PREDICT_RF_LEFT(nd, inputs) ? 1 : nd->data.right);
-            active = 1;
-          }
-        }
-      }
-      for (v = 0; v < nt; ++v) {
-        if (leaf[v] >= rf->trees[base + t + v].nnodes) leaf[v] = -1;
-      }
+      internal_libxs_predict_rf_leaves(tree, nt, inputs, leaf);
     }
     if (0 <= calib_fold
       && calib_fold != ((base + t) % LIBXS_PREDICT_RF_CALIB_FOLDS))
@@ -2803,15 +2818,23 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_dist_impl(
   const int nc = LIBXS_CLMP((NULL != rf->nclass) ? rf->nclass[output_idx] : 1, 1, 128);
   const int base = output_idx * rf->ntrees;
   double bscore[128], scale = 1.0;
-  int nvalid = 0, t, k;
+  int leaf[LIBXS_PREDICT_RF_LOCKSTEP], nvalid = 0, t, k;
   memset(bscore, 0, sizeof(bscore));
   memset(dist, 0, 128 * sizeof(double));
   for (t = 0; t < rf->ntrees; ++t) {
     const internal_libxs_predict_rf_tree_t* const tree = &rf->trees[base + t];
-    const int ni = (0 > calib_fold
-      || calib_fold == ((base + t) % LIBXS_PREDICT_RF_CALIB_FOLDS))
-      ? internal_libxs_predict_rf_leafof(tree, inputs) : -1;
-    if (0 <= ni && ni < tree->nnodes) {
+    const int u = t % LIBXS_PREDICT_RF_LOCKSTEP;
+    int ni;
+    if (0 == u) {
+      const int nt = LIBXS_MIN(LIBXS_PREDICT_RF_LOCKSTEP, rf->ntrees - t);
+      for (k = 0; k < nt; ++k) {
+        leaf[k] = (0 > calib_fold || calib_fold == ((base + t + k)
+          % LIBXS_PREDICT_RF_CALIB_FOLDS)) ? 0 : -1;
+      }
+      internal_libxs_predict_rf_leaves(tree, nt, inputs, leaf);
+    }
+    ni = leaf[u];
+    if (0 <= ni) {
       const double lp = tree->nodes[ni].data.leafp;
       dist[tree->nodes[ni].label & 127] += (0 < lp) ? lp : 1.0;
       if (NULL != tree->incr) {
@@ -2837,15 +2860,6 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_dist_impl(
     }
   }
   return nvalid;
-}
-
-
-LIBXS_API_INLINE int internal_libxs_predict_rf_dist(
-  const internal_libxs_predict_rf_t* rf, int output_idx, const double* inputs,
-  double dist[128])
-{
-  return internal_libxs_predict_rf_dist_impl(rf, output_idx, inputs, dist, -1,
-    (NULL != rf->power) ? rf->power[output_idx] : 1.0);
 }
 
 
@@ -2952,15 +2966,6 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_power_fit(libxs_predict_t* model
   LIBXS_PREDICT_FREE(weight, weight_pool);
   LIBXS_PREDICT_FREE(label, label_pool);
   LIBXS_PREDICT_FREE(lnd, lnd_pool);
-}
-
-
-LIBXS_API_INLINE double internal_libxs_predict_rf_eval_output(
-  const internal_libxs_predict_rf_t* rf, int output_idx,
-  const double* inputs, double* confidence, double* variance)
-{
-  return internal_libxs_predict_rf_eval_output_impl(rf, output_idx, inputs,
-    confidence, variance, -1, NULL);
 }
 
 

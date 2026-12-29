@@ -159,7 +159,8 @@ static int check_team_build_case(int ntrees)
 
 static int check_team_build(void)
 {
-  int result = check_team_build_case(2);
+  int result = check_team_build_case(0); /* with boosted trees */
+  if (EXIT_SUCCESS == result) result = check_team_build_case(2);
   if (EXIT_SUCCESS == result) result = check_team_build_case(8);
   return result;
 }

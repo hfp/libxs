@@ -264,6 +264,43 @@ LIBXS_API_INLINE size_t internal_libxs_predict_rf_tree_write(unsigned char* dst,
 
 
 /**
+ * The boosted trees and what their answers are weighed with: per output the
+ * weight, the vote of stored rows, the starting scores (none: no trees) and the
+ * trees, then the stored rows' hashes and, a column at a time, their outputs and
+ * weights. scratch as for the trees. With dst NULL the size is returned.
+ */
+LIBXS_API_INLINE size_t internal_libxs_predict_gbt_write(unsigned char* dst,
+  const internal_libxs_predict_rf_t* rf, double* scratch)
+{
+  size_t result = 0;
+  int i, k;
+  for (i = 0; i < rf->noutputs; ++i) {
+    const internal_libxs_predict_gbt_t* const gbt = rf->gbt + i;
+    const int kn = (0 < gbt->ntrees) ? gbt->kn : 0;
+    WRITE_F64(gbt->weight);
+    WRITE_F64(gbt->prior);
+    WRITE_U8(kn);
+    if (0 < kn) {
+      WRITE_BLK(gbt->bias, (size_t)kn * sizeof(double));
+      WRITE_U32(gbt->ntrees);
+      for (k = 0; k < gbt->ntrees; ++k) {
+        WRITE_U32(gbt->trees[k].nnodes);
+        result += internal_libxs_predict_rf_tree_write(
+          (NULL != dst) ? (dst + result) : NULL, &gbt->trees[k], scratch);
+      }
+    }
+  }
+  WRITE_U32(rf->nseen);
+  if (0 < rf->nseen) {
+    const size_t n = (size_t)rf->nseen, stride = (size_t)rf->noutputs + 1;
+    WRITE_BLK(rf->seen, n * sizeof(uint64_t));
+    for (i = 0; i <= rf->noutputs; ++i) WRITE_DENC(rf->seen_out + i, n, stride);
+  }
+  return result;
+}
+
+
+/**
  * Derive per-output variance from the serialized raw outputs. Loaded models
  * carry raw_outputs but not out_var, and eval reads out_var to score the
  * confidence of many-valued outputs; without this a loaded model would report
@@ -726,8 +763,9 @@ LIBXS_API_INLINE size_t internal_libxs_predict_flat_write(unsigned char* dst,
       const int ncal = rf->noutputs * LIBXS_PREDICT_RF_CALIB;
       for (j = 0; j < ncal; ++j) WRITE_F64(rf->calib[j]);
     }
-    /* the power of each output's class distribution, from version 3 */
-    WRITE_U8(NULL != rf->power ? 1 : 0);
+    /* from version 3: the power of each output's class distribution, and with the
+     * second bit the boosted trees, which follow the forest's */
+    WRITE_U8((NULL != rf->power ? 1 : 0) | (NULL != rf->gbt ? 2 : 0));
     if (NULL != rf->power) {
       for (j = 0; j < rf->noutputs; ++j) WRITE_F64(rf->power[j]);
     }
@@ -741,6 +779,10 @@ LIBXS_API_INLINE size_t internal_libxs_predict_flat_write(unsigned char* dst,
         WRITE_BLK(tree->incr, (size_t)tree->nnodes
           * (size_t)rf->nclass[c / rf->ntrees] * sizeof(double));
       }
+    }
+    if (NULL != rf->gbt) {
+      result += internal_libxs_predict_gbt_write(
+        (NULL != dst) ? (dst + result) : NULL, rf, rf_scratch);
     }
   }
   result += internal_libxs_predict_escape_write(
@@ -801,9 +843,14 @@ LIBXS_API int libxs_predict_save(const libxs_predict_t* model, void* buffer, siz
     }
     if (0 == hknn && NULL != model->rf) { /* sizes the forest's columns */
       const int total_trees = model->rf->ntrees * model->rf->noutputs;
-      int maxnodes = 1;
+      int maxnodes = 1, j;
       for (c = 0; c < total_trees; ++c) {
         maxnodes = LIBXS_MAX(maxnodes, model->rf->trees[c].nnodes);
+      }
+      for (c = 0; NULL != model->rf->gbt && c < model->rf->noutputs; ++c) {
+        for (j = 0; j < model->rf->gbt[c].ntrees; ++j) {
+          maxnodes = LIBXS_MAX(maxnodes, model->rf->gbt[c].trees[j].nnodes);
+        }
       }
       rf_scratch = (double*)LIBXS_PREDICT_MALLOC(
         (size_t)maxnodes * sizeof(double), rf_scratch_pool);
@@ -2047,6 +2094,72 @@ LIBXS_API_INLINE int internal_libxs_predict_ens_read(libxs_predict_t* model,
 }
 
 
+/** Reads what internal_libxs_predict_gbt_write wrote; rf_free releases it. */
+LIBXS_API_INLINE int internal_libxs_predict_gbt_load(const unsigned char** src,
+  const unsigned char* end, int ninp, internal_libxs_predict_rf_t* rf)
+{
+  const size_t stride = (size_t)rf->noutputs + 1;
+  int result = EXIT_SUCCESS, i, k;
+  uint32_t n = 0;
+  rf->gbt = (internal_libxs_predict_gbt_t*)calloc((size_t)rf->noutputs,
+    sizeof(internal_libxs_predict_gbt_t));
+  if (NULL == rf->gbt) result = EXIT_FAILURE;
+  for (i = 0; i < rf->noutputs && EXIT_SUCCESS == result; ++i) {
+    internal_libxs_predict_gbt_t* const gbt = rf->gbt + i;
+    const int nc = (0 != rf->regress[i]) ? 1 : rf->nclass[i];
+    uint8_t kn = 0;
+    result = internal_libxs_predict_read(src, end, &gbt->weight, 8);
+    if (EXIT_SUCCESS == result) result = internal_libxs_predict_read(src, end, &gbt->prior, 8);
+    if (EXIT_SUCCESS == result) result = internal_libxs_predict_read(src, end, &kn, 1);
+    /* no trees, one score, or one per class */
+    if (0 != kn && ((2 < nc) ? nc : 1) != kn) result = EXIT_FAILURE;
+    if (0 == kn) gbt->weight = 0;
+    for (k = 0; k < kn && EXIT_SUCCESS == result; ++k) {
+      result = internal_libxs_predict_read(src, end, &gbt->bias[k], 8);
+    }
+    if (EXIT_SUCCESS == result && 0 != kn) {
+      result = internal_libxs_predict_read(src, end, &n, 4);
+      if (EXIT_SUCCESS == result) result = internal_libxs_predict_avail(*src, end, n, 4);
+      if (EXIT_SUCCESS == result && (INT_MAX < n || 0 != n % kn)) result = EXIT_FAILURE;
+      if (EXIT_SUCCESS == result) {
+        gbt->kn = kn;
+        gbt->trees = (internal_libxs_predict_rf_tree_t*)calloc((size_t)n + 1,
+          sizeof(internal_libxs_predict_rf_tree_t));
+        if (NULL != gbt->trees) gbt->ntrees = (int)n;
+        else result = EXIT_FAILURE;
+      }
+      for (k = 0; k < gbt->ntrees && EXIT_SUCCESS == result; ++k) {
+        result = internal_libxs_predict_read(src, end, &n, 4);
+        if (0 == n || INT_MAX < n) result = EXIT_FAILURE;
+        if (EXIT_SUCCESS == result) {
+          result = internal_libxs_predict_rf_tree_read(
+            src, end, ninp, (int)n, 1, &gbt->trees[k]);
+        }
+      }
+    }
+  }
+  if (EXIT_SUCCESS == result) result = internal_libxs_predict_read(src, end, &n, 4);
+  if (EXIT_SUCCESS == result && 0 < n) {
+    result = (INT_MAX < n) ? EXIT_FAILURE
+      : internal_libxs_predict_avail(*src, end, n, sizeof(uint64_t));
+    if (EXIT_SUCCESS == result) {
+      rf->seen = (uint64_t*)malloc((size_t)n * sizeof(uint64_t));
+      rf->seen_out = (double*)malloc((size_t)n * stride * sizeof(double));
+      if (NULL == rf->seen || NULL == rf->seen_out) result = EXIT_FAILURE;
+    }
+    if (EXIT_SUCCESS == result) {
+      result = internal_libxs_predict_read(src, end, rf->seen, (size_t)n * sizeof(uint64_t));
+    }
+    for (i = 0; i <= rf->noutputs && EXIT_SUCCESS == result; ++i) {
+      result = internal_libxs_predict_denc_read(src, end, rf->seen_out + i, (size_t)n, stride);
+    }
+    rf->nseen = (int)n;
+    rf->mseen = ninp;
+  }
+  return result;
+}
+
+
 LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
 {
   libxs_predict_t* model = NULL;
@@ -2315,7 +2428,7 @@ LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
     }
     if (EXIT_SUCCESS == ok && src < end && model->decompose == LIBXS_PREDICT_RF) {
       uint16_t rf_ntrees = 0, rf_nouts = 0;
-      int j;
+      int hasgbt = 0, j;
       if (EXIT_SUCCESS == ok) {
         ok = internal_libxs_predict_read(&src, end, &rf_ntrees, 2);
       }
@@ -2397,7 +2510,8 @@ LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
             if (EXIT_SUCCESS == ok && 2 < version) {
               uint8_t haspower = 0;
               ok = internal_libxs_predict_read(&src, end, &haspower, 1);
-              if (EXIT_SUCCESS == ok && 0 != haspower) {
+              hasgbt = (0 != (haspower & 2)) ? 1 : 0;
+              if (EXIT_SUCCESS == ok && 0 != (haspower & 1)) {
                 ok = internal_libxs_predict_avail(src, end,
                   (size_t)rf_nouts, sizeof(double));
                 if (EXIT_SUCCESS == ok) {
@@ -2444,6 +2558,9 @@ LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
                   }
                 }
               }
+            }
+            if (EXIT_SUCCESS == ok && 0 != hasgbt) {
+              ok = internal_libxs_predict_gbt_load(&src, end, (int)ninp, rf);
             }
           }
           else ok = EXIT_FAILURE;

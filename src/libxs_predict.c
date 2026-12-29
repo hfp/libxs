@@ -509,6 +509,25 @@ typedef struct internal_libxs_predict_rf_team_t {
   volatile int failed;
 } internal_libxs_predict_rf_team_t;
 
+/** The boosted trees of one output, and how its answer is composed. */
+typedef struct internal_libxs_predict_gbt_t {
+  /** Round by round one tree per score: class by class, or a single one for two
+   *  classes (the log-odds of the second) and for a quantity. */
+  internal_libxs_predict_rf_tree_t* trees;
+  double bias[128];
+  /** Share of the boosted trees in the answer; the rest is the forest's. */
+  double weight;
+  /** Rows the answer counts for beside stored rows that equal the query, or
+   *  negative where these get no vote. */
+  double prior;
+  int ntrees, kn;
+} internal_libxs_predict_gbt_t;
+
+typedef struct internal_libxs_predict_seen_row_t {
+  uint64_t hash;
+  int row;
+} internal_libxs_predict_seen_row_t;
+
 typedef struct internal_libxs_predict_rf_t {
   internal_libxs_predict_rf_tree_t* trees;
   /** Build-only calibration fold per corpus row, encoded as fold+1 or zero. */
@@ -588,6 +607,18 @@ typedef struct internal_libxs_predict_rf_t {
   /** Bins per input, zero where the corpus is too small for any node to reach
    *  the width that makes a histogram cheaper than a sorted search. */
   int nbins;
+  /** Per output, NULL where the forest answers alone. */
+  internal_libxs_predict_gbt_t* gbt;
+  /**
+   * The rows built from: the hash of their mseen inputs, ascending, and beside
+   * it their outputs and weight. Boosted trees smooth over the rows they were
+   * fitted to, where a forest's leaves hold them. NULL where no output asks.
+   */
+  uint64_t* seen;
+  double* seen_out;
+  int nseen, mseen;
+  /** Build-only: what the tasks boosting the outputs share. */
+  struct internal_libxs_predict_gbt_ctx_t* gbt_ctx;
 } internal_libxs_predict_rf_t;
 
 typedef struct {
@@ -1008,6 +1039,16 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_free(internal_libxs_predict_rf_t
     free(rf->power);
     free(rf->build_team);
     free(rf->unit_end);
+    if (NULL != rf->gbt) {
+      int i, t;
+      for (i = 0; i < rf->noutputs; ++i) {
+        for (t = 0; t < rf->gbt[i].ntrees; ++t) free(rf->gbt[i].trees[t].nodes);
+        free(rf->gbt[i].trees);
+      }
+      free(rf->gbt);
+    }
+    free(rf->seen);
+    free(rf->seen_out);
     free(rf);
   }
 }
@@ -4699,6 +4740,7 @@ LIBXS_API_INLINE void internal_libxs_predict_input_groups(libxs_predict_t* model
 
 
 #include "libxs_predict_rf.h"
+#include "libxs_predict_gbt.h"
 #include "libxs_predict_hknn.h"
 
 
@@ -6833,7 +6875,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_grow(libxs_barrier_t* team,
       if (0 == LIBXS_ATOMIC_LOAD(
         &model->sync_failed, LIBXS_ATOMIC_SEQ_CST))
       {
-        internal_libxs_predict_rf_boost(model);
+        if (0 >= internal_libxs_predict_gbt_rate(model)) internal_libxs_predict_rf_boost(model);
         internal_libxs_predict_rf_calibrate_oob(model);
       }
       else model->built = 0;
@@ -6844,6 +6886,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_grow(libxs_barrier_t* team,
     {
       result = EXIT_FAILURE;
     }
+    else internal_libxs_predict_gbt_build(team, model, tid, ntasks);
   }
   return result;
 }
@@ -8262,10 +8305,16 @@ LIBXS_API void libxs_predict_eval_batch_task(
     && NULL == model->decompose_mat && 1 >= model->nbank
     && NULL == model->transforms && 0 >= model->floor
     && 0 >= model->quantile
-    && 0 != internal_libxs_predict_rf_batchable(model->rf))
+    && (NULL != model->rf->gbt || 0 != internal_libxs_predict_rf_batchable(model->rf)))
   {
-    internal_libxs_predict_rf_eval_batch_folded(model->rf, inputs_batch, m,
-      outputs_batch, n, begin, end);
+    if (NULL != model->rf->gbt) {
+      internal_libxs_predict_gbt_eval_batch(model->rf, inputs_batch, m,
+        outputs_batch, begin, end);
+    }
+    else {
+      internal_libxs_predict_rf_eval_batch_folded(model->rf, inputs_batch, m,
+        outputs_batch, n, begin, end);
+    }
   }
   else {
     for (i = begin; i < end; ++i) {
