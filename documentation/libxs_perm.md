@@ -436,37 +436,6 @@ int libxs_kdtree2d_nearest(const double* pts, const int* idx,
   double x, double y, double max_dist2);
 ```
 
-## Spatial Index
-
-```C
-typedef struct libxs_spatial_t {
-  uint64_t* codes;
-  void** values;
-  int n;
-} libxs_spatial_t;
-
-int libxs_spatial_build(libxs_spatial_t* sp,
-  const libxs_registry_t* registry);
-int libxs_spatial_build_codes(libxs_spatial_t* sp,
-  const uint64_t codes[], void* const values[], int n);
-int libxs_spatial_nearest(const libxs_spatial_t* sp,
-  uint64_t query_code, int k, void** out_values);
-void libxs_spatial_destroy(libxs_spatial_t* sp);
-```
-
-An index of values sorted by a 64-bit locality code, such as
-`libxs_hilbert`. `libxs_spatial_build` takes the codes from the first
-eight bytes of each key of a [registry](libxs_reg.md) (keys of at least
-eight bytes), and
-`libxs_spatial_build_codes` from parallel arrays, which it copies; use the
-latter when the registry key is not a locality code. Both return
-EXIT_SUCCESS, or EXIT_FAILURE for invalid arguments, an empty input, or a
-failed allocation. The values are stored as pointers, not copied.
-
-`libxs_spatial_nearest` writes up to k values whose codes are numerically
-closest to query_code to out_values and returns how many were written.
-`libxs_spatial_destroy` releases the index.
-
 ## Smooth Sorting
 
 ```C

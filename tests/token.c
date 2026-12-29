@@ -22,12 +22,7 @@
 int main(int argc, char* argv[])
 {
   static const unsigned char input[] = "Who is Alice? Alice saw 123.";
-  static const unsigned char meta_input[] =
-    "M\xC3\xA9" "tatokenization carries syllables exactly.";
   const size_t input_size = sizeof(input) - 1;
-  const size_t meta_input_size = sizeof(meta_input) - 1;
-  libxs_token_stream_t meta_stream;
-  libxs_tokenizer_t* tokenizer = NULL;
   libxs_lexeme_stream_t stream;
   libxs_lexeme_stream_t inflect_stream;
   libxs_lexeme_stream_t plain_stream;
@@ -42,11 +37,9 @@ int main(int argc, char* argv[])
   int lexrule_count = 0;
   int saw_question = 0, saw_entity = 0, saw_stop = 0, saw_number = 0;
   unsigned int first_alice = 0, second_alice = 0;
-  int granularity;
   int result = EXIT_SUCCESS;
   LIBXS_UNUSED(argc); LIBXS_UNUSED(argv);
 
-  libxs_token_stream_init(&meta_stream);
   libxs_lexeme_stream_init(&stream);
   libxs_lexeme_stream_init(&inflect_stream);
   libxs_lexeme_stream_init(&plain_stream);
@@ -55,146 +48,10 @@ int main(int argc, char* argv[])
     result = EXIT_FAILURE;
   }
   if (EXIT_SUCCESS == result
-    && sizeof(libxs_token_t) != (size_t)LIBXS_TOKEN_BYTES)
-  {
-    FPRINTF(stderr, "ERROR line #%i: token size\n", __LINE__);
-    result = EXIT_FAILURE;
-  }
-  if (EXIT_SUCCESS == result
     && sizeof(libxs_lexeme_t) != (size_t)LIBXS_LEXEME_BYTES)
   {
     FPRINTF(stderr, "ERROR line #%i: lexeme size\n", __LINE__);
     result = EXIT_FAILURE;
-  }
-  for (granularity = LIBXS_TOKEN_GRANULARITY_NATIVE;
-    granularity <= LIBXS_TOKEN_GRANULARITY_SYLLABLE
-      && EXIT_SUCCESS == result; ++granularity)
-  {
-    unsigned char* decoded = NULL;
-    size_t decoded_size = 0, token_pos = 0;
-    int saw_continued = 0, saw_kind = 0, saw_space = 0, saw_sentence_meta = 0;
-    if (NULL == tokenizer) tokenizer = libxs_tokenizer_create(granularity);
-    else result = libxs_tokenizer_set_granularity(tokenizer, granularity);
-    if (NULL == tokenizer
-      || granularity != libxs_tokenizer_granularity(tokenizer))
-    {
-      result = EXIT_FAILURE;
-    }
-    if (EXIT_SUCCESS == result) {
-      result = libxs_token_stream_encode(tokenizer, &meta_stream, meta_input,
-        meta_input_size);
-    }
-    if (EXIT_SUCCESS == result) {
-      result = libxs_token_stream_decode(&meta_stream, &decoded,
-        &decoded_size);
-    }
-    if (EXIT_SUCCESS == result
-      && (decoded_size != meta_input_size
-        || 0 != memcmp(decoded, meta_input, meta_input_size)))
-    {
-      FPRINTF(stderr, "ERROR line #%i: metatoken round-trip"
-        " (%i bytes decoded, expected %i)\n", __LINE__,
-        (int)decoded_size, (int)meta_input_size);
-      result = EXIT_FAILURE;
-    }
-    while (EXIT_SUCCESS == result && token_pos < meta_stream.size) {
-      size_t payload_size = 0;
-      size_t ncells = libxs_token_span(meta_stream.data, meta_stream.size,
-        token_pos, &payload_size);
-      const libxs_token_t* token = meta_stream.data + token_pos;
-      unsigned char payload[LIBXS_LEXEME_MAXBYTES + 1];
-      libxs_token_info_t info;
-      if (0 == ncells || 0 == payload_size
-        || EXIT_SUCCESS != libxs_token_read(meta_stream.data,
-          meta_stream.size, token_pos, payload, sizeof(payload), &info)
-        || info.cells != ncells || info.length != payload_size
-        || info.kind != libxs_token_kind(token))
-      {
-        result = EXIT_FAILURE;
-      }
-      else {
-        const int kind = libxs_token_kind(token);
-        size_t cell_pos;
-        for (cell_pos = 0; cell_pos < ncells; ++cell_pos) {
-          const libxs_token_t* cell = token + cell_pos;
-          size_t payload_pos;
-          for (payload_pos = 1 + libxs_token_len(cell);
-            payload_pos < LIBXS_TOKEN_BYTES; ++payload_pos)
-          {
-            if (0 != cell->raw[payload_pos]) result = EXIT_FAILURE;
-          }
-        }
-        if (ncells > 1) saw_continued = 1;
-        if ((LIBXS_TOKEN_GRANULARITY_WORD == granularity
-          || LIBXS_TOKEN_GRANULARITY_SYLLABLE == granularity)
-          && LIBXS_TOKEN_TEXT == kind)
-        {
-          saw_kind = 1;
-        }
-        if (LIBXS_TOKEN_SPACE == kind) saw_space = 1;
-        if (0 != libxs_token_is_sentence_end(token + ncells - 1)) {
-          saw_sentence_meta = 1;
-        }
-        token_pos += ncells;
-      }
-    }
-    if (EXIT_SUCCESS == result
-      && LIBXS_TOKEN_GRANULARITY_NATIVE != granularity
-      && (0 == saw_kind || 0 == saw_space || 0 == saw_sentence_meta))
-    {
-      result = EXIT_FAILURE;
-    }
-    if (EXIT_SUCCESS == result
-      && LIBXS_TOKEN_GRANULARITY_WORD == granularity
-      && 0 == saw_continued)
-    {
-      result = EXIT_FAILURE;
-    }
-    if (EXIT_SUCCESS != result) {
-      FPRINTF(stderr, "ERROR line #%i: metatoken granularity %i\n",
-        __LINE__, granularity);
-    }
-    free(decoded);
-    libxs_token_stream_release(&meta_stream);
-  }
-  libxs_tokenizer_destroy(tokenizer);
-  if (EXIT_SUCCESS == result) {
-    libxs_token_t lhs[2], rhs[1], prefix[1], longer[1];
-    memset(lhs, 0, sizeof(lhs));
-    memset(rhs, 0, sizeof(rhs));
-    memset(prefix, 0, sizeof(prefix));
-    memset(longer, 0, sizeof(longer));
-    lhs[0].raw[0] = (unsigned char)(3 | LIBXS_TOKEN_CONTINUED
-      | (LIBXS_TOKEN_TEXT << LIBXS_TOKEN_KIND_SHIFT));
-    lhs[1].raw[0] = (unsigned char)(3
-      | (LIBXS_TOKEN_TEXT << LIBXS_TOKEN_KIND_SHIFT));
-    rhs[0].raw[0] = (unsigned char)(6 | LIBXS_TOKEN_SENTENCE
-      | (LIBXS_TOKEN_PUNCT << LIBXS_TOKEN_KIND_SHIFT));
-    prefix[0].raw[0] = (unsigned char)(3 | LIBXS_TOKEN_SENTENCE
-      | (LIBXS_TOKEN_MARKUP << LIBXS_TOKEN_KIND_SHIFT));
-    longer[0].raw[0] = (unsigned char)(4
-      | (LIBXS_TOKEN_TEXT << LIBXS_TOKEN_KIND_SHIFT));
-    memcpy(lhs[0].raw + 1, "abc", 3);
-    memcpy(lhs[1].raw + 1, "def", 3);
-    memcpy(rhs[0].raw + 1, "abcdef", 6);
-    memcpy(prefix[0].raw + 1, "abc", 3);
-    memcpy(longer[0].raw + 1, "abc", 3);
-    prefix[0].raw[7] = 0xA5u;
-    if (0 == libxs_token_payload_equal(lhs, prefix)
-      || 0 != libxs_token_payload_equal(lhs, longer)
-      || 0 == libxs_token_payload_match(lhs, 2, 0, rhs, 1, 0)
-      || 0 != libxs_token_payload_match(lhs, 1, 0, rhs, 1, 0))
-    {
-      FPRINTF(stderr, "ERROR line #%i: payload matching\n", __LINE__);
-      result = EXIT_FAILURE;
-    }
-    rhs[0].raw[6] = (unsigned char)'x';
-    if (EXIT_SUCCESS == result
-      && 0 != libxs_token_payload_match(lhs, 2, 0, rhs, 1, 0))
-    {
-      FPRINTF(stderr, "ERROR line #%i: payload mismatch\n", __LINE__);
-      result = EXIT_FAILURE;
-    }
   }
   if (EXIT_SUCCESS == result) {
     result = libxs_lexeme_stream_reserve(&stream, 2);

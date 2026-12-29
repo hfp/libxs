@@ -149,8 +149,6 @@ HEADERS_MAIN := \
           $(ROOTINC)/$(PROJECT)_math.h \
           $(ROOTINC)/$(PROJECT)_mem.h \
           $(ROOTINC)/$(PROJECT)_mhd.h \
-          $(ROOTINC)/$(PROJECT)_mix.h \
-          $(ROOTINC)/$(PROJECT)_ngram.h \
           $(ROOTINC)/$(PROJECT)_ozaki.h \
           $(ROOTINC)/$(PROJECT)_pack.h \
           $(ROOTINC)/$(PROJECT)_perm.h \
@@ -171,9 +169,9 @@ SRCFILES := $(patsubst %,$(ROOTSRC)/%, \
           $(PROJECT)_cpuid_arm.c $(PROJECT)_cpuid_rv64.c $(PROJECT)_cpuid_x86.c \
           $(PROJECT)_hash.c $(PROJECT)_hist.c $(PROJECT)_main.c $(PROJECT)_malloc.c \
           $(PROJECT)_gemm.c $(PROJECT)_math.c $(PROJECT)_mem.c $(PROJECT)_mhd.c \
-          $(PROJECT)_mix.c $(PROJECT)_mpi.c $(PROJECT)_ngram.c $(PROJECT)_ozaki.c $(PROJECT)_pack.c $(PROJECT)_perm.c \
+          $(PROJECT)_mpi.c $(PROJECT)_ozaki.c $(PROJECT)_pack.c $(PROJECT)_perm.c \
           $(PROJECT)_predict.c $(PROJECT)_reg.c $(PROJECT)_rng.c $(PROJECT)_str.c \
-          $(PROJECT)_sync.c $(PROJECT)_syrk.c $(PROJECT)_tas.c $(PROJECT)_textrule.c \
+          $(PROJECT)_sync.c $(PROJECT)_syrk.c $(PROJECT)_tas.c \
           $(PROJECT)_timer.c $(PROJECT)_token.c $(PROJECT)_utils.c)
 
 OBJFILES := $(patsubst %,$(BLDDIR)/intel64/%.o,$(basename $(notdir $(SRCFILES))))
@@ -479,7 +477,6 @@ $(ROOTDIR)/$(DOCDIR)/tests/%.md: | $(ROOTDIR)/$(TSTDIR)/%.c $(ROOTDIR)/$(DOCDIR)
 		-e 's/\<Headeronly\>/Header-Only/g' \
 		-e 's/\<Hknn\>/HKNN/g' \
 		-e 's/\<Mhd\>/MHD/g' \
-		-e 's/\<Ngram\>/N-gram/g' \
 		-e 's/\<Png\>/PNG/g' \
 		-e 's/\<Str\>/String/g'); \
 	echo "# $${TITLE}" >$@; \

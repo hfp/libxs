@@ -220,10 +220,6 @@ libxs_add_c_program(libxs_sample_paircnt_dd samples/spatial paircnt_dd
                     "${PROJECT_SOURCE_DIR}/samples/spatial/paircnt_dd.c"
 )
 
-libxs_add_c_program(libxs_sample_tokenizer samples/tokenizer tokenizer
-                    "${PROJECT_SOURCE_DIR}/samples/tokenizer/tokenizer.c"
-)
-
 libxs_add_c_program(libxs_sample_retrieval samples/retrieval retrieval
                     "${PROJECT_SOURCE_DIR}/samples/retrieval/retrieval.c"
 )

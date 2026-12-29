@@ -48,9 +48,9 @@ typedef struct bench_serial_t {
 
 
 /**
- * Key sizes of interest: 8 is the malloc registry, 16 is libxs_textrule_t and
- * libxs_lexrule_t, 28 is internal_libxs_ngram_key_t and 32 the same if padded,
- * 48 is libxs_gemm_shape_t, and 64 is the largest key the registry accepts.
+ * Key sizes of interest: 8 is the malloc registry, 16 is libxs_lexrule_t, 28 is
+ * a key that is not a multiple of eight and 32 the same if padded, 48 is
+ * libxs_gemm_shape_t, and 64 is the largest key the registry accepts.
  */
 static const size_t bench_keysizes[] = { 8, 12, 16, 28, 32, 48, 64 };
 

@@ -54,7 +54,6 @@ nav:
   - Malloc: libxs_malloc.md
   - Memory: libxs_mem.md
   - String: libxs_str.md
-  - N-gram: libxs_ngram.md
   - Token: libxs_token.md
   - Timer: libxs_timer.md
   - CPUID: libxs_cpuid.md
@@ -69,11 +68,9 @@ nav:
   - Pack: libxs_pack.md
   - Perm: libxs_perm.md
   - Hist: libxs_hist.md
-  - Mix: libxs_mix.md
   - MHD: libxs_mhd.md
   - RNG: libxs_rng.md
 - Samples:
-  - Tokenizer: samples/libxs_tokenizer.md
   - Retrieval: samples/libxs_retrieval.md
   - Registry: samples/libxs_registry.md
   - Predict: samples/libxs_predict.md
@@ -105,8 +102,6 @@ nav:
   - Memory: tests/memory.md
   - MHD: tests/mhd.md
   - MHD PNG: tests/mhd_png.md
-  - Mix: tests/mix.md
-  - N-gram: tests/ngram.md
   - Pack: tests/pack.md
   - Perm: tests/perm.md
   - Perm Sort: tests/perm_sort.md

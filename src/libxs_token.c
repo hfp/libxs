@@ -33,10 +33,6 @@ struct libxs_lexicon_t {
   unsigned int size;
 };
 
-struct libxs_tokenizer_t {
-  int granularity;
-};
-
 
 LIBXS_API_INLINE
 int internal_libxs_lexicon_reserve(libxs_lexicon_t* lexicon,
@@ -271,7 +267,7 @@ int internal_libxs_lexeme_normalize_punct(char* out, int out_size,
 
 
 LIBXS_API_INLINE
-size_t internal_libxs_token_codepoint_size(const unsigned char* text,
+size_t internal_libxs_lexeme_codepoint_size(const unsigned char* text,
   size_t size, size_t pos)
 {
   return libxs_utf8_size(text, size, pos);
@@ -279,97 +275,14 @@ size_t internal_libxs_token_codepoint_size(const unsigned char* text,
 
 
 LIBXS_API_INLINE
-int internal_libxs_token_is_sentence_char(unsigned char ch)
+int internal_libxs_lexeme_is_sentence_char(unsigned char ch)
 {
   return ('.' == ch || '?' == ch || '!' == ch) ? 1 : 0;
 }
 
 
 LIBXS_API_INLINE
-int internal_libxs_token_is_word_char(unsigned char ch)
-{
-  int result = 0;
-  if (0 != isalpha(ch) || '_' == ch || 0x80u <= ch) result = 1;
-  return result;
-}
-
-
-LIBXS_API_INLINE
-int internal_libxs_token_is_vowel(unsigned char ch)
-{
-  int result = 0;
-  const unsigned char lower = (unsigned char)tolower(ch);
-  if ('a' == lower || 'e' == lower || 'i' == lower
-    || 'o' == lower || 'u' == lower || 'y' == lower)
-  {
-    result = 1;
-  }
-  return result;
-}
-
-
-LIBXS_API_INLINE
-size_t internal_libxs_token_syllable_end(const unsigned char* text,
-  size_t start, size_t end)
-{
-  size_t result = end;
-  size_t pos = start;
-  int seen_vowel = 0;
-  while (pos < end) {
-    const unsigned char ch = text[pos];
-    size_t step = internal_libxs_token_codepoint_size(text, end, pos);
-    if (1 == step && pos > start && 0 != seen_vowel
-      && 0 == internal_libxs_token_is_vowel(ch)
-      && pos + 1 < end && 0 != internal_libxs_token_is_vowel(text[pos + 1]))
-    {
-      result = pos;
-      pos = end;
-    }
-    else {
-      if (1 == step && 0 != internal_libxs_token_is_vowel(ch)) seen_vowel = 1;
-      pos += step;
-    }
-  }
-  return result;
-}
-
-
-LIBXS_API_INLINE
-int internal_libxs_token_emit(libxs_token_stream_t* stream,
-  const unsigned char* text, size_t length, int kind, int sentence)
-{
-  int result = EXIT_FAILURE;
-  if (NULL != stream && NULL != text && length > 0
-    && kind >= LIBXS_TOKEN_LITERAL && kind <= LIBXS_TOKEN_CONTROL)
-  {
-    size_t offset = 0;
-    result = EXIT_SUCCESS;
-    while (EXIT_SUCCESS == result && offset < length) {
-      libxs_token_t token;
-      size_t chunk = length - offset;
-      if (chunk > LIBXS_TOKEN_PAYLOAD_BYTES) chunk = LIBXS_TOKEN_PAYLOAD_BYTES;
-      while (chunk > 1 && offset + chunk < length
-        && 0x80u <= text[offset + chunk]
-        && text[offset + chunk] < 0xC0u)
-      {
-        --chunk;
-      }
-      memset(&token, 0, sizeof(token));
-      token.raw[0] = (unsigned char)(chunk & LIBXS_TOKEN_LENGTH_MASK);
-      token.raw[0] |= (unsigned char)(kind << LIBXS_TOKEN_KIND_SHIFT);
-      if (offset + chunk < length) token.raw[0] |= LIBXS_TOKEN_CONTINUED;
-      else if (0 != sentence) token.raw[0] |= LIBXS_TOKEN_SENTENCE;
-      memcpy(token.raw + 1, text + offset, chunk);
-      result = libxs_token_stream_push(stream, &token);
-      offset += chunk;
-    }
-  }
-  return result;
-}
-
-
-LIBXS_API_INLINE
-int internal_libxs_token_detect_markup(const unsigned char* text,
+int internal_libxs_lexeme_detect_markup(const unsigned char* text,
   size_t size, size_t pos, size_t len)
 {
   int result = 0;
@@ -425,341 +338,66 @@ int internal_libxs_token_detect_markup(const unsigned char* text,
 }
 
 
-LIBXS_API void libxs_token_info(const libxs_token_t* token,
-  libxs_token_info_t* info)
-{
-  if (NULL != info) {
-    if (NULL != token) {
-      info->length = libxs_token_len(token);
-      info->cells = 1;
-      info->kind = libxs_token_kind(token);
-      info->continued = libxs_token_is_continued(token);
-      info->is_sentence = libxs_token_is_sentence_end(token);
-    }
-    else {
-      info->length = 0;
-      info->cells = 0;
-      info->kind = LIBXS_TOKEN_CONTROL;
-      info->continued = 0;
-      info->is_sentence = 0;
-    }
-  }
-}
-
-
-LIBXS_API int libxs_token_read(const libxs_token_t* tokens,
-  size_t ntokens, size_t pos, unsigned char* payload, size_t capacity,
-  libxs_token_info_t* info)
-{
-  int result = EXIT_FAILURE;
-  size_t payload_size = 0;
-  size_t cells = libxs_token_span(tokens, ntokens, pos, &payload_size);
-  if (NULL != info) memset(info, 0, sizeof(*info));
-  if (cells > 0 && (NULL == payload || capacity >= payload_size)) {
-    size_t cell;
-    size_t offset = 0;
-    if (NULL != payload) {
-      for (cell = 0; cell < cells; ++cell) {
-        const libxs_token_t* token = tokens + pos + cell;
-        const size_t length = libxs_token_len(token);
-        memcpy(payload + offset, token->raw + 1, length);
-        offset += length;
-      }
-    }
-    if (NULL != info) {
-      info->length = payload_size;
-      info->cells = cells;
-      info->kind = libxs_token_kind(tokens + pos);
-      info->continued = (cells > 1) ? 1 : 0;
-      info->is_sentence = libxs_token_is_sentence_end(
-        tokens + pos + cells - 1);
-    }
-    result = EXIT_SUCCESS;
-  }
-  return result;
-}
-
-
-LIBXS_API size_t libxs_token_span(const libxs_token_t* tokens,
-  size_t ntokens, size_t pos, size_t* payload_size)
-{
-  size_t result = 0;
-  size_t total = 0;
-  if (NULL != tokens && pos < ntokens) {
-    const int kind = libxs_token_kind(tokens + pos);
-    size_t at = pos;
-    int more = 1;
-    while (at < ntokens && 0 != more
-      && kind == libxs_token_kind(tokens + at)
-      && libxs_token_len(tokens + at) > 0)
-    {
-      total += libxs_token_len(tokens + at);
-      more = libxs_token_is_continued(tokens + at);
-      ++at;
-    }
-    if (0 == more) result = at - pos;
-  }
-  if (NULL != payload_size) *payload_size = (0 != result) ? total : 0;
-  return result;
-}
-
-
-LIBXS_API int libxs_token_payload_equal(const libxs_token_t* lhs,
-  const libxs_token_t* rhs)
+LIBXS_API_INLINE
+int internal_libxs_lexrule_match(const libxs_lexrule_t* rule,
+  const libxs_lexrule_ctx_t* ctx)
 {
   int result = 0;
-  if (NULL != lhs && NULL != rhs) {
-    const size_t lhs_length = libxs_token_len(lhs);
-    const size_t rhs_length = libxs_token_len(rhs);
-    if (lhs_length == rhs_length && lhs_length > 0
-      && 0 == memcmp(lhs->raw + 1, rhs->raw + 1, lhs_length))
-    {
-      result = 1;
-    }
-  }
-  return result;
-}
-
-
-LIBXS_API int libxs_token_payload_match(const libxs_token_t* lhs,
-  size_t nlhs, size_t lhs_pos, const libxs_token_t* rhs,
-  size_t nrhs, size_t rhs_pos)
-{
-  int result = 0;
-  size_t lhs_size = 0, rhs_size = 0;
-  const size_t lhs_cells = libxs_token_span(lhs, nlhs, lhs_pos, &lhs_size);
-  const size_t rhs_cells = libxs_token_span(rhs, nrhs, rhs_pos, &rhs_size);
-  if (lhs_cells > 0 && rhs_cells > 0 && lhs_size == rhs_size) {
-    size_t lhs_cell = 0, rhs_cell = 0;
-    size_t lhs_offset = 0, rhs_offset = 0;
-    size_t compared = 0;
-    result = 1;
-    while (compared < lhs_size && 0 != result) {
-      const libxs_token_t* lhs_token = lhs + lhs_pos + lhs_cell;
-      const libxs_token_t* rhs_token = rhs + rhs_pos + rhs_cell;
-      const size_t lhs_left = libxs_token_len(lhs_token) - lhs_offset;
-      const size_t rhs_left = libxs_token_len(rhs_token) - rhs_offset;
-      const size_t length = (lhs_left < rhs_left) ? lhs_left : rhs_left;
-      if (0 != memcmp(lhs_token->raw + 1 + lhs_offset,
-        rhs_token->raw + 1 + rhs_offset, length))
-      {
-        result = 0;
-      }
-      else {
-        compared += length;
-        lhs_offset += length;
-        rhs_offset += length;
-        if (lhs_offset == libxs_token_len(lhs_token)) {
-          ++lhs_cell;
-          lhs_offset = 0;
+  if (NULL != rule && NULL != ctx && NULL != ctx->text) {
+    switch ((int)rule->tmpl) {
+      case LIBXS_LRULE_WORD_HASH: {
+        if (0 != (ctx->flags & LIBXS_LEXEME_WORD) && ctx->hash == rule->argument) {
+          result = 1;
         }
-        if (rhs_offset == libxs_token_len(rhs_token)) {
-          ++rhs_cell;
-          rhs_offset = 0;
-        }
-      }
-    }
-  }
-  return result;
-}
-
-
-LIBXS_API void libxs_token_stream_init(libxs_token_stream_t* stream)
-{
-  if (NULL != stream) {
-    stream->data = NULL;
-    stream->size = 0;
-    stream->capacity = 0;
-  }
-}
-
-
-LIBXS_API int libxs_token_stream_reserve(libxs_token_stream_t* stream,
-  size_t capacity)
-{
-  int result = EXIT_FAILURE;
-  if (NULL != stream) {
-    if (capacity <= stream->capacity) result = EXIT_SUCCESS;
-    else {
-      libxs_token_t* data = (libxs_token_t*)realloc(stream->data,
-        capacity * sizeof(libxs_token_t));
-      if (NULL != data) {
-        stream->data = data;
-        stream->capacity = capacity;
-        result = EXIT_SUCCESS;
-      }
-    }
-  }
-  return result;
-}
-
-
-LIBXS_API int libxs_token_stream_push(libxs_token_stream_t* stream,
-  const libxs_token_t* token)
-{
-  int result = EXIT_FAILURE;
-  if (NULL != stream && NULL != token) {
-    const size_t cap = (0 != stream->capacity)
-      ? (2 * stream->capacity) : 16;
-    if (stream->size == stream->capacity) {
-      result = libxs_token_stream_reserve(stream, cap);
-    }
-    else result = EXIT_SUCCESS;
-    if (EXIT_SUCCESS == result) {
-      stream->data[stream->size] = *token;
-      ++stream->size;
-    }
-  }
-  return result;
-}
-
-
-LIBXS_API void libxs_token_stream_release(libxs_token_stream_t* stream)
-{
-  if (NULL != stream) {
-    free(stream->data);
-    libxs_token_stream_init(stream);
-  }
-}
-
-
-LIBXS_API libxs_tokenizer_t* libxs_tokenizer_create(int granularity)
-{
-  libxs_tokenizer_t* result = NULL;
-  if (granularity >= LIBXS_TOKEN_GRANULARITY_NATIVE
-    && granularity <= LIBXS_TOKEN_GRANULARITY_SYLLABLE)
-  {
-    result = (libxs_tokenizer_t*)malloc(sizeof(*result));
-    if (NULL != result) result->granularity = granularity;
-  }
-  return result;
-}
-
-
-LIBXS_API void libxs_tokenizer_destroy(libxs_tokenizer_t* tokenizer)
-{
-  free(tokenizer);
-}
-
-
-LIBXS_API int libxs_tokenizer_set_granularity(libxs_tokenizer_t* tokenizer,
-  int granularity)
-{
-  int result = EXIT_FAILURE;
-  if (NULL != tokenizer
-    && granularity >= LIBXS_TOKEN_GRANULARITY_NATIVE
-    && granularity <= LIBXS_TOKEN_GRANULARITY_SYLLABLE)
-  {
-    tokenizer->granularity = granularity;
-    result = EXIT_SUCCESS;
-  }
-  return result;
-}
-
-
-LIBXS_API int libxs_tokenizer_granularity(const libxs_tokenizer_t* tokenizer)
-{
-  return (NULL != tokenizer) ? tokenizer->granularity : -1;
-}
-
-
-LIBXS_API int libxs_token_stream_encode(const libxs_tokenizer_t* tokenizer,
-  libxs_token_stream_t* stream, const unsigned char* text, size_t size)
-{
-  int result = EXIT_FAILURE;
-  if (NULL != tokenizer && NULL != stream && NULL != text
-    && tokenizer->granularity >= LIBXS_TOKEN_GRANULARITY_NATIVE
-    && tokenizer->granularity <= LIBXS_TOKEN_GRANULARITY_SYLLABLE)
-  {
-    const int granularity = tokenizer->granularity;
-    size_t pos = 0;
-    result = EXIT_SUCCESS;
-    while (EXIT_SUCCESS == result && pos < size) {
-      size_t end = pos + 1;
-      int kind = LIBXS_TOKEN_LITERAL;
-      int sentence = 0;
-      if (LIBXS_TOKEN_GRANULARITY_NATIVE == granularity) {
-        end = pos;
-        while (end < size && end - pos < LIBXS_TOKEN_PAYLOAD_BYTES) {
-          size_t step = internal_libxs_token_codepoint_size(text, size, end);
-          if (end + step - pos > LIBXS_TOKEN_PAYLOAD_BYTES) break;
-          end += step;
-          if (0 != isspace(text[end - 1]) || 0 != ispunct(text[end - 1])) break;
-        }
-        if (end <= pos) end = pos + 1;
-      }
-      else if (0 != isspace(text[pos])) {
-        kind = LIBXS_TOKEN_SPACE;
-        while (end < size && 0 != isspace(text[end])) ++end;
-      }
-      else if (0 != internal_libxs_token_is_word_char(text[pos])) {
-        size_t word_end;
-        while (end < size && 0 != internal_libxs_token_is_word_char(text[end])) {
-          ++end;
-        }
-        word_end = end;
-        if (LIBXS_TOKEN_GRANULARITY_SYLLABLE == granularity) {
-          end = internal_libxs_token_syllable_end(text, pos, word_end);
-        }
-        kind = LIBXS_TOKEN_TEXT;
-      }
-      else if (0 != isdigit(text[pos])) {
-        kind = LIBXS_TOKEN_NUMBER;
-        while (end < size && 0 != isdigit(text[end])) ++end;
-      }
-      else {
-        end = pos + internal_libxs_token_codepoint_size(text, size, pos);
-        kind = (0 != internal_libxs_token_detect_markup(text, size,
-          pos, end - pos)) ? LIBXS_TOKEN_MARKUP : LIBXS_TOKEN_PUNCT;
-        if (1 == end - pos
-          && 0 != internal_libxs_token_is_sentence_char(text[pos]))
+      } break;
+      case LIBXS_LRULE_WORD_INITIAL_UPPER: {
+        if (0 != (ctx->flags & LIBXS_LEXEME_WORD) && ctx->length > 0
+          && 0 != isupper(ctx->text[0]))
         {
-          size_t next = end;
-          while (next < size && ('"' == text[next] || '\'' == text[next]
-            || ')' == text[next] || ']' == text[next]))
-          {
-            ++next;
-          }
-          if (next == size || 0 != isspace(text[next])) sentence = 1;
+          result = 1;
         }
-      }
-      result = internal_libxs_token_emit(stream, text + pos, end - pos,
-        kind, sentence);
-      pos = end;
+      } break;
+      case LIBXS_LRULE_PUNCT_CHAR: {
+        if (0 != (ctx->flags & LIBXS_LEXEME_PUNCT) && 1 == ctx->length
+          && ctx->text[0] == (unsigned char)(rule->argument & 0xFFu))
+        {
+          result = 1;
+        }
+      } break;
+      default: break;
     }
   }
   return result;
 }
 
 
-LIBXS_API int libxs_token_stream_decode(const libxs_token_stream_t* stream,
-  unsigned char** text, size_t* size)
+LIBXS_API_INLINE
+int internal_libxs_lexrule_add(libxs_lexrule_t* rules, int max_rules, int count,
+  unsigned char tmpl, unsigned char action, unsigned short flags,
+  unsigned int argument)
 {
-  int result = EXIT_FAILURE;
-  if (NULL != stream && NULL != text && NULL != size) {
-    size_t total = 0;
-    size_t token_pos;
-    for (token_pos = 0; token_pos < stream->size; ++token_pos) {
-      const size_t length = libxs_token_len(stream->data + token_pos);
-      if (0 == length || length > LIBXS_TOKEN_PAYLOAD_BYTES) break;
-      total += length;
-    }
-    if (token_pos == stream->size) {
-      unsigned char* buffer = (unsigned char*)malloc(total + 1);
-      if (NULL != buffer) {
-        size_t offset = 0;
-        result = EXIT_SUCCESS;
-        for (token_pos = 0; token_pos < stream->size; ++token_pos) {
-          const libxs_token_t* token = stream->data + token_pos;
-          const size_t length = libxs_token_len(token);
-          memcpy(buffer + offset, token->raw + 1, length);
-          offset += length;
-        }
-        buffer[total] = 0;
-        *text = buffer;
-        *size = total;
-      }
-    }
+  int result = count;
+  if (NULL != rules && count < max_rules) {
+    memset(rules + count, 0, sizeof(libxs_lexrule_t));
+    rules[count].tmpl = tmpl;
+    rules[count].action = action;
+    rules[count].flags = flags;
+    rules[count].argument = argument;
+    result = count + 1;
+  }
+  return result;
+}
+
+
+LIBXS_API_INLINE
+int internal_libxs_lexrule_add_word(libxs_lexrule_t* rules, int max_rules,
+  int count, const char* word, unsigned short flags)
+{
+  int result = count;
+  if (NULL != word) {
+    result = internal_libxs_lexrule_add(rules, max_rules, count,
+      LIBXS_LRULE_WORD_HASH, LIBXS_LRULE_SET, flags,
+      libxs_lexrule_wordhash((const unsigned char*)word, (int)strlen(word)));
   }
   return result;
 }
@@ -1057,16 +695,16 @@ LIBXS_API int libxs_lexeme_stream_encode(libxs_lexicon_t* lexicon,
       flags = LIBXS_LEXEME_NUMBER;
     }
     else {
-      token_len = internal_libxs_token_codepoint_size(text, size, text_pos);
+      token_len = internal_libxs_lexeme_codepoint_size(text, size, text_pos);
       text_pos += token_len;
       normalized_len = internal_libxs_lexeme_normalize_punct(normalized,
         (int)sizeof(normalized), text + token_start, token_len);
       flags = LIBXS_LEXEME_PUNCT;
-      if (0 != internal_libxs_token_detect_markup(text, size, token_start, token_len)) {
+      if (0 != internal_libxs_lexeme_detect_markup(text, size, token_start, token_len)) {
         flags |= LIBXS_LEXEME_MARKUP;
       }
       if (1 == token_len
-        && 0 != internal_libxs_token_is_sentence_char(text[token_start]))
+        && 0 != internal_libxs_lexeme_is_sentence_char(text[token_start]))
       {
         flags |= LIBXS_LEXEME_SENTENCE;
         if ('?' == text[token_start]) flags |= LIBXS_LEXEME_QUESTION;
@@ -1095,7 +733,7 @@ LIBXS_API int libxs_lexeme_stream_encode(libxs_lexicon_t* lexicon,
         ctx.length = (int)token_len;
         ctx.flags = flags;
         ctx.hash = (0 != (flags & LIBXS_LEXEME_WORD))
-          ? libxs_textrule_wordhash(
+          ? libxs_lexrule_wordhash(
             (const unsigned char*)(normalized + piece_begin), piece_len) : 0;
         flags = libxs_lexrule_eval(&ctx, rules, nrules);
         memset(&lexeme, 0, sizeof(lexeme));
@@ -1115,4 +753,142 @@ LIBXS_API int libxs_lexeme_stream_encode(libxs_lexicon_t* lexicon,
     }
   }
   return result;
+}
+
+
+LIBXS_API unsigned int libxs_lexrule_wordhash(
+  const unsigned char* word, int len)
+{
+  unsigned int result = 0;
+  if (NULL != word && 0 < len) {
+    int i;
+    result = 5381;
+    for (i = 0; i < len; ++i) {
+      result = ((result << 5) + result) ^ (unsigned int)word[i];
+    }
+  }
+  return result;
+}
+
+
+LIBXS_API unsigned int libxs_lexrule_eval(const libxs_lexrule_ctx_t* ctx,
+  const libxs_lexrule_t* rules, int nrules)
+{
+  unsigned int result = 0;
+  int rule_pos;
+  if (NULL != ctx) {
+    result = ctx->flags;
+    if (NULL != rules) {
+      for (rule_pos = 0; rule_pos < nrules; ++rule_pos) {
+        if (0 != internal_libxs_lexrule_match(rules + rule_pos, ctx)) {
+          if (LIBXS_LRULE_SET == (int)rules[rule_pos].action) {
+            result |= rules[rule_pos].flags;
+          }
+          else if (LIBXS_LRULE_CLEAR == (int)rules[rule_pos].action) {
+            result &= ~((unsigned int)rules[rule_pos].flags);
+          }
+        }
+      }
+    }
+  }
+  return result;
+}
+
+
+LIBXS_API int libxs_lexrule_load(const libxs_registry_t* registry,
+  libxs_lexrule_t* rules, int max_rules)
+{
+  int count = 0, seq;
+  unsigned char key[16];
+  if (NULL != registry && NULL != rules && 0 < max_rules) {
+    memcpy(key, "LRULE:", 6);
+    for (seq = 0; seq < max_rules; ++seq) {
+      size_t key_size;
+      key[6] = (unsigned char)((seq >> 8) & 0xFF);
+      key[7] = (unsigned char)(seq & 0xFF);
+      key_size = 8;
+      if (0 != libxs_registry_get_copy(registry, key, key_size,
+        rules + count, sizeof(libxs_lexrule_t), NULL))
+      {
+        ++count;
+      }
+      else break;
+    }
+  }
+  return count;
+}
+
+
+LIBXS_API int libxs_lexrule_save(libxs_registry_t* registry,
+  const libxs_lexrule_t* rules, int nrules)
+{
+  int result = (NULL != registry && NULL != rules)
+    ? EXIT_SUCCESS : EXIT_FAILURE;
+  int rule_pos;
+  unsigned char key[16];
+  if (EXIT_SUCCESS == result) {
+    memcpy(key, "LRULE:", 6);
+    for (rule_pos = 0; rule_pos < nrules && EXIT_SUCCESS == result;
+      ++rule_pos)
+    {
+      size_t key_size;
+      key[6] = (unsigned char)((rule_pos >> 8) & 0xFF);
+      key[7] = (unsigned char)(rule_pos & 0xFF);
+      key_size = 8;
+      if (NULL == libxs_registry_set(registry, key, key_size,
+        rules + rule_pos, sizeof(libxs_lexrule_t), NULL))
+      {
+        result = EXIT_FAILURE;
+      }
+    }
+  }
+  return result;
+}
+
+
+LIBXS_API int libxs_lexrule_defaults(libxs_lexrule_t* rules, int max_rules)
+{
+  static const char* const stopwords[] = {
+    "a", "an", "and", "are", "as", "at", "be", "been", "but",
+    "by", "can", "could", "did", "do", "does", "for", "from",
+    "had", "has", "have", "he", "her", "him", "his", "i", "in",
+    "is", "it", "me", "of", "on", "or", "our", "she", "should",
+    "that", "the", "their", "them", "there", "they", "this", "to",
+    "was", "we", "were", "with", "would", "you", "your"
+  };
+  static const char* const question_words[] = {
+    "who", "what", "where", "when", "why", "how", "which", "whose",
+    "whom"
+  };
+  int count = 0;
+  int word_pos;
+  if (NULL != rules && 0 < max_rules) {
+    count = internal_libxs_lexrule_add(rules, max_rules, count,
+      LIBXS_LRULE_WORD_INITIAL_UPPER, LIBXS_LRULE_SET,
+      LIBXS_LEXEME_ENTITY, 0);
+    count = internal_libxs_lexrule_add(rules, max_rules, count,
+      LIBXS_LRULE_PUNCT_CHAR, LIBXS_LRULE_SET,
+      LIBXS_LEXEME_SENTENCE, '.');
+    count = internal_libxs_lexrule_add(rules, max_rules, count,
+      LIBXS_LRULE_PUNCT_CHAR, LIBXS_LRULE_SET,
+      LIBXS_LEXEME_SENTENCE, '!');
+    count = internal_libxs_lexrule_add(rules, max_rules, count,
+      LIBXS_LRULE_PUNCT_CHAR, LIBXS_LRULE_SET,
+      LIBXS_LEXEME_SENTENCE | LIBXS_LEXEME_QUESTION, '?');
+    for (word_pos = 0;
+      word_pos < (int)(sizeof(question_words) / sizeof(*question_words));
+      ++word_pos)
+    {
+      count = internal_libxs_lexrule_add_word(rules, max_rules, count,
+        question_words[word_pos], LIBXS_LEXEME_QUESTION | LIBXS_LEXEME_STOP);
+    }
+    for (word_pos = 0;
+      word_pos < (int)(sizeof(stopwords) / sizeof(*stopwords));
+      ++word_pos)
+    {
+      count = internal_libxs_lexrule_add_word(rules, max_rules, count,
+        stopwords[word_pos], LIBXS_LEXEME_STOP);
+    }
+  }
+  return count;
 }

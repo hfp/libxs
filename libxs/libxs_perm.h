@@ -92,13 +92,6 @@ typedef struct libxs_kdtree_config_t {
   int min_leaf;
 } libxs_kdtree_config_t;
 
-/** Sorted Hilbert-code spatial index over registry entries. */
-LIBXS_EXTERN_C typedef struct libxs_spatial_t {
-  uint64_t* codes;
-  void** values;
-  int n;
-} libxs_spatial_t;
-
 
 /**
  * Compute a row permutation that reorders rows of an m-by-n
@@ -472,26 +465,6 @@ LIBXS_API int libxs_unshuffle2(void* dst, const void* src, size_t elemsize, size
   const size_t* shuffle, size_t offset,
   /** If NULL, the default value is one. If zero, an ordinary copy is performed. */
   const size_t* nrepeat);
-
-/** Build spatial index from registry (extracts first 8 key bytes as Hilbert code). */
-LIBXS_API int libxs_spatial_build(libxs_spatial_t* sp,
-  const libxs_registry_t* registry);
-
-/**
- * Build the index from parallel arrays instead of from registry keys. Use this
- * when the registry key is an identity (a content hash, say) rather than a
- * locality-preserving code: the caller supplies the codes, so the key is free to
- * be unique and the index still orders by locality. Arrays are copied.
- */
-LIBXS_API int libxs_spatial_build_codes(libxs_spatial_t* sp,
-  const uint64_t codes[], void* const values[], int n);
-
-/** Find up to k entries nearest to query_code. Returns count found. */
-LIBXS_API int libxs_spatial_nearest(const libxs_spatial_t* sp,
-  uint64_t query_code, int k, void** out_values);
-
-/** Release spatial index memory. */
-LIBXS_API void libxs_spatial_destroy(libxs_spatial_t* sp);
 
 /* header-only: include implementation (deferred from libxs_macros.h) */
 #if defined(LIBXS_SOURCE) && !defined(LIBXS_SOURCE_H) \

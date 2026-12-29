@@ -19,9 +19,7 @@ set(
   mhd
   mhd_png
   mhd_term
-  mix
   mpi
-  ngram
   pack
   perm
   perm_sort
@@ -59,7 +57,6 @@ set(
   headeronly
   matdiff
   memory
-  mix
   mpi
   pack
   str

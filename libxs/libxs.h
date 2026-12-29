@@ -82,7 +82,7 @@ LIBXS_API int libxs_dvalue(libxs_data_t datatype, const void* value, double* dva
 #if defined(LIBXS_SOURCE) && !defined(LIBXS_SOURCE_H) \
  && !defined(LIBXS_CPUID_H) && !defined(LIBXS_GEMM_H) && !defined(LIBXS_HASH_H) \
  && !defined(LIBXS_HIST_H) && !defined(LIBXS_MALLOC_H) && !defined(LIBXS_MATH_H) \
- && !defined(LIBXS_MHD_H) && !defined(LIBXS_MEM_H) && !defined(LIBXS_NGRAM_H) \
+ && !defined(LIBXS_MHD_H) && !defined(LIBXS_MEM_H) \
  && !defined(LIBXS_PACK_H) && !defined(LIBXS_PERM_H) && !defined(LIBXS_PREDICT_H) \
  && !defined(LIBXS_REG_H) && !defined(LIBXS_RNG_H)  && !defined(LIBXS_STR_H) \
  && !defined(LIBXS_OZAKI_H) && !defined(LIBXS_SYNC_H) && !defined(LIBXS_SYRK_H) && !defined(LIBXS_TAS_H) \

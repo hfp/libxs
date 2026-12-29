@@ -12,16 +12,7 @@
 
 #include "libxs_reg.h"
 
-/** Fixed token size in bytes. */
-#define LIBXS_TOKEN_BYTES 8
-#define LIBXS_TOKEN_PAYLOAD_BYTES 7
-#define LIBXS_TOKEN_LENGTH_MASK 0x07u
-#define LIBXS_TOKEN_CONTINUED 0x08u
-#define LIBXS_TOKEN_KIND_SHIFT 4
-#define LIBXS_TOKEN_KIND_MASK 0x70u
-#define LIBXS_TOKEN_SENTENCE 0x80u
-
-/** Maximum normalized text bytes per token. */
+/** Size of a lexical occurrence in bytes, and the longest normalized text. */
 #define LIBXS_LEXEME_BYTES 8
 #define LIBXS_LEXEME_MAXBYTES 63
 
@@ -45,11 +36,6 @@
 #define LIBXS_LEXNORM_SEPARATOR ' '
 
 
-/** Physical cell of a variable-length metatoken: control byte plus payload. */
-LIBXS_EXTERN_C typedef struct libxs_token_t {
-  unsigned char raw[LIBXS_TOKEN_BYTES];
-} libxs_token_t;
-
 /** Vocabulary-backed lexical occurrence used by interpretive consumers. */
 LIBXS_EXTERN_C typedef struct libxs_lexeme_t {
   unsigned int id;
@@ -57,45 +43,12 @@ LIBXS_EXTERN_C typedef struct libxs_lexeme_t {
   unsigned short flags;
 } libxs_lexeme_t;
 
-/** Growable array of tokens. */
-LIBXS_EXTERN_C typedef struct libxs_token_stream_t {
-  libxs_token_t* data;
-  size_t size;
-  size_t capacity;
-} libxs_token_stream_t;
-
 /** Growable array of lexical occurrences. */
 LIBXS_EXTERN_C typedef struct libxs_lexeme_stream_t {
   libxs_lexeme_t* data;
   size_t size;
   size_t capacity;
 } libxs_lexeme_stream_t;
-
-enum libxs_token_kind_t {
-  LIBXS_TOKEN_LITERAL = 0,
-  LIBXS_TOKEN_TEXT = 1,
-  LIBXS_TOKEN_NUMBER = 2,
-  LIBXS_TOKEN_SPACE = 3,
-  LIBXS_TOKEN_PUNCT = 4,
-  LIBXS_TOKEN_MARKUP = 5,
-  LIBXS_TOKEN_REFERENCE = 6,
-  LIBXS_TOKEN_CONTROL = 7
-};
-
-enum libxs_token_granularity_t {
-  LIBXS_TOKEN_GRANULARITY_NATIVE = 0,
-  LIBXS_TOKEN_GRANULARITY_WORD = 1,
-  LIBXS_TOKEN_GRANULARITY_SYLLABLE = 2
-};
-
-/** Decoded properties of one physical metatoken cell. */
-LIBXS_EXTERN_C typedef struct libxs_token_info_t {
-  size_t length;
-  size_t cells;
-  int kind;
-  int continued;
-  int is_sentence;
-} libxs_token_info_t;
 
 /** Decoded properties of one lexical occurrence. */
 LIBXS_EXTERN_C typedef struct libxs_lexeme_info_t {
@@ -114,37 +67,16 @@ LIBXS_EXTERN_C typedef struct libxs_lexeme_info_t {
 } libxs_lexeme_info_t;
 
 /**
- * Text rule template IDs: positional match patterns.
- * Templates are compiled logic; rules are loadable data that
- * select a template and supply an argument.
+ * Lexical rule template IDs. Templates are compiled logic; rules are loadable
+ * data that select a template and supply an argument.
  */
-enum libxs_textrule_template_t {
-  /** Suppress if word before position is short (<=4) and uppercase-initial. */
-  LIBXS_TRULE_PREV_WORD_SHORT_UPPER = 1,
-  /** Match if character after whitespace following position is uppercase. */
-  LIBXS_TRULE_NEXT_CHAR_UPPER = 2,
-  /** Match if character after whitespace following position is lowercase. */
-  LIBXS_TRULE_NEXT_CHAR_LOWER = 3,
-  /** Match if the previous token has the BREAK flag set. */
-  LIBXS_TRULE_PREV_TOKEN_BREAK = 4,
-  /** Match if position is inside paired delimiters (argument = open char). */
-  LIBXS_TRULE_INSIDE_DELIMITERS = 5
-};
-
-/** Lexical rule template IDs. */
 enum libxs_lexrule_template_t {
-  /** Match a normalized word by libxs_textrule_wordhash. */
+  /** Match a normalized word by libxs_lexrule_wordhash. */
   LIBXS_LRULE_WORD_HASH = 1,
   /** Match a word whose original spelling starts with uppercase. */
   LIBXS_LRULE_WORD_INITIAL_UPPER = 2,
   /** Match a punctuation token by character. */
   LIBXS_LRULE_PUNCT_CHAR = 3
-};
-
-/** Actions a matched rule can take. */
-enum libxs_textrule_action_t {
-  LIBXS_TRULE_SUPPRESS = 0,
-  LIBXS_TRULE_CONFIRM = 1
 };
 
 /** Lexical rule actions. */
@@ -154,19 +86,9 @@ enum libxs_lexrule_action_t {
 };
 
 /**
- * Fixed-size rule: storable in a registry, serializable.
- * tmpl selects the match pattern, argument parameterizes it,
- * action determines the outcome when matched.
+ * Fixed-size lexical classification rule: storable in a registry. tmpl selects
+ * the match pattern, argument parameterizes it, and action sets or clears flags.
  */
-LIBXS_EXTERN_C typedef struct libxs_textrule_t {
-  unsigned char tmpl;
-  unsigned char action;
-  unsigned char reserved[2];
-  unsigned int argument;
-  unsigned char pad[8];
-} libxs_textrule_t;
-
-/** Fixed-size lexical classification rule. */
 LIBXS_EXTERN_C typedef struct libxs_lexrule_t {
   unsigned char tmpl;
   unsigned char action;
@@ -174,15 +96,6 @@ LIBXS_EXTERN_C typedef struct libxs_lexrule_t {
   unsigned int argument;
   unsigned char pad[8];
 } libxs_lexrule_t;
-
-/** Context window passed to rule evaluation. */
-LIBXS_EXTERN_C typedef struct libxs_textrule_ctx_t {
-  const unsigned char* text;
-  size_t text_size;
-  int byte_pos;
-  const libxs_lexeme_t* token;
-  const libxs_lexeme_t* prev_token;
-} libxs_textrule_ctx_t;
 
 /** Context passed to lexical rule evaluation. */
 LIBXS_EXTERN_C typedef struct libxs_lexrule_ctx_t {
@@ -194,8 +107,6 @@ LIBXS_EXTERN_C typedef struct libxs_lexrule_ctx_t {
 
 /** Opaque lexical vocabulary. Token id 0 is reserved for unknown. */
 LIBXS_EXTERN_C typedef struct libxs_lexicon_t libxs_lexicon_t;
-/** Opaque metatoken encoder configuration. */
-LIBXS_EXTERN_C typedef struct libxs_tokenizer_t libxs_tokenizer_t;
 
 /** Data-only lexical normalization: map normalized `from` text to `to`. */
 LIBXS_EXTERN_C typedef struct libxs_lexnorm_t {
@@ -203,83 +114,6 @@ LIBXS_EXTERN_C typedef struct libxs_lexnorm_t {
   char to[LIBXS_LEXEME_MAXBYTES + 1];
 } libxs_lexnorm_t;
 
-
-/** Decode the control byte of one physical metatoken cell. */
-LIBXS_API void libxs_token_info(const libxs_token_t* token,
-  libxs_token_info_t* info);
-
-/**
- * Number of physical cells occupied by the logical metatoken at pos. Returns
- * zero for an invalid position or malformed continuation chain. payload_size
- * receives the logical payload size when non-NULL.
- */
-LIBXS_API size_t libxs_token_span(const libxs_token_t* tokens,
-  size_t ntokens, size_t pos, size_t* payload_size);
-
-/**
- * Read one logical metatoken beginning at pos. payload may be NULL to query
- * metadata only; otherwise capacity must cover info.length bytes. Physical
- * cell count, logical byte length, kind, and final sentence flag are returned
- * through info. Returns EXIT_SUCCESS only for a complete, valid chain.
- */
-LIBXS_API int libxs_token_read(const libxs_token_t* tokens,
-  size_t ntokens, size_t pos, unsigned char* payload, size_t capacity,
-  libxs_token_info_t* info);
-
-/**
- * Compare the declared payload of two physical cells. Length and payload bytes
- * must match; kind, continuation, sentence, and unused trailing bytes are
- * ignored. This is the content-matching operation, not binary token equality.
- */
-LIBXS_API int libxs_token_payload_equal(const libxs_token_t* lhs,
-  const libxs_token_t* rhs);
-
-/**
- * Compare two complete logical metatoken payloads without allocation. Control
- * metadata and physical cell boundaries are ignored. Invalid chains, unequal
- * logical lengths, or unequal payload bytes return zero.
- */
-LIBXS_API int libxs_token_payload_match(const libxs_token_t* lhs,
-  size_t nlhs, size_t lhs_pos, const libxs_token_t* rhs,
-  size_t nrhs, size_t rhs_pos);
-
-/** Initialize an empty token stream. */
-LIBXS_API void libxs_token_stream_init(libxs_token_stream_t* stream);
-
-/** Ensure the stream can hold at least capacity tokens without reallocation. */
-LIBXS_API int libxs_token_stream_reserve(libxs_token_stream_t* stream,
-  size_t capacity);
-
-/** Append a token to the stream, growing capacity as needed. */
-LIBXS_API int libxs_token_stream_push(libxs_token_stream_t* stream,
-  const libxs_token_t* token);
-
-/** Release all memory held by the stream (the stream struct itself is not freed). */
-LIBXS_API void libxs_token_stream_release(libxs_token_stream_t* stream);
-
-/** Create a metatoken encoder with one segmentation policy. */
-LIBXS_API libxs_tokenizer_t* libxs_tokenizer_create(int granularity);
-
-/** Destroy a metatoken encoder (NULL is accepted). */
-LIBXS_API void libxs_tokenizer_destroy(libxs_tokenizer_t* tokenizer);
-
-/** Change the segmentation policy used by subsequent encode calls. */
-LIBXS_API int libxs_tokenizer_set_granularity(libxs_tokenizer_t* tokenizer,
-  int granularity);
-
-/** Return the configured segmentation policy, or -1 for NULL. */
-LIBXS_API int libxs_tokenizer_granularity(const libxs_tokenizer_t* tokenizer);
-
-/**
- * Encode source bytes using the tokenizer's configured segmentation policy.
- * Every policy preserves every source byte and decoding needs no tokenizer.
- */
-LIBXS_API int libxs_token_stream_encode(const libxs_tokenizer_t* tokenizer,
-  libxs_token_stream_t* stream, const unsigned char* text, size_t size);
-
-/** Decode a metatoken stream to an allocated, zero-terminated byte sequence. */
-LIBXS_API int libxs_token_stream_decode(const libxs_token_stream_t* stream,
-  unsigned char** text, size_t* size);
 
 /** Decode all lexical occurrence properties into an info struct. */
 LIBXS_API void libxs_lexeme_info(const libxs_lexeme_t* lexeme,
@@ -363,28 +197,9 @@ LIBXS_API int libxs_lexeme_stream_encode(libxs_lexicon_t* lexicon,
   const libxs_lexrule_t* rules, int nrules,
   const libxs_lexnorm_t* norms, int nnorms, int create);
 
-/**
- * Evaluate a ruleset against a context. Returns 1 (sentence boundary
- * confirmed) or 0 (suppressed). If the token lacks the sentence-end flag,
- * returns 0 without consulting rules. Last matching rule wins.
- */
-LIBXS_API int libxs_textrule_eval(const libxs_textrule_ctx_t* ctx,
-  const libxs_textrule_t* rules, int nrules);
-
-/** Hash a short word (for use as rule argument in PREV_WORD matching). */
-LIBXS_API unsigned int libxs_textrule_wordhash(
+/** Hash of a normalized word: the argument of a LIBXS_LRULE_WORD_HASH rule. */
+LIBXS_API unsigned int libxs_lexrule_wordhash(
   const unsigned char* word, int len);
-
-/** Load rules from registry (key prefix "TRULE:"). Returns count loaded. */
-LIBXS_API int libxs_textrule_load(const libxs_registry_t* registry,
-  libxs_textrule_t* rules, int max_rules);
-
-/** Save rules to registry (key prefix "TRULE:"). */
-LIBXS_API int libxs_textrule_save(libxs_registry_t* registry,
-  const libxs_textrule_t* rules, int nrules);
-
-/** Populate rules[] with built-in defaults. Returns count written. */
-LIBXS_API int libxs_textrule_defaults(libxs_textrule_t* rules, int max_rules);
 
 /** Evaluate lexical classification rules and return the resulting flags. */
 LIBXS_API unsigned int libxs_lexrule_eval(const libxs_lexrule_ctx_t* ctx,
@@ -400,54 +215,6 @@ LIBXS_API int libxs_lexrule_save(libxs_registry_t* registry,
 
 /** Populate rules[] with built-in lexical defaults. */
 LIBXS_API int libxs_lexrule_defaults(libxs_lexrule_t* rules, int max_rules);
-
-/**
- * Reflow text: replace cosmetic newlines (column-wrap artifacts) with spaces,
- * preserving structural newlines (enumerations, headings, blank lines, verse).
- * Allocates *out (caller must free). Returns EXIT_SUCCESS or EXIT_FAILURE.
- *
- * As libxs_text_reflow, and additionally maps the result back to the LINES of the
- * input: *line_offsets is allocated with *nlines entries, where entry k is the
- * offset in *out at which input line k+1 begins. Reflow drops characters but never
- * reorders them, so the map is monotone and a position in the result belongs to the
- * last input line whose offset does not exceed it - which is what lets a caller
- * cite a line of the ORIGINAL text after working on the reflowed one. Both
- * out-parameters may be NULL, in which case no map is built.
- */
-LIBXS_API int libxs_text_reflow_map(const unsigned char* text, size_t size,
-  unsigned char** out, size_t* out_size, size_t** line_offsets, size_t* nlines);
-
-LIBXS_API int libxs_text_reflow(const unsigned char* text, size_t size,
-  unsigned char** out, size_t* out_size);
-
-/** Return the payload bytes stored in this physical cell (1..7). */
-LIBXS_API_INLINE size_t libxs_token_len(const libxs_token_t* token)
-{
-  return (NULL != token)
-    ? (size_t)(token->raw[0] & LIBXS_TOKEN_LENGTH_MASK) : 0;
-}
-
-/** Return the metatoken kind carried by this physical cell. */
-LIBXS_API_INLINE int libxs_token_kind(const libxs_token_t* token)
-{
-  return (NULL != token)
-    ? (int)((token->raw[0] & LIBXS_TOKEN_KIND_MASK)
-      >> LIBXS_TOKEN_KIND_SHIFT) : LIBXS_TOKEN_CONTROL;
-}
-
-/** Return non-zero when the next cell continues the same logical metatoken. */
-LIBXS_API_INLINE int libxs_token_is_continued(const libxs_token_t* token)
-{
-  return (NULL != token && 0 != (token->raw[0] & LIBXS_TOKEN_CONTINUED))
-    ? 1 : 0;
-}
-
-/** Return non-zero if this physical cell terminates a sentence. */
-LIBXS_API_INLINE int libxs_token_is_sentence_end(const libxs_token_t* token)
-{
-  return (NULL != token && 0 != (token->raw[0] & LIBXS_TOKEN_SENTENCE))
-    ? 1 : 0;
-}
 
 LIBXS_API_INLINE size_t libxs_lexeme_len(const libxs_lexeme_t* lexeme)
 {
