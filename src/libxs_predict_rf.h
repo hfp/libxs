@@ -2474,11 +2474,17 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_boost(libxs_predict_t* model)
         const int* const rep = model->input_rep;
         const size_t hold_coprime = libxs_coprime2((size_t)p);
         int oi, h;
-        /** Spread over the corpus by the shuffle rather than taken as a block.
-         *  Even positions select corrections; odd positions calibrate later.
-         *  Neither role fits a correction, while both still train RF trees. */
+        /** Spread over the corpus by the shuffle rather than taken as a block,
+         *  except for a series, which holds back its latest rows as the mode
+         *  trial does. Even positions select corrections; odd positions
+         *  calibrate later. Neither role fits a correction, while both still
+         *  train RF trees. */
         memset(hold, 0, (size_t)p);
-        for (h = 0; h < p / LIBXS_PREDICT_RF_HOLD; ++h) {
+        if (0 < model->nts && 0 < model->nseries) {
+          const int nh = p / LIBXS_PREDICT_RF_HOLD;
+          for (h = 0; h < nh; ++h) hold[p - nh + h] = (unsigned char)(1 + (h & 1));
+        }
+        else for (h = 0; h < p / LIBXS_PREDICT_RF_HOLD; ++h) {
           hold[(int)LIBXS_SHUFFLE_INDEX((size_t)h, (size_t)p, hold_coprime,
             rf->seed)] = (unsigned char)(1 + (h & 1));
         }
