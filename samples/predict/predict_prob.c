@@ -25,8 +25,7 @@
  * entry leaves its neighbors intact, and a coverage-binned estimate was
  * measured flat.  Rather than estimate the rate at build time, the bank carries
  * one expert per candidate rate and reweights them per query by realized log
- * loss, which is the mechanism the converse paper's per-position order
- * selection uses to beat its own best fixed component.
+ * loss, keeping a small uniform share so that the weights can still move.
  */
 #define PROB_BANK_SHARE 0.01
 #define PROB_BANK_RELMIN 1e-12
