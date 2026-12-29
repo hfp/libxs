@@ -44,6 +44,27 @@ static int check_wellformed(void)
     const unsigned char a[] = { 0xF0u, 0x9Fu, 0x98u, 0x80u };
     result = check_decode("emoji", a, sizeof(a), 0x1F600, 4);
   }
+  if (EXIT_SUCCESS == result) { /* U+0080, the smallest 2-byte value */
+    const unsigned char a[] = { 0xC2u, 0x80u };
+    result = check_decode("least-2byte", a, sizeof(a), 0x80, 2);
+  }
+  if (EXIT_SUCCESS == result) { /* U+0800, the smallest 3-byte value */
+    const unsigned char a[] = { 0xE0u, 0xA0u, 0x80u };
+    result = check_decode("least-3byte", a, sizeof(a), 0x800, 3);
+  }
+  if (EXIT_SUCCESS == result) { /* U+D7FF and U+E000 enclose the surrogates */
+    const unsigned char a[] = { 0xEDu, 0x9Fu, 0xBFu }, b[] = { 0xEEu, 0x80u, 0x80u };
+    result = check_decode("below-surrogates", a, sizeof(a), 0xD7FF, 3);
+    if (EXIT_SUCCESS == result) {
+      result = check_decode("above-surrogates", b, sizeof(b), 0xE000, 3);
+    }
+  }
+  if (EXIT_SUCCESS == result) { /* U+10000 and U+10FFFF bound the 4-byte values */
+    const unsigned char a[] = { 0xF0u, 0x90u, 0x80u, 0x80u };
+    const unsigned char b[] = { 0xF4u, 0x8Fu, 0xBFu, 0xBFu };
+    result = check_decode("least-4byte", a, sizeof(a), 0x10000, 4);
+    if (EXIT_SUCCESS == result) result = check_decode("last", b, sizeof(b), 0x10FFFF, 4);
+  }
   return result;
 }
 
@@ -71,6 +92,26 @@ static int check_malformed(void)
   if (EXIT_SUCCESS == result) { /* 3-byte lead with only 2 bytes present */
     const unsigned char a[] = { 0xE2u, 0x80u };
     result = check_decode("short-3byte", a, sizeof(a), 0xE2, 1);
+  }
+  if (EXIT_SUCCESS == result) { /* '/' in two bytes: overlong */
+    const unsigned char a[] = { 0xC0u, 0xAFu };
+    result = check_decode("overlong-2byte", a, sizeof(a), 0xC0, 1);
+  }
+  if (EXIT_SUCCESS == result) { /* '/' in three bytes: overlong */
+    const unsigned char a[] = { 0xE0u, 0x80u, 0xAFu };
+    result = check_decode("overlong-3byte", a, sizeof(a), 0xE0, 1);
+  }
+  if (EXIT_SUCCESS == result) { /* U+20AC in four bytes: overlong */
+    const unsigned char a[] = { 0xF0u, 0x82u, 0x82u, 0xACu };
+    result = check_decode("overlong-4byte", a, sizeof(a), 0xF0, 1);
+  }
+  if (EXIT_SUCCESS == result) { /* U+D800, the first surrogate */
+    const unsigned char a[] = { 0xEDu, 0xA0u, 0x80u };
+    result = check_decode("surrogate", a, sizeof(a), 0xED, 1);
+  }
+  if (EXIT_SUCCESS == result) { /* U+110000, one beyond the last code point */
+    const unsigned char a[] = { 0xF4u, 0x90u, 0x80u, 0x80u };
+    result = check_decode("beyond", a, sizeof(a), 0xF4, 1);
   }
   if (EXIT_SUCCESS == result) {
     int width = 0;
@@ -164,6 +205,59 @@ static int check_agreement_and_coverage(void)
 }
 
 
+static int check_diff(const char* a, const char* b, int tolerance,
+  int expect, int expect_count)
+{
+  int result = EXIT_SUCCESS, count = -1;
+  const int diff = libxs_stridiff(a, b, NULL, tolerance, &count);
+  if (diff != expect || count != expect_count) {
+    fprintf(stderr, "stridiff(\"%s\", \"%s\", %d): %d of %d, expected %d of %d\n",
+      NULL != a ? a : "NULL", NULL != b ? b : "NULL", tolerance, diff, count,
+      expect, expect_count);
+    result = EXIT_FAILURE;
+  }
+  return result;
+}
+
+
+/**
+ * Word difference: the tolerance, the count, and the two properties the result
+ * must have whatever the words are - the order of the words and the order of the
+ * arguments do not matter. "cat" may pair with "cart" or "bat" but "cart" only
+ * with "cart", so a pass that lets the first word choose freely loses a pair.
+ */
+static int check_stridiff(void)
+{
+  static const char *const order[] = { "cat cart", "cart cat" };
+  static const char *const other[] = { "cart bat", "bat cart" };
+  int result = EXIT_SUCCESS, i, j;
+  result = check_diff("thread pool", "threads pools queue", 1, 0, 3);
+  if (EXIT_SUCCESS == result) result = check_diff("thread pool", "threads queue", 0, 2, 2);
+  if (EXIT_SUCCESS == result) result = check_diff("Thread POOL", "pool thread", 0, 0, 2);
+  if (EXIT_SUCCESS == result) result = check_diff("alpha;beta,gamma", "gamma alpha", 0, 0, 3);
+  if (EXIT_SUCCESS == result) result = check_diff("alpha beta", "gamma delta epsilon", 1, 2, 3);
+  if (EXIT_SUCCESS == result) result = check_diff("alpha alpha", "alpha beta", 0, 1, 2);
+  if (EXIT_SUCCESS == result) { /* example of the documentation */
+    result = check_diff("The cache stores frequently accessed data.",
+      "Frequently accessed data is kept in memory.", 1, 3, 7);
+  }
+  for (i = 0; i < 2 && EXIT_SUCCESS == result; ++i) {
+    for (j = 0; j < 2 && EXIT_SUCCESS == result; ++j) {
+      result = check_diff(order[i], other[j], 1, 0, 2);
+      if (EXIT_SUCCESS == result) result = check_diff(other[j], order[i], 1, 0, 2);
+    }
+  }
+  if (EXIT_SUCCESS == result) { /* a chain of three: every word has to move on */
+    result = check_diff("abc abd abe", "abd abe abf", 0, 1, 3);
+    if (EXIT_SUCCESS == result) result = check_diff("aa ab bb", "ab bb bc", 1, 0, 3);
+    if (EXIT_SUCCESS == result) result = check_diff("bb ab aa", "bc ab bb", 1, 0, 3);
+  }
+  if (EXIT_SUCCESS == result) result = check_diff(NULL, "alpha", 1, -1, 0);
+  if (EXIT_SUCCESS == result) result = check_diff("alpha", "", 1, -1, 0);
+  return result;
+}
+
+
 /* Base64 of the RFC 4648 test vectors, the length asked for, and a too small buffer left alone. */
 static int check_base64(void)
 {
@@ -197,6 +291,7 @@ int main(int argc, char* argv[])
   if (EXIT_SUCCESS == result) result = check_malformed();
   if (EXIT_SUCCESS == result) result = check_size_is_lenient();
   if (EXIT_SUCCESS == result) result = check_agreement_and_coverage();
+  if (EXIT_SUCCESS == result) result = check_stridiff();
   if (EXIT_SUCCESS == result) result = check_base64();
   return result;
 }

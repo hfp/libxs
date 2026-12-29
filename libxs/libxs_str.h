@@ -94,7 +94,8 @@ LIBXS_API const char* libxs_strtoken(const char str[],
 /**
  * Word-level set difference: count how many words in the smaller string cannot be
  * matched (within edit distance tolerance) to any word in the larger string.
- * Matching is greedy, case-insensitive, and each word can be matched at most once.
+ * Matching is case-insensitive and pairs as many words as possible, each word at
+ * most once, so the result depends neither on the order of the words nor of A and B.
  * Returns the number of unmatched words (0 = all words matched), or -1 on NULL/empty input.
  * Optional count receives the total word count of the larger string.
  */
@@ -133,9 +134,12 @@ LIBXS_API size_t libxs_utf8_size(const unsigned char text[], size_t size,
  *
  * This is the strict form: a sequence that is truncated, or whose continuation
  * bytes are not continuation bytes, yields the LEAD BYTE as the value and a
- * width of 1. A caller testing a property of the code point (is it a vowel, is
- * it punctuation) must not be handed a value assembled from bytes that do not
- * belong to it, and width 1 keeps such a caller advancing.
+ * width of 1. So does a sequence that is longer than its value needs (overlong),
+ * a surrogate, and a value beyond U+10FFFF: an overlong form would otherwise
+ * carry a character past a caller that tests the bytes. A caller testing a
+ * property of the code point (is it a vowel, is it punctuation) must not be
+ * handed a value assembled from bytes that do not belong to it, and width 1
+ * keeps such a caller advancing.
  *
  * Note the deliberate difference from libxs_utf8_size, which reports the width a
  * lead byte CLAIMS. On well-formed text the two agree; on malformed text the

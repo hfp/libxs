@@ -345,6 +345,30 @@ LIBXS_API int libxs_strisimilar(const char a[], const char b[],
 }
 
 
+/**
+ * Augmenting path of a bipartite matching: word i of the smaller string takes a
+ * free partner, or a taken one if the word holding it finds another partner.
+ */
+LIBXS_API_INLINE
+int internal_libxs_stridiff_augment(int i, int nl, const unsigned char* fits,
+  unsigned char* seen, int* holder)
+{
+  int result = 0, j;
+  for (j = 0; j < nl && 0 == result; ++j) {
+    if (0 != fits[i * nl + j] && 0 == seen[j]) {
+      seen[j] = 1;
+      if (0 > holder[j]
+        || 0 != internal_libxs_stridiff_augment(holder[j], nl, fits, seen, holder))
+      {
+        holder[j] = i;
+        result = 1;
+      }
+    }
+  }
+  return result;
+}
+
+
 LIBXS_API int libxs_stridiff(const char a[], const char b[],
   const char delims[], int tolerance, int* count)
 {
@@ -353,7 +377,8 @@ LIBXS_API int libxs_stridiff(const char a[], const char b[],
     const char* const sep = ((NULL == delims || '\0' == *delims) ? " \t;,:-" : delims);
     const char* wa[64]; int la[64], na = 0;
     const char* wb[64]; int lb[64], nb = 0;
-    int used[64];
+    unsigned char fits[64 * 64], seen[64];
+    int holder[64];
     char s[2] = {'\0'};
     int i, j;
     const char** ws; int* ls; int ns;
@@ -380,17 +405,17 @@ LIBXS_API int libxs_stridiff(const char a[], const char b[],
     }
     if (na <= nb) { ws = wa; ls = la; ns = na; wl = wb; ll = lb; nl = nb; }
     else { ws = wb; ls = lb; ns = nb; wl = wa; ll = la; nl = na; }
-    for (j = 0; j < nl; ++j) used[j] = 0;
-    for (i = 0; i < ns; ++i) {
-      int best_j = -1, best_d = (1 << 30);
+    for (i = 0; i < ns; ++i) { /* pairs within the tolerance; lengths bound the distance */
       for (j = 0; j < nl; ++j) {
-        int d;
-        if (0 != used[j]) continue;
-        d = internal_libxs_stridist(ws[i], ls[i], wl[j], ll[j]);
-        if (d <= tolerance && d < best_d) { best_d = d; best_j = j; }
+        const int gap = (ls[i] < ll[j] ? (ll[j] - ls[i]) : (ls[i] - ll[j]));
+        fits[i * nl + j] = (unsigned char)((gap <= tolerance
+          && internal_libxs_stridist(ws[i], ls[i], wl[j], ll[j]) <= tolerance) ? 1 : 0);
       }
-      if (-1 != best_j) used[best_j] = 1;
-      else ++result;
+    }
+    for (j = 0; j < nl; ++j) holder[j] = -1;
+    for (i = 0; i < ns; ++i) { /* as many pairs as possible, whatever the word order */
+      for (j = 0; j < nl; ++j) seen[j] = 0;
+      if (0 == internal_libxs_stridiff_augment(i, nl, fits, seen, holder)) ++result;
     }
     if (NULL != count) *count = LIBXS_MAX(na, nb);
   }
@@ -423,34 +448,23 @@ LIBXS_API unsigned long libxs_utf8_decode(const unsigned char text[],
   unsigned long result = 0;
   int span = 1;
   if (NULL != text && 0 < size) {
+    unsigned long cp = 0, least = 0;
+    int n = 1;
     result = text[0];
-    if (0 == (text[0] & 0x80u)) {
-      span = 1;
-    }
-    else if (0xC0u == (text[0] & 0xE0u) && 1 < size
-      && 0x80u == (text[1] & 0xC0u))
-    {
-      result = ((unsigned long)(text[0] & 0x1Fu) << 6)
-        | (unsigned long)(text[1] & 0x3Fu);
-      span = 2;
-    }
-    else if (0xE0u == (text[0] & 0xF0u) && 2 < size
-      && 0x80u == (text[1] & 0xC0u) && 0x80u == (text[2] & 0xC0u))
-    {
-      result = ((unsigned long)(text[0] & 0x0Fu) << 12)
-        | ((unsigned long)(text[1] & 0x3Fu) << 6)
-        | (unsigned long)(text[2] & 0x3Fu);
-      span = 3;
-    }
-    else if (0xF0u == (text[0] & 0xF8u) && 3 < size
-      && 0x80u == (text[1] & 0xC0u) && 0x80u == (text[2] & 0xC0u)
-      && 0x80u == (text[3] & 0xC0u))
-    {
-      result = ((unsigned long)(text[0] & 0x07u) << 18)
-        | ((unsigned long)(text[1] & 0x3Fu) << 12)
-        | ((unsigned long)(text[2] & 0x3Fu) << 6)
-        | (unsigned long)(text[3] & 0x3Fu);
-      span = 4;
+    if (0xC0u == (text[0] & 0xE0u)) { n = 2; cp = text[0] & 0x1Fu; least = 0x80ul; }
+    else if (0xE0u == (text[0] & 0xF0u)) { n = 3; cp = text[0] & 0x0Fu; least = 0x800ul; }
+    else if (0xF0u == (text[0] & 0xF8u)) { n = 4; cp = text[0] & 0x07u; least = 0x10000ul; }
+    if (1 < n && (size_t)n <= size) {
+      int i = 1;
+      while (i < n && 0x80u == (text[i] & 0xC0u)) {
+        cp = (cp << 6) | (unsigned long)(text[i] & 0x3Fu);
+        ++i;
+      }
+      /* shortest form only, no surrogate, and nothing beyond U+10FFFF */
+      if (i == n && least <= cp && 0x10FFFFul >= cp && (0xD800ul > cp || 0xDFFFul < cp)) {
+        result = cp;
+        span = n;
+      }
     }
   }
   if (NULL != width) *width = span;

@@ -71,9 +71,9 @@ int libxs_stridiff(const char a[], const char b[],
 Word-level set difference with edit-distance tolerance. Counts
 how many words in the *smaller* string cannot be matched (within
 `tolerance` edits) to any word in the larger string. Matching is
-greedy (each word of the smaller string, in order, takes its
-cheapest unused partner), case-insensitive, and each word can be
-consumed at most once.
+case-insensitive and pairs as many words as possible, each word
+at most once: a word gives up its partner if it finds another
+one and a further word is matched that way.
 
 Parameters:
 
@@ -93,10 +93,9 @@ a match in the longer one. Returns -1 for NULL or empty input.
 
 Properties:
 
-- Symmetric when the word counts differ: `stridiff(a, b, ...)`
-  equals `stridiff(b, a, ...)` because matching operates from the
-  smaller side (from `a` if both have the same number of words).
-- Order-independent: word positions do not affect the result.
+- Symmetric: `stridiff(a, b, ...)` equals `stridiff(b, a, ...)`.
+- Order-independent: word positions do not affect the result,
+  because the number of pairs is the largest possible.
 - Tolerance=0 gives exact word-level multiset difference.
 - Tolerance=1 handles common morphological variation (plurals,
   verb tenses, e.g., "thread" matches "threads").
@@ -184,7 +183,9 @@ continuation bytes. Use it to walk text a code point at a time.
 writes the bytes consumed to `width` (may be NULL). A sequence
 that is truncated, or whose continuation bytes are not
 continuation bytes, yields the **lead byte** as the value and a
-width of 1. Use it when the code point value is wanted.
+width of 1. So does a sequence longer than its value needs
+(overlong), a surrogate, and a value beyond U+10FFFF. Use it
+when the code point value is wanted.
 
 On well-formed text the two agree, and a scan by either covers the
 string exactly once. They diverge only on malformed input, where
@@ -198,6 +199,8 @@ one byte:
 | `E2 80 99`   | 3           | U+2019, width 3   |
 | `C3 78`      | 2           | U+00C3, width 1   |
 | `C3` (alone) | 1 (clamped) | U+00C3, width 1   |
+| `C0 AF`      | 2           | U+00C0, width 1   |
+| `ED A0 80`   | 3           | U+00ED, width 1   |
 
 ## Value Formatting
 
