@@ -422,6 +422,21 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_sort(
 
 
 /**
+ * Values per input of a split's histogram, with a slot past the last bin for
+ * absent ones, and how many inputs (nfused) one pass over the rows fills. The
+ * scratch a split is given has this size as well.
+ */
+LIBXS_API_INLINE size_t internal_libxs_predict_rf_hist(int nbins, int width,
+  int nfeatsub, int* nfused)
+{
+  const size_t result = (size_t)(nbins + 1) * width;
+  const int fit = (int)(LIBXS_PREDICT_RF_HISTMAX / (result * sizeof(double)));
+  *nfused = LIBXS_MAX(LIBXS_MIN(fit, nfeatsub), 1);
+  return result;
+}
+
+
+/**
  * Split of a node found over the binned inputs: one pass over the subset
  * accumulates a histogram per candidate feature, and the candidates are then the
  * bin edges rather than every distinct value the subset holds. No sort, and a
@@ -455,17 +470,14 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
   /** Count, sum and sum of squares per bin for a quantity, a count per class for
    *  a label: one array serves both read-outs at two widths. */
   const int width = (0 != regress) ? 3 : ncls;
-  /* a slot past the last bin for absent values (see the binning) */
-  const size_t per = (size_t)(nbins + 1) * width;
+  int nfused;
+  const size_t per = internal_libxs_predict_rf_hist(nbins, width, nfeatsub, &nfused);
   const int both_ok = (LIBXS_PREDICT_RF_MISSMAX >= nfeat) ? 1 : 0;
   double best_score = -1.0, mu = 0;
-  int nfused = (int)(LIBXS_PREDICT_RF_HISTMAX / (per * sizeof(double)));
   int acc_pool = 0, fsel_pool = 0;
   double* acc = values_scratch;
   int* fsel = index_scratch;
   int base, i, j, k, b, result;
-  if (1 > nfused) nfused = 1;
-  if (nfeatsub < nfused) nfused = nfeatsub;
   if (NULL == acc) {
     acc = (double*)LIBXS_PREDICT_MALLOC(
       (size_t)nfused * per * sizeof(double), acc_pool);
@@ -1906,16 +1918,10 @@ LIBXS_API_INLINE size_t internal_libxs_predict_rf_values_count(
       : ((0 < rf->nclass[output] && 128 >= rf->nclass[output])
         ? rf->nclass[output] : 128);
     const int width = (0 != rf->regress[output]) ? 3 : ncls;
-    const size_t per = (size_t)rf->nbins * width;
-    int nfused = (int)(LIBXS_PREDICT_RF_HISTMAX
-      / (per * sizeof(double)));
-    const int nfeatsub = internal_libxs_predict_rf_nfeatsub(nfeat,
-      rf->regress[output]);
-    size_t needed;
-    if (1 > nfused) nfused = 1;
-    nfused = LIBXS_MIN(nfused, nfeatsub);
-    needed = (size_t)nfused * per;
-    if (result < needed) result = needed;
+    int nfused;
+    const size_t per = internal_libxs_predict_rf_hist(rf->nbins, width,
+      internal_libxs_predict_rf_nfeatsub(nfeat, rf->regress[output]), &nfused);
+    result = LIBXS_MAX(result, nfused * per);
   }
   return result;
 }
@@ -1935,7 +1941,8 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_tasks_independent(
     const int min_leaf = LIBXS_PREDICT_RF_MINLEAF;
     /* the draws a tree sees, which are the rows unless entries carry weights */
     const int nb = internal_libxs_predict_rf_nunits(rf, p);
-    const int nscratch = LIBXS_MAX(nb, p);
+    /* a node's rows, or the inputs a split draws */
+    const int nscratch = LIBXS_MAX(LIBXS_MAX(nb, p), m);
     /**
      * Two floors, because they answer different questions. min_leaf is the
      * parent too small to be worth splitting. leaf_floor is what the node
@@ -2038,7 +2045,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_tree_team(
   const int min_leaf = LIBXS_PREDICT_RF_MINLEAF;
   /* the draws a tree sees, which are the rows unless entries carry weights */
   const int nb = internal_libxs_predict_rf_nunits(rf, p);
-  const int nscratch = LIBXS_MAX(nb, p);
+  const int nscratch = LIBXS_MAX(LIBXS_MAX(nb, p), m);
   const int leaf_floor = (LIBXS_PREDICT_RF_MAXNODES < nb * 2 / min_leaf)
     ? LIBXS_MAX(1, (nb * 2 + LIBXS_PREDICT_RF_MAXNODES - 2)
       / (LIBXS_PREDICT_RF_MAXNODES - 1)) : 1;
@@ -2135,7 +2142,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_tree_team(
         internal_libxs_predict_rf_values_count(rf, output, m, ncmax)
           * sizeof(double), values_pool);
       index_scratch = (int*)LIBXS_PREDICT_MALLOC(
-        (size_t)ncmax * sizeof(int), index_pool);
+        (size_t)LIBXS_MAX(ncmax, m) * sizeof(int), index_pool);
       if (NULL == values_scratch || NULL == index_scratch) {
         LIBXS_ATOMIC_STORE(&ctx->failed, 1, LIBXS_ATOMIC_SEQ_CST);
       }
