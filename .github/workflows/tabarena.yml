@@ -68,6 +68,8 @@ jobs:
       with:
         path: ~/.cache/openml
         key: openml-${{ matrix.part }}-${{ hashFiles('python/tabarena_lite.csv') }}
+        # a new reference may deal the datasets anew, and most stay in their share
+        restore-keys: openml-${{ matrix.part }}-
 
     - name: Run share
       run: python3 python/tabarena_run.py results ${{ matrix.part }}/${{ strategy.job-total }}
