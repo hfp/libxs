@@ -294,7 +294,9 @@ the sum/diff modes of the two series (Tahiti alone is then read as it is).
 ### Data Source
 
 NOAA Climate Prediction Center (public domain).
-Fixed-width monthly sea level pressure (mb above 1000 mb).
+Fixed-width monthly sea level pressure (mb above 1000 mb). The files repeat
+the months as anomalies and as standardized anomalies; only the first table
+is read.
 
 
 ## predict_stock

@@ -9053,9 +9053,8 @@ LIBXS_API_INLINE void internal_libxs_predict_bank_all(libxs_predict_t* model)
    * A view drops the oldest lags of each series, which presumes the inputs are
    * still lags. A rotation (PCA) or a mode decomposition (SPREAD) replaces them
    * with combinations spanning the whole window, where dropping a coordinate
-   * removes a mode rather than a span of history: measured on the SOI pair,
-   * views raised the error at every horizon (0.58 to 0.63 at six months). Such
-   * a model keeps the single view it would have had.
+   * removes a mode rather than a span of history. Such a model keeps the
+   * single view it would have had.
    */
   if (1 < nreq && 0 < model->nseries && 0 < model->window
     && 0 == model->ts_pyramid_eff

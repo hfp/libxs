@@ -338,7 +338,7 @@ level does not (QLIKE 2.7 against 0.74).
 | ETT\*\* (H=96) | MSE 0.081 (persist. 0.117) | 0.053–0.056     | 0 parameters, 1 CPU core |
 | Sunspots       | MAE 16.0 (20.4 at t+6)     | MAE 19.8–45.5   | 1.0 (dense cycles)       |
 | Discharge      | 0.12 err/σ                 | 0.10–0.47 err/σ | 1.0 (seasonal)           |
-| SOI\*          | nRMSE ≈0.11 (≈0.08 hKNN)   | 0.23–0.55       | 1.0 (spread modes)       |
+| SOI\*          | MAE 0.77 mb (month avg. 0.82) | –            | 1.0 (no clear lead)      |
 | Earthquakes    | MAE 0.237 (0.244 flat kNN) | 0.184–0.283     | 0.955 (ambiguous)        |
 | Crystals       | 82.3% → 96.4% (conf ≥ 0.9) | ≈75–80%         | 52% gated coverage       |
 
@@ -357,9 +357,11 @@ benchmark; baselines are NLinear, DLinear, PatchTST</span>
 
 Note: The Southern Oscillation Index (SOI) measures the difference in air pressure between
 Tahiti and Darwin, Australia, serving as a key indicator of El Niño and La Niña events.
-The forest the mode trial chooses goes further than hKNN on SOI (MAE 0.28 mb against
-0.36 one month ahead), and Tahiti alone over a 103-month window reaches 0.21; there is
-no nRMSE for it to compare with the literature column.
+The error is that of the pressure at Tahiti, averaged over one to six months ahead, beside
+the average of the same calendar month. The lead of 6% is not significant (p = 0.09), and
+neither the sum/diff modes nor hKNN add to it. Earlier versions of this slide gave far lower
+errors: the sample had read the anomalies that follow in the same file as further months,
+which put the test months into the training data.
 
 ---
 

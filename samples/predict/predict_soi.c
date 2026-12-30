@@ -207,7 +207,11 @@ static int load_noaa_slp(const char* filename, double** values, int* count)
           int col = 0, valid = 1;
           double row[12];
           double year_val = strtod(p, &endptr);
-          if (endptr == p) continue;
+          if (endptr == p) {
+            /* the tables that follow repeat the months, as anomalies */
+            if (0 < n) break;
+            continue;
+          }
           LIBXS_UNUSED(year_val);
           p = endptr;
           for (col = 0; col < 12; ++col) {
