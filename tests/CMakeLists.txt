@@ -26,6 +26,7 @@ set(
   predict_blend
   predict_boost
   predict_calib
+  predict_category
   predict_coord
   predict_focus
   predict_hknn_load

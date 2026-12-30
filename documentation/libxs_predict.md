@@ -82,8 +82,9 @@ Controls input processing and prediction strategy:
   boosted trees (small trees grown one after another on what
   is still wrong) join the forest: rows held back at build
   (the latest of a series) end the rounds, weigh both, and tell
-  how much stored rows equal to a query count. Persisted in
-  save/load.
+  how much stored rows equal to a query count. Inputs that are
+  categories are read by their levels too (see
+  `libxs_predict_set_category`). Persisted in save/load.
 - HKNN: hierarchical kNN. An output-aware partition replaces
   the clustering step; inference is kNN within each partition.
 
@@ -236,6 +237,8 @@ void libxs_predict_set_coordinate(libxs_predict_t* model,
   int coordinate);
 void libxs_predict_set_floor(libxs_predict_t* model, double floor);
 void libxs_predict_set_missing(libxs_predict_t* model, int enable);
+void libxs_predict_set_category(libxs_predict_t* model,
+  int input, int enable);
 void libxs_predict_set_forest(libxs_predict_t* model,
   int ntrees, int max_depth);
 ```
@@ -251,6 +254,7 @@ void libxs_predict_set_forest(libxs_predict_t* model,
 | `set_coordinate` | Coordinate an input contributes to the distance (`libxs_predict_coord_t`, default `LIBXS_PREDICT_AUTO_COORD`). |
 | `set_floor`   | Floor (0..1) the confidence rescalings pull toward; 0 (default) disables them. Persisted. |
 | `set_missing` | Non-zero: `load_csv` admits rows with an empty or unparsable input field as absent (NaN) instead of skipping them (default 0). Call before push. |
+| `set_category` | Whether an input (negative: every input) is a category, whose values are names without an order: non-zero yes, 0 no, negative (default) found at build. The forest reads its levels beside its values, one input per level for up to 12 levels, otherwise how many rows hold the row's level; other modes read the values as they are. Found among inputs of whole numbers: with many levels where the rows per level jump from level to level (fingerprint decay), with few where a straight line over the levels does not explain the outputs. No series. Call before build; what the build settled on is persisted. |
 | `set_forest`  | `LIBXS_PREDICT_RF` trees per output (ntrees>0: that many and no boosted trees, default 64 and boosted trees) and depth (max_depth>0 fixed, 0 (default) derived from the entry count, <0 selected per output at build). Call before build; not persisted. |
 
 ```C
@@ -663,7 +667,7 @@ stores no global entry order, so it abstains from
 saving it again. Version 2 adds a CRC32 trailer, so a truncated
 or corrupted file is rejected. Version 3 carries the members of a
 series ensemble, the weight of the last value in a series forecast, and
-the boosted trees of a forest.
+of a forest the boosted trees and the levels of its categories.
 
 ## CSV Import
 
@@ -845,6 +849,7 @@ All are read at build and default to the behavior without them.
 | `LIBXS_PREDICT_PERSIST`         | 0 leaves a series forecast as the model gives it instead of drawing it toward the last value as far as the build measured (as `libxs_predict_set_series_persist` with 0). |
 | `LIBXS_PREDICT_GLOBAL`          | 0 lets a series query read the nearest windows of its cluster only, as before 2.1; by default it reads those of the whole series. |
 | `LIBXS_PREDICT_LOSS`            | Overrides `libxs_predict_set_loss` at build (same values; 0 resets both families). |
+| `LIBXS_PREDICT_CATEGORY`        | 0 leaves categories to `libxs_predict_set_category` alone: an input the caller said nothing about is none. |
 | `LIBXS_PREDICT_RF_FRONTIER`     | N > 0 builds each forest tree in up to N (at most 64) frontier parts; the trees are the same. Off by default. |
 | `LIBXS_PREDICT_RF_RANDOM`       | Split kind of a regression forest: 1 cuts at random points (extremely randomized trees), 0 at the best point; unset, it is scored per output at build. |
 | `LIBXS_PREDICT_RF_SEED`         | Seed of the forest's bootstraps, split trials and held-back rows (default 1013). Other seeds draw other forests of the same kind, to measure how much a result owes to the draw. |

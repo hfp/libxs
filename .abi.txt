@@ -277,6 +277,7 @@ libxs_predict_query
 libxs_predict_recalibrate_interval
 libxs_predict_recalibrate_prob
 libxs_predict_save
+libxs_predict_set_category
 libxs_predict_set_central
 libxs_predict_set_consistency
 libxs_predict_set_coordinate

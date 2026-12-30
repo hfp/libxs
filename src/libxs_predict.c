@@ -242,6 +242,12 @@
  * so a split learns a side only where the corpus has at most this many inputs.
  */
 #define INTERNAL_LIBXS_PREDICT_RF_MISSLEFT 0x8000
+/**
+ * Most inputs a corpus may have for its splits to learn the side an absent input
+ * goes: beyond it, the serialized flag (INTERNAL_LIBXS_PREDICT_RF_MISSLEFT) could
+ * not be told from an index, and absent inputs go right as they always did.
+ */
+#define LIBXS_PREDICT_RF_MISSMAX 0x8000
 
 
 /** Lines of a file read through one large buffer rather than one call each. */
@@ -523,6 +529,15 @@ typedef struct internal_libxs_predict_gbt_t {
   int ntrees, kn;
 } internal_libxs_predict_gbt_t;
 
+/** An input the forest derives from one of the table's (libxs_predict_cat.h). */
+typedef struct internal_libxs_predict_cat_t {
+  /** Every level in ascending order, then the rows that hold each; NULL for a single level. */
+  double* level;
+  /** The single level the input is compared with. */
+  double value;
+  int input, nlevel;
+} internal_libxs_predict_cat_t;
+
 typedef struct internal_libxs_predict_seen_row_t {
   uint64_t hash;
   int row;
@@ -604,6 +619,13 @@ typedef struct internal_libxs_predict_rf_t {
   int nunits;
   int ntrees;
   int noutputs;
+  /** Inputs of the table, and those derived from them which follow in a widened row. */
+  int nraw, ncat;
+  internal_libxs_predict_cat_t* cat;
+  /** Build-only: the widened entries, or the model's own while these take their place. */
+  internal_libxs_predict_entry_t* wide;
+  double* wide_arena;
+  int wide_pool, arena_pool;
   /** Bins per input, zero where the corpus is too small for any node to reach
    *  the width that makes a histogram cheaper than a sorted search. */
   int nbins;
@@ -750,6 +772,8 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   int* input_rep;
   /** Requested forest size and depth (0: decide at build). */
   int rf_ntrees, rf_depth;
+  /** Per input: a category (1), not one (0), or found by signal (-1); NULL for the last. */
+  int* category;
   /**
    * Requested neighbour count (see set_neighbors): positive pins it, zero
    * derives it, negative selects it by trial. The resolved per-output counts
@@ -1042,6 +1066,13 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_free(internal_libxs_predict_rf_t
     free(rf->power);
     free(rf->build_team);
     free(rf->unit_end);
+    LIBXS_PREDICT_FREE(rf->wide, rf->wide_pool);
+    LIBXS_PREDICT_FREE(rf->wide_arena, rf->arena_pool);
+    if (NULL != rf->cat) {
+      int i;
+      for (i = 0; i < rf->ncat; ++i) free(rf->cat[i].level);
+      free(rf->cat);
+    }
     if (NULL != rf->gbt) {
       int i, t;
       for (i = 0; i < rf->noutputs; ++i) {
@@ -3261,6 +3292,7 @@ LIBXS_API void libxs_predict_destroy(libxs_predict_t* model)
     free(model->hknn_po_nclusters);
     free(model->hknn_po_groups);
     internal_libxs_predict_rf_free(model->rf);
+    free(model->category);
     free(model->input_rep);
     internal_libxs_predict_ens_free(model);
     free(model);
@@ -3578,6 +3610,24 @@ LIBXS_API void libxs_predict_set_missing(libxs_predict_t* model, int enable)
   LIBXS_ASSERT(NULL != model);
   if (NULL != model) {
     model->missing_mode = enable;
+  }
+}
+
+
+LIBXS_API void libxs_predict_set_category(libxs_predict_t* model,
+  int input, int enable)
+{
+  LIBXS_ASSERT(NULL != model);
+  if (NULL != model && model->ninputs > input) {
+    const int m = model->ninputs;
+    int j;
+    if (NULL == model->category) {
+      model->category = (int*)malloc((size_t)m * sizeof(int));
+      for (j = 0; j < m && NULL != model->category; ++j) model->category[j] = -1;
+    }
+    for (j = LIBXS_MAX(input, 0); j < m && NULL != model->category; ++j) {
+      if (0 > input || j == input) model->category[j] = enable;
+    }
   }
 }
 
@@ -4742,6 +4792,7 @@ LIBXS_API_INLINE void internal_libxs_predict_input_groups(libxs_predict_t* model
 }
 
 
+#include "libxs_predict_cat.h"
 #include "libxs_predict_rf.h"
 #include "libxs_predict_gbt.h"
 #include "libxs_predict_hknn.h"
@@ -6331,7 +6382,12 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
   /* as above: the test reads model->rf, which the stage itself sets */
   result = libxs_barrier_bcast(barrier, tid, 0, result);
   if (0 != libxs_barrier_bcast(barrier, tid, 0, rf_new)) {
+    if (0 == tid) internal_libxs_predict_cat_swap(model, model->rf);
+    libxs_barrier_wait(barrier);
     internal_libxs_predict_rf_random_trial(barrier, model, tid, ntasks);
+    libxs_barrier_wait(barrier);
+    if (0 == tid) internal_libxs_predict_cat_swap(model, model->rf);
+    libxs_barrier_wait(barrier);
   }
   if (EXIT_SUCCESS != result || NULL == model || 0 >= model->nentries) {
     result = EXIT_FAILURE;
@@ -6854,6 +6910,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_grow(libxs_barrier_t* team,
   if (0 != ungrown) {
     if (0 == tid) {
       model->sync_failed = 0;
+      internal_libxs_predict_cat_swap(model, model->rf);
       internal_libxs_predict_rf_team_prepare(model, ntasks);
     }
     libxs_barrier_wait(team);
@@ -6890,6 +6947,12 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_grow(libxs_barrier_t* team,
       result = EXIT_FAILURE;
     }
     else internal_libxs_predict_gbt_build(team, model, tid, ntasks);
+    libxs_barrier_wait(team);
+    if (0 == tid) {
+      internal_libxs_predict_cat_swap(model, model->rf);
+      internal_libxs_predict_cat_release(model->rf);
+    }
+    libxs_barrier_wait(team);
   }
   return result;
 }
@@ -7271,10 +7334,20 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
       }
     }
     if (NULL != model->rf) {
+      const double* x = inputs;
+      double* wide = NULL;
+      int wide_pool = 0;
+      if (0 < model->rf->ncat) {
+        wide = (double*)LIBXS_PREDICT_MALLOC(
+          (size_t)(model->rf->nraw + model->rf->ncat) * sizeof(double), wide_pool);
+        LIBXS_ASSERT(NULL != wide);
+        internal_libxs_predict_cat_expand(model->rf, inputs, wide);
+        x = wide;
+      }
       for (j = 0; j < n; ++j) {
         double rf_conf = 0, rf_var = 0;
         vals[j] = internal_libxs_predict_rf_eval_output(
-          model->rf, j, inputs, &rf_conf, &rf_var);
+          model->rf, j, x, &rf_conf, &rf_var);
         conf[j] = rf_conf;
         var[j] = rf_var;
         errs[j] = 0;
@@ -7282,6 +7355,7 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_ex(libxs_lock_t* lock,
         if (NULL != src) src[j] = NULL;
         if (NULL != src_mode) src_mode[j] = LIBXS_PREDICT_SRC_RF;
       }
+      LIBXS_PREDICT_FREE(wide, wide_pool);
       if (NULL != info) {
         info->cluster = -1;
         info->distance = 0;
@@ -8310,14 +8384,30 @@ LIBXS_API void libxs_predict_eval_batch_task(
     && 0 >= model->quantile
     && (NULL != model->rf->gbt || 0 != internal_libxs_predict_rf_batchable(model->rf)))
   {
-    if (NULL != model->rf->gbt) {
-      internal_libxs_predict_gbt_eval_batch(model->rf, inputs_batch, m,
-        outputs_batch, begin, end);
+    const internal_libxs_predict_rf_t* const rf = model->rf;
+    const int w = (0 < rf->ncat) ? (rf->nraw + rf->ncat) : m;
+    const int step = (0 < rf->ncat) ? LIBXS_PREDICT_RF_BLOCK : LIBXS_MAX(end - begin, 1);
+    int wide_pool = 0, first;
+    double* const wide = (0 < rf->ncat) ? (double*)LIBXS_PREDICT_MALLOC(
+      (size_t)step * w * sizeof(double), wide_pool) : NULL;
+    LIBXS_ASSERT(NULL != wide || 0 == rf->ncat);
+    for (first = begin; first < end; first += step) {
+      const int nrows = LIBXS_MIN(step, end - first);
+      const double* x = inputs_batch + (size_t)first * m;
+      for (i = 0; i < nrows && NULL != wide; ++i) {
+        internal_libxs_predict_cat_expand(rf, x + (size_t)i * m, wide + (size_t)i * w);
+      }
+      if (NULL != wide) x = wide;
+      if (NULL != rf->gbt) {
+        internal_libxs_predict_gbt_eval_batch(rf, x, w,
+          outputs_batch + (size_t)first * n, 0, nrows);
+      }
+      else {
+        internal_libxs_predict_rf_eval_batch_folded(rf, x, w,
+          outputs_batch + (size_t)first * n, n, 0, nrows);
+      }
     }
-    else {
-      internal_libxs_predict_rf_eval_batch_folded(model->rf, inputs_batch, m,
-        outputs_batch, n, begin, end);
-    }
+    LIBXS_PREDICT_FREE(wide, wide_pool);
   }
   else {
     for (i = begin; i < end; ++i) {
@@ -10381,8 +10471,13 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_prob(const libxs_predict_t* model
     : LIBXS_CLMP(rf->nclass[output], 1, 128);
   if (ns <= capacity && NULL != values && NULL != probs) {
     double dist[128], total;
-    int k;
-    internal_libxs_predict_rf_dist(rf, output, inputs, dist);
+    int wide_pool = 0, k;
+    double* const wide = (0 < rf->ncat) ? (double*)LIBXS_PREDICT_MALLOC(
+      (size_t)(rf->nraw + rf->ncat) * sizeof(double), wide_pool) : NULL;
+    LIBXS_ASSERT(NULL != wide || 0 == rf->ncat);
+    if (NULL != wide) internal_libxs_predict_cat_expand(rf, inputs, wide);
+    internal_libxs_predict_rf_dist(rf, output, (NULL != wide) ? wide : inputs, dist);
+    LIBXS_PREDICT_FREE(wide, wide_pool);
     for (k = 0; k < ns; ++k) {
       values[k] = (0 != held) ? model->sup_vals[output][k] : (double)(k - loff);
       probs[k] = dist[(LIBXS_ROUNDX(int, values[k]) + loff) & 127];

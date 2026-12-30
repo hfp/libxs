@@ -165,6 +165,7 @@
         PUBLIC :: libxs_predict_set_neighbors
         PUBLIC :: libxs_predict_set_floor
         PUBLIC :: libxs_predict_set_missing
+        PUBLIC :: libxs_predict_set_category
         PUBLIC :: libxs_predict_set_forest
         PUBLIC :: libxs_predict_set_series
         PUBLIC :: libxs_predict_set_series_deriv
@@ -1637,6 +1638,13 @@
             IMPORT :: C_PTR, C_INT
             TYPE(C_PTR), INTENT(IN), VALUE :: model
             INTEGER(C_INT), INTENT(IN), VALUE :: enable
+          END SUBROUTINE
+
+          SUBROUTINE libxs_predict_set_category(model, input,           &
+     &    enable) BIND(C)
+            IMPORT :: C_PTR, C_INT
+            TYPE(C_PTR), INTENT(IN), VALUE :: model
+            INTEGER(C_INT), INTENT(IN), VALUE :: input, enable
           END SUBROUTINE
 
           SUBROUTINE libxs_predict_set_forest(model, ntrees,            &

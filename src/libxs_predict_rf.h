@@ -84,12 +84,6 @@
 #if !defined(LIBXS_PREDICT_RF_SEED)
 #  define LIBXS_PREDICT_RF_SEED 1013
 #endif
-/**
- * Most inputs a corpus may have for its splits to learn the side an absent input
- * goes: beyond it, the serialized flag (INTERNAL_LIBXS_PREDICT_RF_MISSLEFT) could
- * not be told from an index, and absent inputs go right as they always did.
- */
-#define LIBXS_PREDICT_RF_MISSMAX 0x8000
 /* odd multipliers that spread a seed's offset from the default over draws */
 #define INTERNAL_LIBXS_PREDICT_RF_BOOTMIX 0x9E3779B9u
 #define INTERNAL_LIBXS_PREDICT_RF_NODEMIX 0x85EBCA6Bu
@@ -1614,6 +1608,8 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_build(libxs_predict_t* model)
         rf->nclass[oi] = (0 == rf->regress[oi])
           ? (LIBXS_ROUNDX(int, vmax) - LIBXS_ROUNDX(int, vmin) + 1) : 1;
       }
+      internal_libxs_predict_cat_fit(model, rf);
+      internal_libxs_predict_cat_swap(model, rf); /* until the forest is set up */
       if (0 < model->rf_depth) {
         for (oi = 0; oi < n; ++oi) rf->depth[oi] = model->rf_depth;
       }
@@ -1718,6 +1714,7 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_build(libxs_predict_t* model)
       /* last, and after the depth probe rather than before it: the probe splits
        * exactly, and the bins are read by the trees the tasks grow */
       internal_libxs_predict_rf_edges(model);
+      internal_libxs_predict_cat_swap(model, rf);
     }
     else internal_libxs_predict_rf_free(rf);
   }

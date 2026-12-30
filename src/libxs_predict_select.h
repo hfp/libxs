@@ -305,6 +305,7 @@ LIBXS_API_INLINE libxs_predict_t* internal_libxs_predict_decompose_make(
     probe->missing_mode = model->missing_mode;
     probe->rf_ntrees = model->rf_ntrees;
     probe->rf_depth = model->rf_depth;
+    internal_libxs_predict_cat_request(probe, model);
     /**
      * The neighbour count reaches the probe too. Without it every count-bearing
      * mode was scored at the derived count while the model it stands for
@@ -775,6 +776,7 @@ internal_libxs_predict_neighbors_prep(libxs_predict_t* model, int ntasks)
       probe->missing_mode = model->missing_mode;
       probe->rf_ntrees = model->rf_ntrees;
       probe->rf_depth = model->rf_depth;
+      internal_libxs_predict_cat_request(probe, model);
       /* ascending, so each task's strided share keeps the scan's order */
       for (i = 0; i < p; ++i) {
         if (0 == role[i]) {

@@ -969,6 +969,24 @@ LIBXS_API void libxs_predict_set_floor(libxs_predict_t* model, double floor);
 LIBXS_API void libxs_predict_set_missing(libxs_predict_t* model, int enable);
 
 /**
+ * Whether an input is a category: its values are names (codes of a product, a
+ * region, a person) and their order says nothing. Non-zero says it is, zero says
+ * it is not, and negative (default) lets the build find out. A negative input
+ * applies the request to every input.
+ *
+ * The forest (LIBXS_PREDICT_RF) reads a category's levels beside its values: one
+ * input per level for up to a dozen of them, otherwise how many rows hold the
+ * row's level. By signal, an input of whole numbers is taken for a category with
+ * many levels where the rows per level jump from one level to the next, and with
+ * few levels where a straight line over them does not explain the outputs. The
+ * other modes read the values as they are, and inputs are passed as before.
+ *
+ * What the build settled on is saved with the model (format 3).
+ */
+LIBXS_API void libxs_predict_set_category(libxs_predict_t* model,
+  int input, int enable);
+
+/**
  * Size of the forest LIBXS_PREDICT_RF grows, and how deep its trees may go.
  *
  * ntrees > 0: that many trees per output, and no boosted trees.
