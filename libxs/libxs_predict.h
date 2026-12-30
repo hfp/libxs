@@ -1451,6 +1451,23 @@ LIBXS_API double libxs_predict_get_weight(const libxs_predict_t* model,
   int index);
 
 /**
+ * The stored entries a query's answer is read from, as the vote of one output
+ * gathers them: indexes receives up to size positions as libxs_predict_get takes
+ * them, heaviest first, and weights (may be NULL) what each has in the vote.
+ * For a series, a position is the timestep at which the entry's window begins.
+ * Inputs equal to stored ones give those entries alone. An output that
+ * interpolates reads its cluster's fit, and a blended one several clusters:
+ * the entries are then the nearest of the nearest cluster, and not all the
+ * value came from. An ensemble's members are not asked, and neither are the
+ * last value and the lines that share in a series forecast.
+ * Returns the number of entries written: zero where no neighbours answer, as
+ * with a forest. The lock is as for libxs_predict_eval.
+ */
+LIBXS_API int libxs_predict_neighbors(libxs_lock_t* lock,
+  const libxs_predict_t* model, const double inputs[], int output,
+  int indexes[], double weights[], int size);
+
+/**
  * Predict output parameters for a batch of inputs.
  * inputs_batch: count*M values (contiguous, row-major).
  * outputs_batch: count*N values written.

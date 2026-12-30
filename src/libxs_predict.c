@@ -11016,6 +11016,101 @@ LIBXS_API double libxs_predict_get_weight(const libxs_predict_t* model,
 }
 
 
+LIBXS_API int libxs_predict_neighbors(libxs_lock_t* lock,
+  const libxs_predict_t* model, const double inputs[], int output,
+  int indexes[], double weights[], int size)
+{
+  int result = 0;
+  if (NULL != model && 0 != model->built && NULL != model->clusters
+    && NULL != inputs && NULL != indexes && 0 < size
+    && 0 <= output && output < model->noutputs)
+  {
+    internal_libxs_predict_pbuf_t b;
+    const int bres = internal_libxs_predict_pbuf(&b, NULL, model->noutputs, 0);
+    int nq_pool = 0;
+    double* const nq = (double*)LIBXS_PREDICT_MALLOC(
+      (size_t)model->ncoord * sizeof(double), nq_pool);
+    if (NULL != lock) LIBXS_LOCK_ACQUIRE(LIBXS_LOCK, lock);
+    if (EXIT_SUCCESS == bres && NULL != nq) {
+      const internal_libxs_predict_cluster_t* cl;
+      /* the evaluation decides which cluster answers the output, and how */
+      internal_libxs_predict_eval_ex(NULL, model, inputs, b.vals, NULL, -1,
+        b.src, b.smode, b.sout, b.snout, NULL, b.evalbuf, nq);
+      cl = b.src[output];
+      if (NULL != cl && NULL != cl->raw_outputs && NULL != cl->kd_pts
+        && (LIBXS_PREDICT_SRC_CLASSIFY == b.smode[output]
+          || LIBXS_PREDICT_SRC_INTERP == b.smode[output]))
+      {
+        const int extrapolate = (0 != (model->eval_mode & LIBXS_PREDICT_TEMPORAL)) ? 1 : 0;
+        double values[LIBXS_PREDICT_KNN], dists[LIBXS_PREDICT_KNN];
+        double iw[LIBXS_PREDICT_KNN], w[LIBXS_PREDICT_KNN], best = 0;
+        int idx[LIBXS_PREDICT_KNN], cls[LIBXS_PREDICT_KNN], pos[LIBXS_PREDICT_KNN];
+        int nfound = 0, exact = 0, settled = 0, match = -1, c = -1, i;
+        internal_libxs_predict_view_t focus;
+        for (i = 0; i < model->nclusters && 0 > c; ++i) {
+          if (cl == &model->clusters[i]) c = i;
+        }
+        internal_libxs_predict_gather(model, model->reach_eff, c, cl, model->ncoord,
+          nq, b.sout[output], b.snout[output], extrapolate, -1, NULL, NULL, -1,
+          values, dists, &nfound, &exact, &settled, &best,
+          (0 <= c) ? internal_libxs_predict_oview(model, output, NULL, &focus) : NULL,
+          model->has_missing, NULL, iw, idx, cls, &match, 0, NULL);
+        if (0 != exact) { /* the entries at distance zero, or the one the scan settled on */
+          int m = 0;
+          for (i = 0; i < nfound; ++i) {
+            if (dists[i] <= 0.0) {
+              idx[m] = idx[i];
+              cls[m] = cls[i];
+              iw[m] = iw[i];
+              dists[m] = 1.0;
+              ++m;
+            }
+          }
+          if (0 == m && 0 <= match) {
+            idx[0] = match;
+            cls[0] = -1;
+            iw[0] = dists[0] = 1.0;
+            m = 1;
+          }
+          nfound = m;
+        }
+        for (i = 0; i < nfound; ++i) {
+          const int o = (0 <= cls[i]) ? cls[i] : c;
+          const internal_libxs_predict_cluster_t* const from =
+            (0 <= o) ? &model->clusters[o] : cl;
+          const double wi = iw[i] * ((dists[i] > 0.0) ? (1.0 / dists[i]) : 1e30);
+          int at = -1, k;
+          if (NULL != from->sorted_idx) at = from->sorted_idx[idx[i]];
+          else if (0 <= o) { /* clusters in the order of the entries */
+            at = idx[i];
+            for (k = 0; k < o; ++k) at += model->clusters[k].nentries;
+          }
+          if (0 <= at) {
+            k = result++;
+            while (0 < k && w[k - 1] < wi) {
+              w[k] = w[k - 1];
+              pos[k] = pos[k - 1];
+              --k;
+            }
+            w[k] = wi;
+            pos[k] = at;
+          }
+        }
+        result = LIBXS_MIN(result, size);
+        for (i = 0; i < result; ++i) {
+          indexes[i] = pos[i];
+          if (NULL != weights) weights[i] = w[i];
+        }
+      }
+    }
+    if (NULL != lock) LIBXS_LOCK_RELEASE(LIBXS_LOCK, lock);
+    if (NULL != nq) LIBXS_PREDICT_FREE(nq, nq_pool);
+    LIBXS_PREDICT_FREE((void*)b.src, b.pool);
+  }
+  return result;
+}
+
+
 #include "libxs_predict_serial.h"
 
 

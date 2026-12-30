@@ -264,6 +264,7 @@ libxs_predict_load
 libxs_predict_load_csv
 libxs_predict_load_csv_opts
 libxs_predict_lock
+libxs_predict_neighbors
 libxs_predict_prob
 libxs_predict_prob_commit
 libxs_predict_prob_create

@@ -1,7 +1,7 @@
 """
-LIBXS PREDICT from Python (ctypes): a thin Model over the C API, and
+LIBXS PREDICT from Python (ctypes): a thin Model over the C API,
 Regressor/Classifier with fit/predict/predict_proba in the style of
-scikit-learn. Requires numpy.
+scikit-learn, and a Forecaster of series. Requires numpy.
 
 The shared library is LIBXS_LIB (a file, or a directory holding libxs.so) if
 set. Otherwise the library sources of this checkout are compiled once with
@@ -30,6 +30,8 @@ AUTO_DECOMPOSE, RAW, SPREAD, PCA, SETDIFF, FISHER, RF, HKNN = (
     5,
     6,
 )
+
+AUTO, INTERPOLATE, CLASSIFY, TEMPORAL = 0, 1, 2, 4
 
 _HERE = os.path.dirname(os.path.realpath(__file__))
 _ROOT = os.path.dirname(_HERE)
@@ -105,6 +107,7 @@ def library():
         lib = ctypes.CDLL(path or _build(), mode=ctypes.RTLD_GLOBAL)
         vp, dp, ci = ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int
         sz = ctypes.POINTER(ctypes.c_size_t)
+        pd = ctypes.POINTER(ctypes.c_double)
         sig = {
             "libxs_init": ([], None),
             "libxs_predict_create": ([ci, ci], vp),
@@ -128,6 +131,12 @@ def library():
                 None,
             ),
             "libxs_predict_eval_flat": ([vp, dp, dp, dp, dp, dp, dp], None),
+            "libxs_predict_neighbors": ([vp, vp, dp, ci, vp, dp, ci], ci),
+            "libxs_predict_recalibrate_interval": ([vp, dp, dp, ci], ci),
+            "libxs_predict_interval": (
+                [vp, ci, ctypes.c_double, ctypes.c_double, pd, pd],
+                ci,
+            ),
             "libxs_predict_probability": (
                 [vp, ci, ctypes.c_double, ctypes.POINTER(ctypes.c_double)],
                 ci,
@@ -207,25 +216,32 @@ class Model(object):
             _lib.libxs_predict_destroy(self.handle)
             self.handle = None
 
-    def push(self, inputs, outputs, weights=None):
-        """Push rows of inputs and outputs; weights optional, one per row."""
-        lib, x, y = library(), _rows(inputs), _rows(outputs)
-        if x.shape[1] != self.ninputs or y.shape[1] != self.noutputs:
-            raise ValueError("shape does not match the model")
-        if x.shape[0] != y.shape[0]:
-            raise ValueError("as many outputs as inputs are needed")
-        sx, sy = 8 * self.ninputs, 8 * self.noutputs
+    def push(self, inputs, outputs=None, weights=None):
+        """
+        Push rows of inputs and outputs; weights optional, one per row.
+        Without outputs a row is one timestep of a series
+        (libxs_predict_set_series), of which the build makes the windows.
+        """
+        lib, x = library(), _rows(inputs)
+        y = None if outputs is None else _rows(outputs)
+        if y is not None:
+            if x.shape[1] != self.ninputs or y.shape[1] != self.noutputs:
+                raise ValueError("shape does not match the model")
+            if x.shape[0] != y.shape[0]:
+                raise ValueError("as many outputs as inputs are needed")
+        sx, sy = 8 * x.shape[1], 8 * self.noutputs
         for i in range(x.shape[0]):
+            row = None if y is None else _ptr(y, i * sy)
             if weights is None:
                 rc = lib.libxs_predict_push(
-                    None, self.handle, _ptr(x, i * sx), _ptr(y, i * sy)
+                    None, self.handle, _ptr(x, i * sx), row
                 )
             else:
                 rc = lib.libxs_predict_push_weighted(
                     None,
                     self.handle,
                     _ptr(x, i * sx),
-                    _ptr(y, i * sy),
+                    row,
                     float(weights[i]),
                 )
             if 0 != rc:
@@ -288,23 +304,86 @@ class Model(object):
                 )
         return y
 
-    def eval_flat(self, inputs):
-        """(outputs, confidence) for rows of inputs."""
+    def eval_flat(self, inputs, interval=False):
+        """
+        (outputs, confidence) for rows of inputs; with interval followed by
+        variance, lower and upper, the bounds as the model reports them
+        (libxs_predict_set_quantile).
+        """
         lib, x = library(), _rows(inputs)
         y = np.empty((x.shape[0], self.noutputs))
         c = np.empty_like(y)
+        more = [np.empty_like(y) for i in range(3 if interval else 0)]
         sx, sy = 8 * self.ninputs, 8 * self.noutputs
         for i in range(x.shape[0]):
+            rest = [_ptr(a, i * sy) for a in more] or [None, None, None]
             lib.libxs_predict_eval_flat(
                 self.handle,
                 _ptr(x, i * sx),
                 _ptr(y, i * sy),
                 _ptr(c, i * sy),
-                None,
-                None,
-                None,
+                *rest,
             )
-        return y, c
+        return (y, c) + tuple(more)
+
+    def recalibrate_interval(self, inputs, outputs):
+        """
+        Fits the correction of the intervals from rows the model was not built
+        from (libxs_predict_recalibrate_interval). False if nothing was fitted.
+        """
+        x, y = _rows(inputs), _rows(outputs)
+        if x.shape[1] != self.ninputs or y.shape[1] != self.noutputs:
+            raise ValueError("shape does not match the model")
+        if x.shape[0] != y.shape[0]:
+            raise ValueError("as many outputs as inputs are needed")
+        return 0 == library().libxs_predict_recalibrate_interval(
+            self.handle, _ptr(x), _ptr(y), x.shape[0]
+        )
+
+    def interval(self, lower, upper):
+        """
+        (lower, upper) of eval_flat at the coverage that was asked for
+        (libxs_predict_interval); unchanged where no correction was fitted.
+        """
+        lib = library()
+        lo = np.array(_rows(lower), np.float64)
+        hi = np.array(_rows(upper), np.float64)
+        a, b = ctypes.c_double(), ctypes.c_double()
+        for i in range(lo.shape[0]):
+            for j in range(lo.shape[1]):
+                lib.libxs_predict_interval(
+                    self.handle,
+                    j,
+                    lo[i, j],
+                    hi[i, j],
+                    ctypes.byref(a),
+                    ctypes.byref(b),
+                )
+                lo[i, j], hi[i, j] = a.value, b.value
+        return lo, hi
+
+    def neighbors(self, inputs, output=0, size=32):
+        """
+        (positions, weights) of the stored entries that one row of inputs is
+        answered from for an output, heaviest first (libxs_predict_neighbors).
+        A position counts pushed rows; of a series it is the timestep at which
+        the entry's window begins. Empty where no neighbours answer.
+        """
+        x = _rows(inputs)
+        if 1 != x.shape[0] or x.shape[1] != self.ninputs:
+            raise ValueError("one row of the model's inputs is needed")
+        positions = np.zeros(max(1, size), np.intc)
+        weights = np.zeros(max(1, size))
+        n = library().libxs_predict_neighbors(
+            None,
+            self.handle,
+            _ptr(x),
+            output,
+            _ptr(positions),
+            _ptr(weights),
+            len(positions),
+        )
+        return positions[:n].astype(int), weights[:n]
 
     def save(self):
         """The built model as bytes (libxs_predict_save)."""
@@ -473,3 +552,164 @@ class Classifier(_Estimator):
                 proba[i, top] = q if 1 < k else 1.0
         self.proba_kind_ = kind
         return proba
+
+
+class Forecaster(object):
+    """
+    Forecasts of a series from its own past. fit(values) takes timesteps in
+    rows and series observed together in columns (or one series as a vector)
+    and builds one model per series to forecast (targets, default all). Each
+    reads the last window timesteps of all series and gives horizon steps.
+
+    window > 0 fixes the window, 0 lets the build choose one of at most
+    max_window timesteps, and a negative one chooses by trial
+    (libxs_predict_set_series). quantile > 0 asks for intervals
+    (libxs_predict_set_quantile), which calibrate() corrects. Options name
+    setters as for Model, e.g. diff=0 or series_persist=0.
+    """
+
+    def __init__(
+        self,
+        horizon=1,
+        window=0,
+        max_window=64,
+        targets=None,
+        quantile=0.0,
+        quality=0.0,
+        nthreads=None,
+        **options
+    ):
+        self.horizon, self.window, self.max_window = (
+            horizon,
+            window,
+            max_window,
+        )
+        self.targets, self.quantile, self.quality = targets, quantile, quality
+        self.nthreads, self.options = nthreads, options
+
+    @staticmethod
+    def _series(values):
+        v = np.asarray(values, np.float64)
+        return np.ascontiguousarray(v.reshape(len(v), -1))
+
+    def fit(self, values):
+        v = self._series(values)
+        nseries = v.shape[1]
+        lags = self.window if 0 < self.window else self.max_window
+        self.targets_ = list(
+            range(nseries) if self.targets is None else self.targets
+        )
+        self.models_ = []
+        for target in self.targets_:
+            options = {
+                "mode": TEMPORAL,
+                "series": (nseries, self.window),
+                "target": target,
+            }
+            if 0 < self.quantile:
+                options["quantile"] = float(self.quantile)
+            options.update(self.options)
+            model = Model(nseries * lags, self.horizon, **options)
+            model.push(v)
+            model.build(0, 2, self.quality, self.nthreads)
+            self.models_.append(model)
+        self.windows_ = [m.ninputs // nseries for m in self.models_]
+        self.window_ = max(self.windows_)
+        self.values_, self.vector_ = v, 1 == np.ndim(values)
+        return self
+
+    def _queries(self, history, origins):
+        """The series to read, the origins in it, and whether one was asked."""
+        v = self.values_ if history is None else self._series(history)
+        if v.shape[1] != self.values_.shape[1]:
+            raise ValueError("history does not hold the fitted series")
+        one = origins is None
+        at = np.atleast_1d(np.asarray(len(v) if one else origins, int))
+        if 0 == len(at) or at.min() < self.window_ or len(v) < at.max():
+            raise ValueError("an origin needs window_ timesteps before it")
+        return v, at, one
+
+    @staticmethod
+    def _windows(v, at, window):
+        """Rows as a model reads them: series after series, oldest first."""
+        rows = np.empty((len(at), v.shape[1] * window))
+        for i, t in enumerate(at):
+            rows[i] = v[t - window : t].T.reshape(-1)
+        return rows
+
+    def _result(self, out, one):
+        out = out[:, :, 0] if self.vector_ else out
+        return out[0] if one else out
+
+    def predict(self, history=None, origins=None):
+        """
+        The horizon values past the fitted series or past history, which is
+        laid out as fit takes it; step after step in rows, a column per
+        target unless a vector was fitted. With origins there is a forecast
+        per origin t, read from history[t - window_:t], along a leading axis.
+        Origins inside the fitted series are answered by models holding them.
+        """
+        v, at, one = self._queries(history, origins)
+        out = np.empty((len(at), self.horizon, len(self.models_)))
+        for k, (model, w) in enumerate(zip(self.models_, self.windows_)):
+            out[:, :, k] = model.eval(self._windows(v, at, w), self.nthreads)
+        return self._result(out, one)
+
+    def interval(self, history=None, origins=None):
+        """
+        (lower, upper) of the forecasts predict gives for the same arguments,
+        corrected where calibrate() was called. The bounds are of the model's
+        own forecast: where the build draws forecasts toward the last value or
+        lets lines share (libxs_predict_set_series), predict's value can lie
+        outside of them.
+        """
+        if not 0 < self.quantile:
+            raise ValueError("intervals need a quantile at construction")
+        v, at, one = self._queries(history, origins)
+        lower = np.empty((len(at), self.horizon, len(self.models_)))
+        upper = np.empty_like(lower)
+        for k, (model, w) in enumerate(zip(self.models_, self.windows_)):
+            rows = self._windows(v, at, w)
+            lo, hi = model.eval_flat(rows, interval=True)[3:]
+            lower[:, :, k], upper[:, :, k] = model.interval(lo, hi)
+        return self._result(lower, one), self._result(upper, one)
+
+    def calibrate(self, values, start=None):
+        """
+        Fits the correction of the intervals from timesteps the models were
+        not built from: values holds the fitted series and continues it, and
+        every origin from start (default: the end of the fitted series) with
+        its horizon inside values is used. False if a model fitted nothing.
+        """
+        v = self._series(values)
+        first = len(self.values_) if start is None else start
+        at = np.arange(max(first, self.window_), len(v) - self.horizon + 1)
+        if 0 == len(at):
+            raise ValueError("no origin with its horizon past start")
+        steps = at[:, None] + np.arange(self.horizon)[None, :]
+        done = True
+        for model, w, target in zip(
+            self.models_, self.windows_, self.targets_
+        ):
+            rows = self._windows(v, at, w)
+            if not model.recalibrate_interval(rows, v[steps, target]):
+                done = False
+        return done
+
+    def neighbors(
+        self, history=None, origin=None, target=None, step=0, size=32
+    ):
+        """
+        (origins, weights) of the past the forecast of a target at a step is
+        read from, heaviest first: an origin t names values_[t - w:t] of the
+        fitted series as the window resembling the query's, and values_[t:]
+        as what followed it (w is the target's entry of windows_). Empty
+        where no neighbours answer, as with a forest.
+        """
+        k = 0 if target is None else self.targets_.index(target)
+        v, at, one = self._queries(history, origin)
+        if 1 != len(at):
+            raise ValueError("one origin is needed")
+        rows = self._windows(v, at, self.windows_[k])
+        positions, weights = self.models_[k].neighbors(rows, step, size)
+        return positions + self.windows_[k], weights

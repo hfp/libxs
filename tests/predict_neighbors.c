@@ -15,6 +15,10 @@
 #define NOUTPUT 3
 #define NGRID 30
 #define NBLOCK 3
+#define NWITNESS 32
+#define NSTEP 400
+#define WINDOW 8
+#define HORIZON 2
 
 
 /**
@@ -134,6 +138,98 @@ static int selected_count(int noise)
 }
 
 
+/**
+ * Non-zero if the entries named for a query are what it is read from. Stored
+ * inputs name entries of these inputs, the entry itself among them; a reloaded
+ * model has lost where an entry was pushed, so that only the first is asked of
+ * it (positions == 0). Inputs past the corpus name distinct entries by falling
+ * weight, of which a smaller request gets the first.
+ */
+static int witnesses(const libxs_predict_t* model, int positions)
+{
+  int result = 1, i, j, k;
+  for (i = 0; i < 64 && 0 != result; ++i) {
+    const int at = (i * 13) % NENTRY;
+    double inputs[NINPUT], outputs[NOUTPUT], stored[NINPUT], weights[NWITNESS];
+    int indexes[NWITNESS], first = -1, itself = 0, n;
+    fill(inputs, outputs, at);
+    n = libxs_predict_neighbors(NULL, model, inputs, 0, indexes, weights, NWITNESS);
+    if (0 >= n) result = 0;
+    for (k = 0; k < n && 0 != result; ++k) {
+      if (0 > indexes[k] || NENTRY <= indexes[k]) result = 0;
+      else {
+        libxs_predict_get(model, indexes[k], stored, NULL);
+        for (j = 0; j < NINPUT; ++j) if (stored[j] != inputs[j]) result = 0;
+        if (at == indexes[k]) itself = 1;
+      }
+    }
+    if (0 != positions && 0 == itself) result = 0;
+    fill(inputs, outputs, NENTRY + i * 7 + 3);
+    n = libxs_predict_neighbors(NULL, model, inputs, 0, indexes, weights, NWITNESS);
+    if (0 >= n || NWITNESS < n) result = 0;
+    for (k = 0; k < n && 0 != result; ++k) {
+      if (0 > indexes[k] || NENTRY <= indexes[k] || 0 >= weights[k]) result = 0;
+      if (0 < k && weights[k - 1] < weights[k]) result = 0;
+      for (j = 0; j < k; ++j) if (indexes[j] == indexes[k]) result = 0;
+    }
+    if (0 != result
+      && (1 != libxs_predict_neighbors(NULL, model, inputs, 0, &first, NULL, 1)
+        || indexes[0] != first))
+    {
+      result = 0;
+    }
+  }
+  return result;
+}
+
+
+/* a series of which no window repeats */
+static double series(int t)
+{
+  unsigned int s = (unsigned int)t * 2654435761u + 17u;
+  s = (s ^ (s >> 15)) * 2246822519u;
+  s ^= s >> 13;
+  return 0.01 * t + (double)(s & 0xffff) / 65536.0;
+}
+
+
+/**
+ * Non-zero if a window of the series names the timestep it begins at, whether
+ * or not the model differences the series: the entries of a differenced model
+ * are windows of the differences, which begin at the same timestep.
+ */
+static int series_witnesses(int diff)
+{
+  libxs_predict_t* const model = libxs_predict_create(WINDOW, HORIZON);
+  int result = (NULL != model) ? 1 : 0, ok = EXIT_SUCCESS, t;
+  double values[NSTEP];
+  for (t = 0; t < NSTEP; ++t) values[t] = series(t);
+  if (0 != result) {
+    libxs_predict_set_mode(model, LIBXS_PREDICT_TEMPORAL);
+    libxs_predict_set_series(model, 1, WINDOW);
+    libxs_predict_set_decompose(model, LIBXS_PREDICT_RAW);
+    libxs_predict_set_diff(model, diff);
+    for (t = 0; t < NSTEP && EXIT_SUCCESS == ok; ++t) {
+      ok = libxs_predict_push(NULL, model, values + t, NULL);
+    }
+    if (EXIT_SUCCESS == ok) ok = libxs_predict_build(model, 0, 2, 0.0);
+    if (EXIT_SUCCESS != ok) result = 0;
+  }
+  for (t = 3; t < NSTEP - WINDOW - HORIZON && 0 != result; t += 41) {
+    double inputs[WINDOW];
+    int index = -1, i;
+    for (i = 0; i < WINDOW; ++i) inputs[i] = values[t + i];
+    if (1 != libxs_predict_neighbors(NULL, model, inputs, 0, &index, NULL, 1)
+      || t != index)
+    {
+      result = 0;
+    }
+  }
+  libxs_predict_destroy(model);
+  return result;
+}
+
+
 int main(void)
 {
   libxs_predict_t* derived = libxs_predict_create(NINPUT, NOUTPUT);
@@ -170,9 +266,21 @@ int main(void)
       fprintf(stderr, "a reloaded model votes differently\n");
       result = EXIT_FAILURE;
     }
+    else if (0 == witnesses(a, 0)) {
+      fprintf(stderr, "a reloaded model names entries its answers are not read from\n");
+      result = EXIT_FAILURE;
+    }
     libxs_predict_destroy(c);
     libxs_predict_destroy(b);
     libxs_predict_destroy(a);
+  }
+  if (EXIT_SUCCESS == result && (0 == witnesses(derived, 1) || 0 == witnesses(pinned, 1))) {
+    fprintf(stderr, "the entries named for a query are not what it is read from\n");
+    result = EXIT_FAILURE;
+  }
+  if (EXIT_SUCCESS == result && (0 == series_witnesses(-1) || 0 == series_witnesses(1))) {
+    fprintf(stderr, "a window of a series does not name its timestep\n");
+    result = EXIT_FAILURE;
   }
   /* a request larger than the cluster is clamped rather than refused */
   if (EXIT_SUCCESS == result) {

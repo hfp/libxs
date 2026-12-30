@@ -587,12 +587,27 @@ void libxs_predict_get(const libxs_predict_t* model,
 
 double libxs_predict_get_weight(const libxs_predict_t* model,
   int index);
+
+int libxs_predict_neighbors(libxs_lock_t* lock,
+  const libxs_predict_t* model, const double inputs[], int output,
+  int indexes[], double weights[], int size);
 ```
 
 query fills a statistics struct (see `libxs_predict_query_t`
 below).
 get retrieves the i-th pushed entry (0-based), and get_weight
 its weight (1 unless set; 0 if there is no such entry).
+
+neighbors names the stored entries the answer of one output is
+read from: up to `size` positions as get takes them, heaviest
+first, with the weight of each in the vote (`weights` may be
+NULL), and returns their number. For a series, a position is the
+timestep at which the entry's window begins. Inputs equal to
+stored ones give those entries alone. An output that interpolates
+or blends clusters gets the nearest entries of the nearest
+cluster, which is then not all its value came from. A forest
+gives none, and the members of an ensemble are not asked; neither
+are the last value and the lines that share in a series forecast.
 
 `nscan` is the number of candidates a query scans in the worst
 case (the largest cluster); a model built with a single cluster
