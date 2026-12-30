@@ -23,7 +23,34 @@ env:
   TABARENA: git+https://github.com/autogluon/tabarena.git@149be1ed1b9bb106bce5395423585945b0de04d4
 
 jobs:
+  # One cache for all shares and references. It is filled in one place, where an
+  # outage of OpenML is waited out, and the shares then need no server.
+  Datasets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: actions/setup-python@v7
+      with:
+        python-version: '3.13'
+
+    - name: Cache datasets
+      id: cache
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/openml
+        key: datasets-${{ env.TABARENA }}
+
+    - name: Download datasets
+      if: steps.cache.outputs.cache-hit != 'true'
+      run: |
+        pip install --quiet "bencheval @ ${TABARENA}#subdirectory=packages/bencheval" \
+          "tabarena @ ${TABARENA}#subdirectory=packages/tabarena"
+        python3 python/tabarena_run.py data
+
   Lite:
+    needs: Datasets
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
@@ -62,14 +89,12 @@ jobs:
         pip install --quiet "bencheval @ ${TABARENA}#subdirectory=packages/bencheval" \
           "tabarena @ ${TABARENA}#subdirectory=packages/tabarena"
 
-    # The shares follow the run times in the reference, hence its hash.
-    - name: Cache datasets
-      uses: actions/cache@v6
+    - name: Restore datasets
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/openml
-        key: openml-${{ matrix.part }}-${{ hashFiles('python/tabarena_lite.csv') }}
-        # a new reference may deal the datasets anew, and most stay in their share
-        restore-keys: openml-${{ matrix.part }}-
+        key: datasets-${{ env.TABARENA }}
+        fail-on-cache-miss: true
 
     - name: Run share
       run: python3 python/tabarena_run.py results ${{ matrix.part }}/${{ strategy.job-total }}
@@ -87,7 +112,7 @@ jobs:
   Elo:
     needs: Lite
     # also after a failed share, then failing for its missing datasets
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.Lite.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

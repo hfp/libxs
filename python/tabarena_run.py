@@ -22,6 +22,7 @@ eval: runs nothing and compares the lite results found with the reference
 tabarena_lite.csv as the reference this run would make. Fails if a dataset is
 missing, but not for a worse result.
 list: the datasets with their problem type, size and metric.
+data: downloads the datasets which OpenML's cache lacks, and nothing else.
 .github/workflows/tabarena.yml runs lite in shares every week, and states the
 versions of TabArena and bencheval to install.
 
@@ -36,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 import numpy as np
 import pandas as pd
@@ -92,6 +94,41 @@ def reference():
     with open(REFERENCE) as f:
         origin = f.readline().lstrip("# ").strip()
     return pd.read_csv(REFERENCE, comment="#").set_index("dataset"), origin
+
+
+def fetch(context, passes=40, pause=60):
+    """Downloads what the cache lacks, over and over while OpenML fails.
+
+    TabArena gives up at the first page of an outage, and a run that needs
+    fifty datasets meets one easily. What was received stays in the cache.
+    """
+    import openml
+
+    openml.config.set_retry_policy("human", n_retries=1)  # the passes retry
+    todo = sorted({int(t) for t in context.task_metadata["tid"]})
+    for i in range(passes):
+        failed = []
+        for tid in todo:
+            try:
+                openml.tasks.get_task(
+                    tid,
+                    download_splits=True,
+                    download_data=True,
+                    download_qualities=False,
+                    download_features_meta_data=True,
+                )
+            except Exception as error:  # server, connection, or a cut file
+                failed.append(tid)
+                reason = str(error).splitlines()[0] if str(error) else error
+                print(f"{tid}: {type(error).__name__}: {reason}", flush=True)
+        done = len(todo) - len(failed)
+        print(f"Pass {i + 1}: {done} of {len(todo)} datasets", flush=True)
+        todo = failed
+        if not todo:
+            return
+        if i + 1 < passes:
+            time.sleep(pause)
+    sys.exit(f"OpenML did not deliver task(s) {', '.join(map(str, todo))}")
 
 
 def share(names, part, parts):
@@ -225,6 +262,9 @@ def main():
         cols = ["dataset", "problem_type", "num_instances", "n_features"]
         meta = datasets(context)[cols + ["eval_metric"]]
         print(meta.to_string(index=False))
+        return
+    if "data" == sys.argv[1]:
+        fetch(context)
         return
     outdir = os.path.abspath(sys.argv[1])
     scope = sys.argv[2] if len(sys.argv) > 2 else "quick"
