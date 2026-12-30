@@ -1,0 +1,125 @@
+name: TabArena
+
+permissions:
+  contents: read
+
+# LIBXS PREDICT at its defaults on the first split of every TabArena dataset,
+# against the results TabArena publishes for other methods. Weekly rather than
+# per push: the datasets take the better part of an hour even in shares. A
+# lower Elo is no failure, only an error or a missing dataset is. To accept a
+# result as the new reference, take tabarena_lite.csv from the artifact
+# "tabarena" into python/.
+on:
+  schedule:
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      env:
+        description: "Environment for all steps, e.g., LIBXS_PREDICT_RF_SEED=2"
+        default: ""
+
+env:
+  # Fixed, so that a changed result is ours. It pins AutoGluon in turn.
+  TABARENA: git+https://github.com/autogluon/tabarena.git@149be1ed1b9bb106bce5395423585945b0de04d4
+
+jobs:
+  Lite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: actions/setup-python@v7
+      with:
+        python-version: '3.13'
+
+    - name: System Information
+      run: |
+        MODEL=$(lscpu --extended=MODELNAME 2>/dev/null | tail -n1)
+        ISA=$(grep -qw avx512f /proc/cpuinfo && echo "AVX-512" || echo "AVX2 or less")
+        echo "### ${MODEL} (${ISA}, $(nproc) CPUs)" >> "$GITHUB_STEP_SUMMARY"
+
+    # Space-separated NAME=VALUE pairs given when launching manually. They come
+    # in through the environment rather than the script, so no value is executed.
+    - name: Setup environment
+      if: github.event.inputs.env != ''
+      env:
+        INPUT_ENV: ${{ github.event.inputs.env }}
+      run: |
+        for NAME_VALUE in ${INPUT_ENV}; do
+          if ! echo "${NAME_VALUE}" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*$'; then
+            echo "ERROR: \"${NAME_VALUE}\" is not NAME=VALUE"; exit 1
+          fi
+          echo "${NAME_VALUE}" >> "$GITHUB_ENV"
+        done
+
+    - name: Install TabArena
+      run: |
+        pip install --quiet "bencheval @ ${TABARENA}#subdirectory=packages/bencheval" \
+          "tabarena @ ${TABARENA}#subdirectory=packages/tabarena"
+
+    # The shares follow the run times in the reference, hence its hash.
+    - name: Cache datasets
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/openml
+        key: openml-${{ matrix.part }}-${{ hashFiles('python/tabarena_lite.csv') }}
+
+    - name: Run share
+      run: python3 python/tabarena_run.py results ${{ matrix.part }}/${{ strategy.job-total }}
+
+    # What a failed share did finish still counts; a second attempt overwrites.
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: tabarena-${{ matrix.part }}
+        path: results/experiments/
+        if-no-files-found: warn
+        retention-days: 7
+        overwrite: true
+
+  Elo:
+    needs: Lite
+    # also after a failed share, then failing for its missing datasets
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: actions/setup-python@v7
+      with:
+        python-version: '3.13'
+
+    - name: Install TabArena
+      run: |
+        pip install --quiet "bencheval @ ${TABARENA}#subdirectory=packages/bencheval" \
+          "tabarena @ ${TABARENA}#subdirectory=packages/tabarena"
+
+    - uses: actions/download-artifact@v8
+      with:
+        pattern: tabarena-*
+        path: results/experiments
+        merge-multiple: true
+
+    - name: Compare
+      run: python3 python/tabarena_run.py results eval
+
+    - name: Summary
+      if: always()
+      run: |
+        if [ -s results/eval/summary.md ]; then
+          cat results/eval/summary.md >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: tabarena
+        path: results/eval/
+        if-no-files-found: warn
+        overwrite: true
