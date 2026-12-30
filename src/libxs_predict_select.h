@@ -530,7 +530,7 @@ LIBXS_API_INLINE void internal_libxs_predict_decompose_score(
         total[c] = internal_libxs_predict_ts_window_probe_ex(
           NULL, NULL, model, wtrial, nfold, internal_libxs_predict_cand_mode(c),
           (NULL != model->ts_cand_persist) ? (model->ts_cand_persist
-            + (size_t)c * 2 * LIBXS_PREDICT_PERSISTGRID) : NULL, 0, 0, 1);
+            + (size_t)c * INTERNAL_LIBXS_PREDICT_NBLEND) : NULL, 0, 0, 1);
       }
     }
   }

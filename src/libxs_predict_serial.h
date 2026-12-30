@@ -1063,7 +1063,8 @@ LIBXS_API_INLINE size_t internal_libxs_predict_flat_write(unsigned char* dst,
 
 /**
  * The members of a series ensemble, each a saved model of its own, the weight
- * of the last value (where there is one), and then the byte count of what
+ * of the last value (where there is one, or lines), the lines' share and
+ * coefficients (where there are lines), and then the byte count of what
  * precedes it here. The count comes last so that a reader takes it from the end
  * and hands the payload before the members to the readers as they were, which
  * also leaves the escape block where the hKNN reader looks for it: at the end.
@@ -1074,7 +1075,7 @@ LIBXS_API_INLINE size_t internal_libxs_predict_ens_write(unsigned char* dst,
 {
   size_t result = 0;
   int i;
-  if (0 < model->nmember || 0 != model->ts_persist) {
+  if (0 < model->nmember || 0 != model->ts_persist || NULL != model->ts_line) {
     WRITE_U16(model->nmember);
     for (i = 0; i < model->nmember; ++i) {
       size_t size = 0;
@@ -1083,7 +1084,12 @@ LIBXS_API_INLINE size_t internal_libxs_predict_ens_write(unsigned char* dst,
       if (NULL != dst) libxs_predict_save(model->member[i], dst + result, &size);
       result += size;
     }
-    if (0 != model->ts_persist) WRITE_F64(model->ts_persist);
+    if (0 != model->ts_persist || NULL != model->ts_line) WRITE_F64(model->ts_persist);
+    if (NULL != model->ts_line) {
+      WRITE_F64(model->ts_line->share);
+      WRITE_BLK(model->ts_line->coef,
+        internal_libxs_predict_tsline_size(model) * sizeof(float));
+    }
   }
   WRITE_U32(result);
   return result;
@@ -2574,9 +2580,26 @@ LIBXS_API_INLINE int internal_libxs_predict_ens_read(libxs_predict_t* model,
       result = EXIT_FAILURE;
     }
   }
-  /* the weight of the last value follows where the model has one */
-  if (EXIT_SUCCESS == result && sizeof(double) == (size_t)(end - src)) {
+  /* the weight of the last value follows where the model has one, and then the lines */
+  if (EXIT_SUCCESS == result && sizeof(double) <= (size_t)(end - src)) {
     result = internal_libxs_predict_read(&src, end, &model->ts_persist, sizeof(double));
+  }
+  if (EXIT_SUCCESS == result && src != end) {
+    const size_t size = internal_libxs_predict_tsline_size(model) * sizeof(float);
+    if (0 < model->nseries && 0 < model->window
+      && sizeof(double) + size == (size_t)(end - src))
+    {
+      model->ts_line = (struct internal_libxs_predict_tsline_t*)calloc(
+        1, sizeof(struct internal_libxs_predict_tsline_t));
+      if (NULL != model->ts_line) model->ts_line->coef = (float*)malloc(size);
+    }
+    if (NULL == model->ts_line || NULL == model->ts_line->coef) result = EXIT_FAILURE;
+    if (EXIT_SUCCESS == result) {
+      result = internal_libxs_predict_read(&src, end, &model->ts_line->share, sizeof(double));
+    }
+    if (EXIT_SUCCESS == result) {
+      result = internal_libxs_predict_read(&src, end, model->ts_line->coef, size);
+    }
   }
   if (EXIT_SUCCESS == result && src != end) result = EXIT_FAILURE;
   return result;

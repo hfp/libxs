@@ -67,6 +67,16 @@
 #if !defined(LIBXS_PREDICT_PERSISTMARGIN)
 #  define LIBXS_PREDICT_PERSISTMARGIN 0.01
 #endif
+/* Shares of the lines in a series forecast that the build tries (see libxs_predict_tsline.h). */
+#if !defined(LIBXS_PREDICT_LINEGRID)
+#  define LIBXS_PREDICT_LINEGRID 5
+#endif
+/* Least relative gain the lines need beside an ensemble, whose median betters the single model that is scored. */
+#if !defined(LIBXS_PREDICT_LINEMARGIN)
+#  define LIBXS_PREDICT_LINEMARGIN 0.05
+#endif
+/* Blends of a series forecast: per share of the lines the weights of the last value. */
+#define INTERNAL_LIBXS_PREDICT_NBLEND (LIBXS_PREDICT_LINEGRID * LIBXS_PREDICT_PERSISTGRID)
 /* Trees of a member's forest where the caller asked for no count: the median over members stands in for the rest. */
 #if !defined(LIBXS_PREDICT_ENSTREES)
 #  define LIBXS_PREDICT_ENSTREES 8
@@ -741,7 +751,10 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   double ts_persist;
   /* 0 tries the weights at build, negative never (a probe, a member). */
   int persist_mode;
-  /* Per decomposition candidate, the weights' errors its trial measured: NULL for none. */
+  /* The lines that share in a series forecast, NULL for none; never where the mode is negative (a probe, a member). */
+  struct internal_libxs_predict_tsline_t* ts_line;
+  int line_mode;
+  /* Per decomposition candidate, the blends' errors its trial measured: NULL for none. */
   double* ts_cand_persist;
   /* The candidate the decomposition trial chose, plus one: 0 for none. */
   int ts_cand_won;
@@ -1010,6 +1023,8 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
   int tid, int ntasks);
 LIBXS_API_INLINE void internal_libxs_predict_bank_all(libxs_predict_t* model);
 LIBXS_API_INLINE void internal_libxs_predict_ens_free(libxs_predict_t* model);
+LIBXS_API_INLINE void internal_libxs_predict_tsline_free(
+  struct internal_libxs_predict_tsline_t* line);
 
 
 /** Releases what one cluster holds (not the cluster itself). */
@@ -3293,6 +3308,7 @@ LIBXS_API void libxs_predict_destroy(libxs_predict_t* model)
     free(model->category);
     free(model->input_rep);
     internal_libxs_predict_ens_free(model);
+    internal_libxs_predict_tsline_free(model->ts_line);
     free(model);
   }
 }
@@ -3342,6 +3358,13 @@ LIBXS_API void libxs_predict_set_series_persist(libxs_predict_t* model, int enab
 {
   LIBXS_ASSERT(NULL != model);
   model->persist_mode = (0 != enable) ? 0 : -1;
+}
+
+
+LIBXS_API void libxs_predict_set_series_lines(libxs_predict_t* model, int enable)
+{
+  LIBXS_ASSERT(NULL != model);
+  model->line_mode = (0 != enable) ? 0 : -1;
 }
 
 
@@ -3423,6 +3446,13 @@ LIBXS_API_INLINE double internal_libxs_predict_loss(const libxs_predict_t* model
   }
   if (0 <= env && LIBXS_PREDICT_LOSS_MISS > env) loss = env;
   return (2 == loss) ? (d * d) : LIBXS_FABS(d);
+}
+
+
+/* The error of d by which the blends of a series forecast are chosen: squared where the caller asks for a mean. */
+LIBXS_API_INLINE double internal_libxs_predict_ts_loss(const libxs_predict_t* model, double d)
+{
+  return (2 == model->central) ? (d * d) : internal_libxs_predict_loss(model, d);
 }
 
 
@@ -4796,6 +4826,7 @@ LIBXS_API_INLINE void internal_libxs_predict_input_groups(libxs_predict_t* model
 #include "libxs_predict_line.h"
 #include "libxs_predict_gbt.h"
 #include "libxs_predict_hknn.h"
+#include "libxs_predict_tsline.h"
 
 
 LIBXS_API_INLINE int internal_libxs_predict_grow(libxs_predict_t* model)
@@ -5241,10 +5272,10 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
   const int nwin = nts - w - h + 1;
   const int nval = (nwin / 5 > 256) ? 256 : ((nwin / 5 > 0) ? (nwin / 5) : 1);
   /* a task's partial: the error, the windows scored, and each blend's error */
-  const int npart = 2 + LIBXS_PREDICT_PERSISTGRID;
+  const int npart = 2 + INTERNAL_LIBXS_PREDICT_NBLEND;
   double result = 1e30;
   if (nwin >= 8) {
-    double own[2 + LIBXS_PREDICT_PERSISTGRID];
+    double own[2 + INTERNAL_LIBXS_PREDICT_NBLEND];
     double fold_err = 0, fold_wsum = 0, *part = own;
     int f, ok = 1;
     if (1 < ntasks) {
@@ -5273,6 +5304,7 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
             /* one model is scored: the probe plans no ensemble, not even when the variable asks */
             probe->nens = 0;
             probe->persist_mode = -1;
+            probe->line_mode = -1;
             probe->eval_mode = model->eval_mode;
             probe->decompose = decompose;
             probe->target = model->target;
@@ -5329,11 +5361,14 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
         else built = (EXIT_SUCCESS == libxs_predict_build(probe, 0, 2, 0.0)) ? 1 : 0;
       }
       if (0 != built) {
+        /* the lines read the series as given, which precedes the differenced one by cum */
+        const double* const fold = (NULL != persist)
+          ? internal_libxs_predict_tsline_fold(model, f, nfold, cut + cum) : NULL;
         int x_pool = 0, y_pool = 0, g;
-        double* x = (double*)LIBXS_PREDICT_MALLOC(
-          (size_t)(s * w + a + model->nderiv) * sizeof(double), x_pool);
+        double* x = (double*)LIBXS_PREDICT_MALLOC(LIBXS_MAX((size_t)s * model->window,
+          (size_t)(s * w + a + model->nderiv)) * sizeof(double), x_pool);
         double* y = (double*)LIBXS_PREDICT_MALLOC(
-          (size_t)h * sizeof(double), y_pool);
+          (size_t)2 * h * sizeof(double), y_pool);
         libxs_predict_query_t qi;
         int t, j, k = 0;
         for (g = 0; g < npart; ++g) part[g] = 0;
@@ -5362,7 +5397,17 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
             }
             if (NULL != persist) { /* the same forecasts drawn toward the last value */
               const double last = model->ts_buf[(size_t)(t - 1) * s + model->target];
+              double* const line = y + h;
               double cy = 0, ct = 0;
+              if (NULL != fold) {
+                const int lw = model->window;
+                for (si = 0; si < s; ++si) {
+                  for (j = 0; j < lw; ++j) {
+                    x[si * lw + j] = model->ts_line->raw[(size_t)(t + cum - lw + j) * s + si];
+                  }
+                }
+                internal_libxs_predict_tsline_eval(model, fold, x, line);
+              }
               for (j = 0; j < h; ++j) {
                 const double truth = model->ts_buf[(size_t)(t + j) * s + model->target];
                 /* changes add up to the values, in which the last one cancels */
@@ -5371,11 +5416,24 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
                   const double wg = (double)g / (LIBXS_PREDICT_PERSISTGRID - 1);
                   const double d = (0 != cum) ? ((1.0 - wg) * cy - ct)
                     : (y[j] + wg * (last - y[j]) - truth);
-                  part[2 + g] += internal_libxs_predict_loss(model, d);
+                  int b;
+                  part[2 + g] += internal_libxs_predict_ts_loss(model, d);
+                  for (b = 1; b < LIBXS_PREDICT_LINEGRID && NULL != fold; ++b) {
+                    const double wb = (double)b / (LIBXS_PREDICT_LINEGRID - 1);
+                    const double e = line[j] - model->ts_line->raw[
+                      (size_t)(t + cum + j) * s + model->target];
+                    part[2 + b * LIBXS_PREDICT_PERSISTGRID + g] += internal_libxs_predict_ts_loss(
+                      model, d + wb * (e - d));
+                  }
                 }
               }
             }
             part[1] += 1.0;
+          }
+        }
+        if (NULL != persist && NULL == fold) { /* a split without a line decides against them */
+          for (g = LIBXS_PREDICT_PERSISTGRID; g < INTERNAL_LIBXS_PREDICT_NBLEND; ++g) {
+            part[2 + g] = HUGE_VAL;
           }
         }
         /* a buffer that could not be had fails the fold on every task */
@@ -5403,7 +5461,7 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
         fold_wsum += fw;
         if (NULL != persist) { /* a fold's errors weigh as its error does */
           int g;
-          for (g = 0; g < LIBXS_PREDICT_PERSISTGRID; ++g) {
+          for (g = 0; g < INTERNAL_LIBXS_PREDICT_NBLEND; ++g) {
             persist[g] += fw * own[2 + g] / (nsc * h);
           }
         }
@@ -5465,14 +5523,15 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_persist_trial(libxs_barrier_t* b
 {
   /* the buffer holds the series differenced as built, of which one order is undone */
   const int cum = (0 < model->diff_order) ? model->diff_order : 0;
-  if (0 != internal_libxs_predict_ts_persist_on(model) && 0 < model->window && 1 >= cum) {
+  const int last = internal_libxs_predict_ts_persist_on(model);
+  if (0 < model->window && 1 >= cum && (0 != last || NULL != model->ts_line)) {
     /* the builder's verdict: the candidates' errors are freed by it below */
     const int reuse = libxs_barrier_bcast(barrier, tid, 0,
       (NULL != model->ts_cand_persist && 0 < model->ts_cand_won) ? 1 : 0);
-    double own[2 * LIBXS_PREDICT_PERSISTGRID] = { 0 };
+    double own[INTERNAL_LIBXS_PREDICT_NBLEND] = { 0 };
     /* only the builder reads the candidates' errors, which it frees afterwards */
     double* const err = (0 != reuse && 0 == tid)
-      ? (model->ts_cand_persist + (size_t)(model->ts_cand_won - 1) * 2 * LIBXS_PREDICT_PERSISTGRID)
+      ? (model->ts_cand_persist + (size_t)(model->ts_cand_won - 1) * INTERNAL_LIBXS_PREDICT_NBLEND)
       : own;
     double score = 0;
     if (0 == reuse) {
@@ -5484,11 +5543,32 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_persist_trial(libxs_barrier_t* b
         model, w - cum, nfold, model->decompose, err, cum, tid, ntasks);
     }
     if (0 == tid && 1e30 > score) {
+      const int ng = (0 != last) ? LIBXS_PREDICT_PERSISTGRID : 1;
       int g, best = 0;
-      for (g = 1; g < LIBXS_PREDICT_PERSISTGRID; ++g) if (err[g] < err[best]) best = g;
+      for (g = 1; g < ng; ++g) if (err[g] < err[best]) best = g;
       /* a gain the folds cannot tell from noise leaves the forecast as it is */
       if (err[best] > (1.0 - LIBXS_PREDICT_PERSISTMARGIN) * err[0]) best = 0;
+      if (NULL != model->ts_line) { /* the lines have to gain on that, with any weight */
+        const double margin = (0 < model->nmember)
+          ? LIBXS_PREDICT_LINEMARGIN : LIBXS_PREDICT_PERSISTMARGIN;
+        int with = LIBXS_PREDICT_PERSISTGRID;
+        for (g = with + 1; g < INTERNAL_LIBXS_PREDICT_NBLEND; ++g) {
+          if (g % LIBXS_PREDICT_PERSISTGRID < ng && err[g] < err[with]) with = g;
+        }
+        if (err[with] < (1.0 - margin) * err[best]) {
+          model->ts_line->share = (double)(with / LIBXS_PREDICT_PERSISTGRID)
+            / (LIBXS_PREDICT_LINEGRID - 1);
+          best = with % LIBXS_PREDICT_PERSISTGRID;
+        }
+      }
       model->ts_persist = (double)best / (LIBXS_PREDICT_PERSISTGRID - 1);
+    }
+  }
+  if (0 == tid && NULL != model->ts_line) {
+    if (0 < model->ts_line->share) internal_libxs_predict_tsline_trim(model->ts_line);
+    else {
+      internal_libxs_predict_tsline_free(model->ts_line);
+      model->ts_line = NULL;
     }
   }
   if (0 == tid) {
@@ -5764,6 +5844,7 @@ LIBXS_API_INLINE libxs_predict_t* internal_libxs_predict_ens_member(
   if (EXIT_SUCCESS == ok) {
     result->nens = 0;
     result->persist_mode = -1;
+    result->line_mode = -1;
     result->eval_mode = model->eval_mode;
     result->central = model->central;
     result->loss = model->loss;
@@ -5924,6 +6005,7 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_expand(libxs_predict_t* model)
       : internal_libxs_predict_ts_window_exact(model, wcap, guess);
     if (0 >= model->window) return;
   }
+  internal_libxs_predict_tsline_begin(model); /* the series as given */
   if (model->diff_mode > 0) {
     model->diff_order = model->diff_mode;
   }
@@ -6010,8 +6092,8 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_expand(libxs_predict_t* model)
   model->ts_cand_won = 0;
   free(model->ts_cand_persist);
   model->ts_cand_persist = (0 >= model->diff_order
-    && 0 != internal_libxs_predict_ts_persist_on(model))
-    ? (double*)calloc((size_t)LIBXS_PREDICT_NTRIAL * 2 * LIBXS_PREDICT_PERSISTGRID, sizeof(double))
+    && (0 != internal_libxs_predict_ts_persist_on(model) || NULL != model->ts_line))
+    ? (double*)calloc((size_t)LIBXS_PREDICT_NTRIAL * INTERNAL_LIBXS_PREDICT_NBLEND, sizeof(double))
     : NULL;
 }
 
@@ -6249,6 +6331,7 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
      */
     if (NULL != model && 0 < model->nts && 0 == model->nentries) {
       internal_libxs_predict_ts_expand(model);
+      internal_libxs_predict_tsline_fit(NULL, model, 0, 1);
       internal_libxs_predict_missing_all(model);
     }
     if (NULL != model && 0 < model->nentries) {
@@ -7080,6 +7163,8 @@ LIBXS_API int libxs_predict_build_task(libxs_predict_t* model,
     model->coord_ok = internal_libxs_predict_score_classes(model, label);
   }
   libxs_barrier_wait(team);
+  /* before the decomposition trial, which scores the lines' share along */
+  internal_libxs_predict_tsline_fit(team, model, tid, ntasks);
   if ((0 > model->decompose || 0 != internal_libxs_predict_coord_trial(model))
     && 0 < model->nentries)
   {
@@ -8121,6 +8206,20 @@ LIBXS_API_INLINE void internal_libxs_predict_eval_scratch(libxs_lock_t* lock,
     const double last = inputs[(size_t)model->target * model->window + (model->window - 1)];
     int j;
     for (j = 0; j < model->noutputs; ++j) outputs[j] += a * (last - outputs[j]);
+  }
+  /* and toward the lines */
+  if (NULL != model->ts_line && NULL != outputs) {
+    int pool = 0, j;
+    double* const line = (double*)LIBXS_PREDICT_MALLOC(
+      (size_t)model->noutputs * sizeof(double), pool);
+    if (NULL != line) {
+      internal_libxs_predict_tsline_eval(model, NULL, inputs, line);
+      for (j = 0; j < model->noutputs; ++j) {
+        const double d = line[j] - outputs[j];
+        if (-HUGE_VAL < d && d < HUGE_VAL) outputs[j] += model->ts_line->share * d;
+      }
+      LIBXS_PREDICT_FREE(line, pool);
+    }
   }
 }
 

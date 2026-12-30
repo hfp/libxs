@@ -42,6 +42,7 @@ static libxs_predict_t* build_model(int nlevel, int pyramid, int nbank, int nens
     libxs_predict_set_series_pyramid(result, pyramid);
     libxs_predict_set_series_bank(result, nbank);
     libxs_predict_set_series_ensemble(result, nens);
+    libxs_predict_set_series_lines(result, 0); /* they continue a rising level without its help */
   }
   for (t = 0; t < NTRAIN && EXIT_SUCCESS == ok; ++t) {
     const double v = value(t);

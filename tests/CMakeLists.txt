@@ -41,6 +41,7 @@ set(
   predict_serial
   predict_series
   predict_shape
+  predict_tsline
   predict_unique
   predict_weights
   registry

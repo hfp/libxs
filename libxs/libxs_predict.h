@@ -517,6 +517,17 @@ LIBXS_API void libxs_predict_set_quantity(libxs_predict_t* model, int quantity);
  * outputs; info describes the model's own forecast. Not with a series
  * differenced more than once. libxs_predict_set_series_persist or
  * LIBXS_PREDICT_PERSIST=0 leaves forecasts as the model gives them.
+ *
+ * Lines share in the forecast the same way: a linear forecast from the window
+ * (of every series), which carries on a trend or a cycle that no stored window
+ * matches. The build fits it to what precedes each of these splits, and the
+ * share (0, 1/4, ..., 1) of least error is taken where it lowers the error by
+ * at least 1%, or by 5% beside an ensemble, which is better than the single
+ * model that is scored. A model that is to answer with the mean
+ * (libxs_predict_set_central) has both decided by the squared error. There are
+ * no lines if a value is absent, if the window holds more than 1024 values, or
+ * if the series is short. libxs_predict_set_series_lines or
+ * LIBXS_PREDICT_LINES=0 turns them off.
  */
 LIBXS_API void libxs_predict_set_series(libxs_predict_t* model,
   int nseries, int window);
@@ -530,6 +541,14 @@ LIBXS_API void libxs_predict_set_series(libxs_predict_t* model,
  * Must be called before build.
  */
 LIBXS_API void libxs_predict_set_series_persist(libxs_predict_t* model,
+  int enable);
+
+/**
+ * Whether lines may share in a series forecast (see libxs_predict_set_series):
+ * enable == 0 for none, any other value (default) lets the held-back data
+ * decide. Must be called before build.
+ */
+LIBXS_API void libxs_predict_set_series_lines(libxs_predict_t* model,
   int enable);
 
 /**
@@ -655,10 +674,9 @@ LIBXS_API void libxs_predict_set_series_bank(libxs_predict_t* model,
  * chosen at the window a model without members would hold, rather than at its
  * own, the longest.
  *
- * Five windows lowered the forecast error of three of the four single series
- * the samples forecast, by 3 to 23%; they raised it on the fourth, where a
- * forest at one window did best, and on two series forecast together. Off by
- * default for that reason.
+ * Five windows lowered the forecast error of the four single series the samples
+ * forecast by 2 to 11%, and raised it by 3% on two series forecast together. Off
+ * by default, since every member adds to the build and to the model.
  *
  * Requires series mode. Must be called before build; LIBXS_PREDICT_ENSEMBLE
  * overrides it at build. The members are saved with the model.

@@ -305,6 +305,8 @@ void libxs_predict_set_series_ensemble(libxs_predict_t* model,
   int nwindow);
 void libxs_predict_set_series_persist(libxs_predict_t* model,
   int enable);
+void libxs_predict_set_series_lines(libxs_predict_t* model,
+  int enable);
 void libxs_predict_set_target(libxs_predict_t* model,
   int target);
 void libxs_predict_set_decompose(libxs_predict_t* model,
@@ -362,11 +364,10 @@ several builds (see `LIBXS_PREDICT_WINDOW_FOLDS`).
   8 trees unless set_forest asked for a count, so the members
   cost a fraction of the model's build; the decomposition is
   chosen at the window a model without members would hold.
-  Off by default: five
-  windows lowered the forecast error of three of the four single
-  series the samples forecast by 3 to 23%, and raised it on the
-  fourth (where a forest at one window did best) and on two
-  series forecast together. Call before build.
+  Off by default, since every member adds to the build and to the
+  model: five windows lowered the forecast error of the four single
+  series the samples forecast by 2 to 11%, and raised it by 3% on
+  two series forecast together. Call before build.
 
 A series forecast is drawn toward the last value as far as held-back
 data says it should be. The build scores the forecast and its blends
@@ -381,6 +382,17 @@ info describes the model's own forecast. Not with a series
 differenced more than once. set_series_persist with 0 (or
 `LIBXS_PREDICT_PERSIST=0`) leaves forecasts as the model gives them,
 for a target the last value does not forecast, such as a variance.
+
+Lines share in the forecast the same way: a linear forecast from the
+window (of every series), which carries on a trend or a cycle that no
+stored window matches. The build fits it to what precedes each of
+these splits, and the share (0, 1/4, ..., 1) of least error is taken
+where it lowers the error by at least 1%, or by 5% beside an ensemble,
+which is better than the single model that is scored. A model that is
+to answer with the mean (`set_central`) has both decided by the squared
+error. There are no lines if a value is absent, if the window holds
+more than 1024 values, or if the series is short. set_series_lines with
+0 (or `LIBXS_PREDICT_LINES=0`) turns them off.
 
 When set_series has been called, push(lock, model, values, NULL)
 accumulates one timestep (nseries + naux values per call: the
@@ -672,8 +684,8 @@ stores no global entry order, so it abstains from
 `libxs_predict_inverse` and from recency weighting, also after
 saving it again. Version 2 adds a CRC32 trailer, so a truncated
 or corrupted file is rejected. Version 3 carries the members of a
-series ensemble, the weight of the last value in a series forecast, and
-of a forest the boosted trees, the levels of its categories, and the
+series ensemble, the weight of the last value and the lines in a series
+forecast, and of a forest the boosted trees, the levels of its categories, and the
 pairs of inputs it reads. It also stores the trees of a forest packed
 (`libxs_vpack` at level 1, and thresholds and leaves as an index into
 the distinct values where that is smaller), without loss.
@@ -860,7 +872,7 @@ All are read at build and default to the behavior without them.
 | `LIBXS_PREDICT_LOSS`            | Overrides `libxs_predict_set_loss` at build (same values; 0 resets both families). |
 | `LIBXS_PREDICT_CATEGORY`        | 0 leaves categories to `libxs_predict_set_category` alone: an input the caller said nothing about is none. |
 | `LIBXS_PREDICT_PAIRS`           | 0 keeps the boosted trees from trying sums and differences of two inputs. By default up to 16 are chosen by what they tell about the outputs beyond either input, and an output reads them where its held-back loss falls by more than two standard errors. No series. |
-| `LIBXS_PREDICT_LINES`           | 0 keeps the linear model out of the forest's answers. By default an output's held-back rows choose its share, half of which is taken if they gain by more than one standard error. No series. |
+| `LIBXS_PREDICT_LINES`           | 0 keeps the linear model out of the forest's answers. By default an output's held-back rows choose its share, half of which is taken if they gain by more than one standard error. Also turns off the lines of a series forecast (as `libxs_predict_set_series_lines`). |
 | `LIBXS_PREDICT_RF_FRONTIER`     | N > 0 builds each forest tree in up to N (at most 64) frontier parts; the trees are the same. Off by default. |
 | `LIBXS_PREDICT_RF_RANDOM`       | Split kind of a regression forest: 1 cuts at random points (extremely randomized trees), 0 at the best point; unset, it is scored per output at build. |
 | `LIBXS_PREDICT_RF_SEED`         | Seed of the forest's bootstraps, split trials and held-back rows (default 1013). Other seeds draw other forests of the same kind, to measure how much a result owes to the draw. |
