@@ -33,6 +33,7 @@ set(
   predict_inverse
   predict_missing
   predict_neighbors
+  predict_line
   predict_pair
   predict_persist
   predict_prob

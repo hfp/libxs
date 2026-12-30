@@ -97,7 +97,9 @@ typedef struct internal_libxs_predict_gbt_work_t {
   libxs_barrier_t* team;
   double *f, *q, *loss; /* scores, class shares, and the held-back losses */
   double *best, *least; /* scores and held-back losses of the best round */
-  double *best0, *least0; /* those to beat, while a depth or the pairs are on trial */
+  double *fair; /* scores of the round that suits the other half of the held-back rows best */
+  double half[2]; /* the least either half lost */
+  double *best0, *least0, *fair0; /* those to beat, while a depth or the pairs are on trial */
   float* y; /* label, or the quantity in units of its spread */
   int* rows[2]; /* a level's rows by node, and the next level's */
   internal_libxs_predict_gbt_pair_t* gh[2];
@@ -108,6 +110,7 @@ typedef struct internal_libxs_predict_gbt_work_t {
   /* of the rows that weigh the answers: the forest's leaves, their number, the answer */
   int *leaf, *cover;
   double* dist;
+  internal_libxs_predict_line_fit_t* line;
   internal_libxs_predict_rf_build_node_t node[INTERNAL_LIBXS_PREDICT_GBT_NODES];
   int cut[INTERNAL_LIBXS_PREDICT_GBT_NODES]; /* the bin a node splits at */
   int at[INTERNAL_LIBXS_PREDICT_GBT_NODES], count[INTERNAL_LIBXS_PREDICT_GBT_NODES];
@@ -123,7 +126,7 @@ typedef struct internal_libxs_predict_gbt_ctx_t {
   unsigned char* bins; /* a column of rows per input */
   double* cuts; /* per input: bin b holds the values up to cut b */
   int* ncuts;
-  unsigned char* hold;
+  unsigned char* hold; /* per row: zero, or which half of the held-back rows (1, 2) */
   int *held, *sample; /* the held-back rows, and those that weigh the answers */
   int nheld, nsample, solo;
   double rate;
@@ -131,7 +134,8 @@ typedef struct internal_libxs_predict_gbt_ctx_t {
   internal_libxs_predict_pair_ctx_t* pair_ctx;
   int npair;
   internal_libxs_predict_gbt_work_t work;
-  volatile int next, failed, paired; /* paired: an output reads the pairs */
+  internal_libxs_predict_line_ctx_t* line; /* NULL: no lines */
+  volatile int next, failed, paired, lined; /* an output reads the pairs, or the lines */
 } internal_libxs_predict_gbt_ctx_t;
 
 
@@ -536,7 +540,10 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_tree(const libxs_predict_t* mod
  * Boosts one output from the prior of its rows. With hold, its rows fit nothing
  * and stop the rounds (at most `rounds`), and of the best round work->best keeps
  * the scores of the rows that weigh the answers and work->least the losses.
- * Without it the trees of all rounds are kept. Returns the number of rounds, zero
+ * work->fair keeps the scores of either half of these rows in the round the other
+ * half loses least in, of all calls until work->half is reset: to the rows that
+ * chose it a round looks better than it is, which leaves less to any other model.
+ * Without hold the trees of all rounds are kept. Returns the number of rounds, zero
  * if it failed.
  */
 LIBXS_API_INLINE int internal_libxs_predict_gbt_fit(const libxs_predict_t* model,
@@ -599,8 +606,19 @@ LIBXS_API_INLINE int internal_libxs_predict_gbt_fit(const libxs_predict_t* model
       }
       libxs_barrier_wait(w->team);
       if (0 == tid) {
-        double loss = 0;
-        for (i = 0; i < c->nheld; ++i) loss += w->loss[i];
+        double half[2] = { 0, 0 }, loss;
+        for (i = 0; i < c->nheld; ++i) half[hold[c->held[i]] - 1] += w->loss[i];
+        loss = half[0] + half[1];
+        for (k = 0; k < 2; ++k) {
+          if (0 >= half[k]) half[k] = loss; /* equal inputs left the half without a row */
+          if (half[k] < w->half[k]) {
+            w->half[k] = half[k];
+            for (i = 0; i < c->nsample; ++i) if (k != hold[c->sample[i]] - 1) {
+              memcpy(w->fair + (size_t)i * kn, w->f + (size_t)c->sample[i] * kn,
+                (size_t)kn * sizeof(double));
+            }
+          }
+        }
         if (loss < least) {
           least = loss;
           result = r + 1;
@@ -699,7 +717,7 @@ LIBXS_API_INLINE double internal_libxs_predict_gbt_prior(const libxs_predict_t* 
 {
   static const double prior[] = { 20, 10, 5, 2, 1, 0.5, 0.2, 0.1 };
   const int p = model->nentries, nprior = (int)(sizeof(prior) / sizeof(*prior));
-  const int *const rep = model->input_rep, *const cover = w->cover;
+  const int* const rep = model->input_rep;
   const double* const dist = w->dist;
   double s1[sizeof(prior) / sizeof(*prior)] = { 0 }, s2[sizeof(prior) / sizeof(*prior)] = { 0 };
   double result = (0 != w->regress) ? 0 : 1;
@@ -722,7 +740,7 @@ LIBXS_API_INLINE double internal_libxs_predict_gbt_prior(const libxs_predict_t* 
         const int row = c->sample[i], lab = (0 != w->regress) ? 0 : (int)w->y[row];
         const double* const s = sum + (size_t)(slot[rep[row]] - 1) * (nc + 1);
         const double ew = INTERNAL_LIBXS_PREDICT_GBT_EWEIGHT(model, row), cnt = s[nc] - ew;
-        if (0 < cover[i] && 1E-9 < cnt) {
+        if (1E-9 < cnt) {
           const double y = w->y[row], d = dist[(size_t)i * nc + lab];
           const double hit = s[lab] - ew * ((0 != w->regress) ? y : 1.0);
           for (j = 0; j < nprior; ++j) {
@@ -752,8 +770,9 @@ LIBXS_API_INLINE double internal_libxs_predict_gbt_prior(const libxs_predict_t* 
 
 /**
  * Weighs the boosted trees against the forest (out->weight) on the held-back
- * rows, then the stored rows against both (out->prior). Leaves the weighed
- * answers, without the stored rows' vote, in work->dist.
+ * rows, and leaves the weighed answers in work->dist, those of the boosted trees
+ * from work->fair. Rows that no tree of the forest left out cannot judge it, and
+ * have the boosted trees' answer.
  */
 LIBXS_API_INLINE void internal_libxs_predict_gbt_weigh(const libxs_predict_t* model,
   const internal_libxs_predict_gbt_ctx_t* c, internal_libxs_predict_gbt_work_t* w,
@@ -778,18 +797,108 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_weigh(const libxs_predict_t* mo
   for (j = 1; j <= nw; ++j) if (loss[j] < loss[top]) top = j;
   /* hardly a row was left out by a tree: the forest cannot be judged, the boosted trees were */
   if (LIBXS_PREDICT_GBT_MINHOLD > n) top = nw;
-  if (nw == top) { /* no held-back row was seen by what answers */
-    for (i = 0; i < c->nsample; ++i) w->cover[i] = 1;
-  }
-  for (i = 0; i < c->nsample; ++i) if (0 < w->cover[i]) {
+  for (i = 0; i < c->nsample; ++i) {
     double* const v = w->dist + (size_t)i * nc;
-    internal_libxs_predict_gbt_read(w->best + (size_t)i * w->kn, w->kn, w->regress, d);
-    for (k = 0; k < nc; ++k) v[k] = (top * d[k] + (nw - top) * v[k]) / nw;
+    j = (0 < w->cover[i]) ? top : nw;
+    internal_libxs_predict_gbt_read(w->fair + (size_t)i * w->kn, w->kn, w->regress, d);
+    for (k = 0; k < nc; ++k) v[k] = (j * d[k] + (nw - j) * v[k]) / nw;
   }
   out->weight = (double)top / nw;
-  /* a series does not repeat a window, and a forest alone holds its rows in its leaves */
-  out->prior = (0 < model->nts || 0 < model->nseries || (0 == top && NULL == model->input_rep))
-    ? -1 : internal_libxs_predict_gbt_prior(model, c, w, nc);
+}
+
+
+/** Fits the output's lines (out->line) to the rows not in hold; the whole team takes part. */
+LIBXS_API_INLINE void internal_libxs_predict_gbt_line_fit(const libxs_predict_t* model,
+  const internal_libxs_predict_gbt_ctx_t* c, internal_libxs_predict_gbt_work_t* w,
+  internal_libxs_predict_gbt_t* out, const unsigned char* hold, int tid, int ntasks)
+{
+  const internal_libxs_predict_line_ctx_t* const line = c->line;
+  int i, k;
+  for (k = 0; k < w->kn; ++k) {
+    internal_libxs_predict_line_fit_t* const f = w->line;
+    if (0 == tid) {
+      f->beta = f->coef + (size_t)k * line->ncol;
+      for (i = 0; i < line->n; ++i) {
+        const int row = line->row[i];
+        const double y = w->y[row];
+        f->weight[i] = (NULL != hold && 0 != hold[row]) ? 0
+          : INTERNAL_LIBXS_PREDICT_GBT_EWEIGHT(model, row);
+        f->y[i] = (0 != w->regress) ? y : ((((1 == w->kn) ? 1 : k) == (int)y) ? 1 : 0);
+      }
+    }
+    libxs_barrier_wait(w->team);
+    internal_libxs_predict_line_solve(w->team, line, f, w->regress, tid, ntasks);
+    if (0 == tid) { /* in the output's units once every row is fitted */
+      internal_libxs_predict_line_store(line, f, (NULL == hold) ? w->scale : 1,
+        (NULL == hold) ? w->mean : 0, out->line + (size_t)k * (2 * (size_t)line->m + 1));
+    }
+  }
+}
+
+
+/**
+ * Fits the lines without the held-back rows, finds their share (out->share) on
+ * those, and mixes it into the answers in work->dist. Returns whether it is any.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_gbt_line_trial(const libxs_predict_t* model,
+  const internal_libxs_predict_gbt_ctx_t* c, internal_libxs_predict_gbt_work_t* w,
+  internal_libxs_predict_gbt_t* out, int nc, int tid, int ntasks)
+{
+  const internal_libxs_predict_line_ctx_t* const line = c->line;
+  int more = 0;
+  if (0 == tid && NULL != line) {
+    w->line = internal_libxs_predict_line_fit(line, w->kn);
+    out->line = (float*)malloc(w->kn * (2 * (size_t)line->m + 1) * sizeof(float));
+    if (NULL != w->line && NULL != out->line) more = 1;
+  }
+  if (0 != libxs_barrier_bcast(w->team, tid, 0, more)) {
+    internal_libxs_predict_gbt_line_fit(model, c, w, out, c->hold, tid, ntasks);
+    more = 0;
+    if (0 == tid) {
+      const int ns = INTERNAL_LIBXS_PREDICT_LINE_NSHARE;
+      double loss[INTERNAL_LIBXS_PREDICT_LINE_NSHARE + 1] = { 0 }, d[128];
+      double s1[INTERNAL_LIBXS_PREDICT_LINE_NSHARE + 1] = { 0 };
+      double s2[INTERNAL_LIBXS_PREDICT_LINE_NSHARE + 1] = { 0 };
+      const int n = c->nsample;
+      int top = 0, i, j, k;
+      for (i = 0; i < n; ++i) {
+        const int row = c->sample[i], lab = (0 != w->regress) ? 0 : (int)w->y[row];
+        const double ew = INTERNAL_LIBXS_PREDICT_GBT_EWEIGHT(model, row), y = w->y[row];
+        const double v = w->dist[(size_t)i * nc + lab];
+        internal_libxs_predict_line_read(line->clip, out->line, line->m, w->kn, w->regress,
+          model->entries[row].inputs, d);
+        for (j = 0; j <= ns; ++j) { /* the loss with a share, the gain with the part taken */
+          const double share = (double)j / ns, part = LIBXS_PREDICT_LINE_PART * share;
+          const double x = v + share * (d[lab] - v), z = v + part * (d[lab] - v);
+          const double gain = ew * ((0 != w->regress)
+            ? ((v - y) * (v - y) - (z - y) * (z - y))
+            : (log(LIBXS_MAX(z, 1E-15)) - log(LIBXS_MAX(v, 1E-15))));
+          loss[j] += ew * ((0 != w->regress) ? ((x - y) * (x - y)) : -log(LIBXS_MAX(x, 1E-15)));
+          s1[j] += gain;
+          s2[j] += gain * gain;
+        }
+      }
+      for (j = 1; j <= ns; ++j) if (loss[j] < loss[top]) top = j;
+      if (0 < top) {
+        const double mean = s1[top] / n, var = s2[top] / n - mean * mean;
+        if (mean <= LIBXS_PREDICT_LINE_Z * sqrt(LIBXS_MAX(var, 0) / n)) top = 0;
+      }
+      out->share = LIBXS_PREDICT_LINE_PART * top / ns;
+      for (i = 0; i < n && 0 < top; ++i) {
+        double* const v = w->dist + (size_t)i * nc;
+        internal_libxs_predict_line_read(line->clip, out->line, line->m, w->kn, w->regress,
+          model->entries[c->sample[i]].inputs, d);
+        for (k = 0; k < nc; ++k) v[k] = out->share * d[k] + (1 - out->share) * v[k];
+      }
+      if (0 < top) more = 1;
+      else {
+        free(out->line);
+        out->line = NULL;
+      }
+    }
+    more = libxs_barrier_bcast(w->team, tid, 0, more);
+  }
+  return more;
 }
 
 
@@ -800,7 +909,7 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_curve(const libxs_predict_t* mo
 {
   double hit[LIBXS_PREDICT_RF_CALIB] = { 0 }, cnt[LIBXS_PREDICT_RF_CALIB] = { 0 }, total = 0;
   int i, k;
-  for (i = 0; i < c->nsample; ++i) if (0 < w->cover[i]) {
+  for (i = 0; i < c->nsample; ++i) {
     const double* const v = w->dist + (size_t)i * nc;
     const double ew = INTERNAL_LIBXS_PREDICT_GBT_EWEIGHT(model, c->sample[i]);
     int lab = 0, b;
@@ -834,6 +943,7 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_begin(const libxs_predict_t* mo
   w->kn = (0 != w->regress || 2 >= nc) ? 1 : nc;
   w->seed = rf->seed;
   w->scale = 1;
+  w->half[0] = w->half[1] = HUGE_VAL;
   w->f = (double*)malloc(n * w->kn * sizeof(double));
   if (0 == w->regress) w->q = (double*)malloc(n * w->kn * sizeof(double));
   w->y = (float*)malloc(n * sizeof(float));
@@ -854,6 +964,8 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_begin(const libxs_predict_t* mo
   w->least = (double*)malloc((size_t)c->nheld * sizeof(double));
   w->best0 = (double*)malloc(ns * w->kn * sizeof(double));
   w->least0 = (double*)malloc((size_t)c->nheld * sizeof(double));
+  w->fair = (double*)malloc(ns * w->kn * sizeof(double));
+  w->fair0 = (double*)malloc(ns * w->kn * sizeof(double));
   w->dist = (double*)malloc(ns * nc * sizeof(double));
   w->cover = (int*)malloc(ns * sizeof(int));
   w->leaf = (int*)malloc(ns * rf->ntrees * sizeof(int));
@@ -861,6 +973,7 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_begin(const libxs_predict_t* mo
     || NULL == w->rows[0] || NULL == w->rows[1] || NULL == w->gh[0] || NULL == w->gh[1]
     || NULL == w->split || NULL == w->unit || NULL == w->offset || NULL == w->loss
     || NULL == w->best || NULL == w->least || NULL == w->best0 || NULL == w->least0
+    || NULL == w->fair || NULL == w->fair0
     || NULL == w->dist || NULL == w->cover || NULL == w->leaf)
   {
     w->failed = 1;
@@ -912,9 +1025,12 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_end(internal_libxs_predict_gbt_
   free(w->least);
   free(w->best0);
   free(w->least0);
+  free(w->fair);
+  free(w->fair0);
   free(w->dist);
   free(w->cover);
   free(w->leaf);
+  internal_libxs_predict_line_fit_free(w->line);
 }
 
 
@@ -924,24 +1040,38 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_free(internal_libxs_predict_gbt
   int t;
   for (t = 0; t < gbt->ntrees && NULL != gbt->trees; ++t) free(gbt->trees[t].nodes);
   free(gbt->trees);
+  free(gbt->line);
   gbt->trees = NULL;
+  gbt->line = NULL;
   gbt->ntrees = 0;
   gbt->weight = 0;
+  gbt->share = 0;
   gbt->prior = -1;
 }
 
 
-/** Exchanges what the held-back rows said last and before, and sets the inputs read. */
-LIBXS_API_INLINE void internal_libxs_predict_gbt_swap(
-  internal_libxs_predict_gbt_work_t* w, int m)
+/** Exchanges what the held-back rows said last and before. */
+LIBXS_API_INLINE void internal_libxs_predict_gbt_swap(internal_libxs_predict_gbt_work_t* w)
 {
   double *const best = w->best, *const least = w->least;
   w->best = w->best0;
   w->best0 = best;
   w->least = w->least0;
   w->least0 = least;
+}
+
+
+/** Turns to reading m inputs, and exchanges what the held-back rows said about others. */
+LIBXS_API_INLINE void internal_libxs_predict_gbt_turn(
+  internal_libxs_predict_gbt_work_t* w, int m)
+{
+  double* const fair = w->fair;
+  w->fair = w->fair0;
+  w->fair0 = fair;
+  w->half[0] = w->half[1] = HUGE_VAL;
   w->m = m;
   w->nfsel = internal_libxs_predict_gbt_nfsel(m);
+  internal_libxs_predict_gbt_swap(w);
 }
 
 
@@ -962,7 +1092,7 @@ LIBXS_API_INLINE int internal_libxs_predict_gbt_depth_trial(const libxs_predict_
     const int trial = LIBXS_PREDICT_GBT_DEPTH + step[i] * LIBXS_PREDICT_GBT_SPAN;
     int rounds, better = 0;
     if (0 == tid) {
-      if (0 < result) internal_libxs_predict_gbt_swap(w, w->m);
+      if (0 < result) internal_libxs_predict_gbt_swap(w);
       w->depth = trial;
     }
     libxs_barrier_wait(w->team);
@@ -976,7 +1106,7 @@ LIBXS_API_INLINE int internal_libxs_predict_gbt_depth_trial(const libxs_predict_
         depth = trial;
         better = 1;
       }
-      else if (0 < result) internal_libxs_predict_gbt_swap(w, w->m);
+      else if (0 < result) internal_libxs_predict_gbt_swap(w);
       w->depth = depth;
     }
     if (0 != libxs_barrier_bcast(w->team, tid, 0, better)) result = rounds;
@@ -996,7 +1126,7 @@ LIBXS_API_INLINE int internal_libxs_predict_gbt_pair_trial(const libxs_predict_t
 {
   const int m = model->ninputs;
   int result = rounds, paired;
-  if (0 == tid) internal_libxs_predict_gbt_swap(w, m + c->npair);
+  if (0 == tid) internal_libxs_predict_gbt_turn(w, m + c->npair);
   libxs_barrier_wait(w->team);
   paired = internal_libxs_predict_gbt_fit(
     model, c, w, out, c->hold, LIBXS_PREDICT_GBT_ROUNDS, tid, ntasks);
@@ -1013,7 +1143,7 @@ LIBXS_API_INLINE int internal_libxs_predict_gbt_pair_trial(const libxs_predict_t
     {
       result = paired;
     }
-    else internal_libxs_predict_gbt_swap(w, m);
+    else internal_libxs_predict_gbt_turn(w, m);
   }
   return libxs_barrier_bcast(w->team, tid, 0, result);
 }
@@ -1021,7 +1151,7 @@ LIBXS_API_INLINE int internal_libxs_predict_gbt_pair_trial(const libxs_predict_t
 
 /**
  * Boosts one output, alone or with a team: the held-back rows find the depth, the
- * rounds, the weight and the vote of stored rows, and then every row is fitted.
+ * rounds, the weights and the vote of stored rows, and then every row is fitted.
  */
 LIBXS_API_INLINE void internal_libxs_predict_gbt_output(libxs_barrier_t* team,
   const libxs_predict_t* model, internal_libxs_predict_gbt_ctx_t* c,
@@ -1030,7 +1160,7 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_output(libxs_barrier_t* team,
   const internal_libxs_predict_rf_t* const rf = model->rf;
   internal_libxs_predict_gbt_t* const out = rf->gbt + oi;
   const int nc = rf->nclass[oi];
-  int rounds = 0, more = 0;
+  int rounds = 0, lines = 0, more = 0;
   if (0 == tid) {
     internal_libxs_predict_gbt_begin(model, c, w, oi, ntasks);
     w->team = team;
@@ -1044,29 +1174,49 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_output(libxs_barrier_t* team,
     internal_libxs_predict_gbt_forest(model, c, w, oi, tid, ntasks);
     if (0 == tid && 0 < rounds && 0 == w->failed) {
       internal_libxs_predict_gbt_weigh(model, c, w, out, nc);
-      if (0 < out->weight) {
-        out->trees = (internal_libxs_predict_rf_tree_t*)calloc(
-          (size_t)rounds * out->kn, sizeof(internal_libxs_predict_rf_tree_t));
-        if (NULL != out->trees) {
-          out->ntrees = rounds * out->kn;
-          more = 1;
-        }
-        else internal_libxs_predict_gbt_free(out);
-      }
+      more = 1;
     }
-    if (0 != libxs_barrier_bcast(team, tid, 0, more)) {
+    more = libxs_barrier_bcast(team, tid, 0, more);
+    if (0 != more) {
+      lines = internal_libxs_predict_gbt_line_trial(model, c, w, out, nc, tid, ntasks);
+      if (0 == tid) {
+        /* a series does not repeat a window, and a forest alone holds its rows in its leaves */
+        out->prior = (0 < model->nts || 0 < model->nseries
+          || (0 == out->weight && 0 == lines && NULL == model->input_rep))
+          ? -1 : internal_libxs_predict_gbt_prior(model, c, w, nc);
+        more = 0;
+        if (0 < out->weight) {
+          out->trees = (internal_libxs_predict_rf_tree_t*)calloc(
+            (size_t)rounds * out->kn, sizeof(internal_libxs_predict_rf_tree_t));
+          if (NULL != out->trees) {
+            out->ntrees = rounds * out->kn;
+            more = 1;
+          }
+          else internal_libxs_predict_gbt_free(out);
+        }
+      }
+      more = libxs_barrier_bcast(team, tid, 0, more);
+    }
+    if (0 != more) {
       const int fitted = internal_libxs_predict_gbt_fit(
         model, c, w, out, NULL, rounds, tid, ntasks);
       if (0 == tid) {
         if (0 >= fitted) internal_libxs_predict_gbt_free(out);
-        else {
-          if (model->ninputs < w->m) LIBXS_ATOMIC_STORE(&c->paired, 1, LIBXS_ATOMIC_SEQ_CST);
-          if (0 == w->regress && NULL != rf->calib) {
-            internal_libxs_predict_gbt_curve(
-              model, c, w, nc, rf->calib + (size_t)oi * LIBXS_PREDICT_RF_CALIB);
-          }
+        else if (model->ninputs < w->m) {
+          LIBXS_ATOMIC_STORE(&c->paired, 1, LIBXS_ATOMIC_SEQ_CST);
         }
       }
+      libxs_barrier_wait(team);
+    }
+    if (0 != lines && 0 < out->share) {
+      internal_libxs_predict_gbt_line_fit(model, c, w, out, NULL, tid, ntasks);
+      if (0 == tid) LIBXS_ATOMIC_STORE(&c->lined, 1, LIBXS_ATOMIC_SEQ_CST);
+    }
+    if (0 == tid && 0 == w->regress && NULL != rf->calib
+      && (0 < out->weight || 0 < out->share))
+    {
+      internal_libxs_predict_gbt_curve(
+        model, c, w, nc, rf->calib + (size_t)oi * LIBXS_PREDICT_RF_CALIB);
     }
   }
   libxs_barrier_wait(team);
@@ -1083,6 +1233,7 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_ctx_free(internal_libxs_predict
     free(c->hold);
     free(c->held);
     free(c->sample);
+    internal_libxs_predict_line_free(c->line);
     free(c);
   }
 }
@@ -1117,11 +1268,12 @@ LIBXS_API_INLINE internal_libxs_predict_gbt_ctx_t* internal_libxs_predict_gbt_ct
     if (NULL != result->hold) {
       for (i = 0; i < nhold; ++i) { /* the latest of a series, as a forecast has none later */
         result->hold[(0 != series) ? (p - 1 - i)
-          : (int)LIBXS_SHUFFLE_INDEX((size_t)i, (size_t)p, coprime, rf->seed)] = 1;
+          : (int)LIBXS_SHUFFLE_INDEX((size_t)i, (size_t)p, coprime, rf->seed)]
+          = (unsigned char)(1 + ((0 != series) ? (2 * i / nhold) : (i & 1)));
       }
       for (i = 0; i < p; ++i) {
         if (NULL != rep) result->hold[i] = result->hold[rep[i]];
-        result->nheld += result->hold[i];
+        if (0 != result->hold[i]) ++result->nheld;
       }
     }
     result->nsample = LIBXS_MIN(result->nheld, LIBXS_PREDICT_RF_CALIB_SAMPLE);
@@ -1241,7 +1393,18 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_build(libxs_barrier_t* team,
       internal_libxs_predict_split(npair, tid, ntasks, &begin, &end);
       internal_libxs_predict_gbt_bins(model, c, model->ninputs + begin, model->ninputs + end);
     }
+    if (0 == tid && 0 >= model->nts && 0 >= model->nseries) {
+      c->line = internal_libxs_predict_line_begin(model);
+    }
     libxs_barrier_wait(team);
+    if (NULL != c->line) {
+      internal_libxs_predict_line_prepare(team, model, c->line, tid, ntasks);
+      if (0 == tid && 0 != c->line->failed) {
+        internal_libxs_predict_line_free(c->line);
+        c->line = NULL;
+      }
+      libxs_barrier_wait(team);
+    }
     if (0 == c->failed) {
       if (0 != c->solo) { /* the outputs across the tasks, each boosted by one */
         while (rf->noutputs
@@ -1261,6 +1424,11 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_build(libxs_barrier_t* team,
       for (oi = 0; oi < rf->noutputs; ++oi) votes += (0 <= rf->gbt[oi].prior) ? 1 : 0;
       if (0 < votes) internal_libxs_predict_gbt_seen_build(model);
       if (0 != c->paired) internal_libxs_predict_gbt_pair_join(model, c);
+      if (0 != c->lined) {
+        rf->clip = c->line->clip;
+        rf->nline = c->line->m;
+        c->line->clip = NULL;
+      }
       internal_libxs_predict_gbt_ctx_free(c);
       rf->gbt_ctx = NULL;
     }
@@ -1273,7 +1441,7 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_build(libxs_barrier_t* team,
 LIBXS_API_INLINE int internal_libxs_predict_gbt_on(
   const internal_libxs_predict_rf_t* rf, int oi)
 {
-  return (NULL != rf->gbt && (0 < rf->gbt[oi].weight
+  return (NULL != rf->gbt && (0 < rf->gbt[oi].weight || 0 < rf->gbt[oi].share
     || (0 <= rf->gbt[oi].prior && NULL != rf->seen))) ? 1 : 0;
 }
 
@@ -1303,7 +1471,8 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_scores(const internal_libxs_pre
 /**
  * Adds to the forest's answer in dist (a class distribution, or a quantity in
  * dist[0]; not read where the boosted trees weigh one) the boosted trees' scores
- * f by their weight, and then the vote of the stored rows that equal the query.
+ * f by their weight, the lines by their share, and then the vote of the stored rows
+ * that equal the query.
  */
 LIBXS_API_INLINE void internal_libxs_predict_gbt_answer(const internal_libxs_predict_rf_t* rf,
   int oi, const double* inputs, const double* f, double* dist)
@@ -1317,6 +1486,12 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_answer(const internal_libxs_pre
     for (k = 0; k < nc; ++k) {
       dist[k] = (1 > gbt->weight) ? (gbt->weight * d[k] + (1 - gbt->weight) * dist[k]) : d[k];
     }
+  }
+  if (0 < gbt->share) {
+    double d[128];
+    internal_libxs_predict_line_read(
+      rf->clip, gbt->line, rf->nline, (2 >= nc) ? 1 : nc, regress, inputs, d);
+    for (k = 0; k < nc; ++k) dist[k] = gbt->share * d[k] + (1 - gbt->share) * dist[k];
   }
   if (0 <= gbt->prior && NULL != rf->seen) {
     const uint64_t hash = internal_libxs_predict_ihash(inputs, rf->nraw);

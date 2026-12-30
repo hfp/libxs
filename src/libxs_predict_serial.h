@@ -522,7 +522,27 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_write(
 }
 
 
-/** The trees of a forest by output, the corrections of their leaves, and the boosted trees. */
+/** The lines: the range of the inputs they read, then per output share and coefficients. */
+LIBXS_API_INLINE void internal_libxs_predict_line_write(
+  internal_libxs_predict_blob_t* blob, const internal_libxs_predict_rf_t* rf)
+{
+  const uint32_t m = (uint32_t)rf->nline;
+  int i;
+  internal_libxs_predict_blob_put(blob, &m, sizeof(m));
+  internal_libxs_predict_blob_put(blob, rf->clip, (size_t)m * 2 * sizeof(double));
+  for (i = 0; i < rf->noutputs; ++i) {
+    const internal_libxs_predict_gbt_t* const gbt = rf->gbt + i;
+    internal_libxs_predict_blob_put(blob, &gbt->share, sizeof(double));
+    if (0 < gbt->share) {
+      const int kn = (0 != rf->regress[i] || 2 >= rf->nclass[i]) ? 1 : rf->nclass[i];
+      internal_libxs_predict_blob_put(
+        blob, gbt->line, kn * (2 * (size_t)m + 1) * sizeof(float));
+    }
+  }
+}
+
+
+/** The trees of a forest by output, the corrections of their leaves, and what joins them. */
 LIBXS_API_INLINE void internal_libxs_predict_rf_write(
   internal_libxs_predict_blob_t* blob, const internal_libxs_predict_rf_t* rf)
 {
@@ -541,6 +561,7 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_write(
     }
   }
   if (NULL != rf->gbt) internal_libxs_predict_gbt_write(blob, rf);
+  if (NULL != rf->clip) internal_libxs_predict_line_write(blob, rf);
 }
 
 
@@ -1010,10 +1031,11 @@ LIBXS_API_INLINE size_t internal_libxs_predict_flat_write(unsigned char* dst,
     /* from version 3: the power of each output's class distribution, and with the
      * second bit the boosted trees, which follow the forest's, and with the third
      * the inputs derived from categories, which both of them read, and from pairs
-     * of inputs (in place of the number of levels: all bits, and the other input).
+     * of inputs (in place of the number of levels: all bits, and the other input),
+     * and with the fourth the lines, which follow the boosted trees.
      * The trees are packed (internal_libxs_predict_rf_block_write) */
     WRITE_U8((NULL != rf->power ? 1 : 0) | (NULL != rf->gbt ? 2 : 0)
-      | (0 < rf->ncat ? 4 : 0));
+      | (0 < rf->ncat ? 4 : 0) | (NULL != rf->clip ? 8 : 0));
     if (NULL != rf->power) {
       for (j = 0; j < rf->noutputs; ++j) WRITE_F64(rf->power[j]);
     }
@@ -2610,6 +2632,44 @@ LIBXS_API_INLINE int internal_libxs_predict_cat_load(const unsigned char** src,
 }
 
 
+/** Reads what internal_libxs_predict_line_write wrote; rf_free releases it. */
+LIBXS_API_INLINE int internal_libxs_predict_line_load(const unsigned char** src,
+  const unsigned char* end, int ninp, internal_libxs_predict_rf_t* rf)
+{
+  uint32_t m = 0;
+  int result = internal_libxs_predict_read(src, end, &m, 4), i;
+  if (EXIT_SUCCESS == result && (0 == m || (uint32_t)ninp < m || NULL == rf->gbt)) {
+    result = EXIT_FAILURE;
+  }
+  if (EXIT_SUCCESS == result) {
+    result = internal_libxs_predict_avail(*src, end, m, 2 * sizeof(double));
+  }
+  if (EXIT_SUCCESS == result) {
+    rf->nline = (int)m;
+    rf->clip = (double*)malloc((size_t)m * 2 * sizeof(double));
+    result = (NULL == rf->clip) ? EXIT_FAILURE
+      : internal_libxs_predict_read(src, end, rf->clip, (size_t)m * 2 * sizeof(double));
+  }
+  for (i = 0; i < rf->noutputs && EXIT_SUCCESS == result; ++i) {
+    internal_libxs_predict_gbt_t* const gbt = rf->gbt + i;
+    double share = 0;
+    result = internal_libxs_predict_read(src, end, &share, 8);
+    if (EXIT_SUCCESS == result && 0 < share) {
+      const int kn = (0 != rf->regress[i] || 2 >= rf->nclass[i]) ? 1 : rf->nclass[i];
+      const size_t size = kn * (2 * (size_t)m + 1);
+      result = internal_libxs_predict_avail(*src, end, size, sizeof(float));
+      if (EXIT_SUCCESS == result) {
+        gbt->line = (float*)malloc(size * sizeof(float));
+        result = (NULL == gbt->line) ? EXIT_FAILURE
+          : internal_libxs_predict_read(src, end, gbt->line, size * sizeof(float));
+      }
+      if (EXIT_SUCCESS == result) gbt->share = LIBXS_MIN(share, 1);
+    }
+  }
+  return result;
+}
+
+
 /** Reads what internal_libxs_predict_gbt_write wrote; rf_free releases it. */
 LIBXS_API_INLINE int internal_libxs_predict_gbt_load(const unsigned char** src,
   const unsigned char* end, int ninp, internal_libxs_predict_rf_t* rf)
@@ -2939,7 +2999,7 @@ LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
     }
     if (EXIT_SUCCESS == ok && src < end && model->decompose == LIBXS_PREDICT_RF) {
       uint16_t rf_ntrees = 0, rf_nouts = 0;
-      int hasgbt = 0, j;
+      int hasgbt = 0, hasline = 0, j;
       if (EXIT_SUCCESS == ok) {
         ok = internal_libxs_predict_read(&src, end, &rf_ntrees, 2);
       }
@@ -3023,6 +3083,7 @@ LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
               uint8_t haspower = 0;
               ok = internal_libxs_predict_read(&src, end, &haspower, 1);
               hasgbt = (0 != (haspower & 2)) ? 1 : 0;
+              hasline = (0 != (haspower & 8)) ? 1 : 0;
               if (EXIT_SUCCESS == ok && 0 != (haspower & 1)) {
                 ok = internal_libxs_predict_avail(src, end,
                   (size_t)rf_nouts, sizeof(double));
@@ -3066,6 +3127,9 @@ LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
             }
             if (EXIT_SUCCESS == ok && 0 != hasgbt) {
               ok = internal_libxs_predict_gbt_load(&src, end, rf->nraw + rf->ncat, rf);
+            }
+            if (EXIT_SUCCESS == ok && 0 != hasline) {
+              ok = internal_libxs_predict_line_load(&src, end, rf->nraw + rf->ncat, rf);
             }
           }
           else ok = EXIT_FAILURE;

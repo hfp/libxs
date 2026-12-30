@@ -514,6 +514,10 @@ typedef struct internal_libxs_predict_gbt_t {
   /** Rows the answer counts for beside stored rows that equal the query, or
    *  negative where these get no vote. */
   double prior;
+  /** Share of the lines (libxs_predict_line.h) in what forest and boosted trees
+   *  answer, and per score the level and then two coefficients per input. */
+  double share;
+  float* line;
   int ntrees, kn;
 } internal_libxs_predict_gbt_t;
 
@@ -620,6 +624,9 @@ typedef struct internal_libxs_predict_rf_t {
   int nbins;
   /** Per output, NULL where the forest answers alone. */
   internal_libxs_predict_gbt_t* gbt;
+  /** Least and largest value of each input the lines read, NULL without lines. */
+  double* clip;
+  int nline;
   /**
    * The rows built from: the hash of their nraw inputs, ascending, and beside
    * it their outputs and weight. Boosted trees smooth over the rows they were
@@ -1067,9 +1074,11 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_free(internal_libxs_predict_rf_t
       for (i = 0; i < rf->noutputs; ++i) {
         for (t = 0; t < rf->gbt[i].ntrees; ++t) free(rf->gbt[i].trees[t].nodes);
         free(rf->gbt[i].trees);
+        free(rf->gbt[i].line);
       }
       free(rf->gbt);
     }
+    free(rf->clip);
     free(rf->seen);
     free(rf->seen_out);
     free(rf);
@@ -4784,6 +4793,7 @@ LIBXS_API_INLINE void internal_libxs_predict_input_groups(libxs_predict_t* model
 #include "libxs_predict_cat.h"
 #include "libxs_predict_rf.h"
 #include "libxs_predict_pair.h"
+#include "libxs_predict_line.h"
 #include "libxs_predict_gbt.h"
 #include "libxs_predict_hknn.h"
 

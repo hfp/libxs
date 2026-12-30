@@ -680,7 +680,7 @@ LIBXS_API void libxs_predict_set_target(libxs_predict_t* model, int target);
  * LIBXS_PREDICT_SETDIFF: auto feature selection via setdiff scores.
  * LIBXS_PREDICT_FISHER: auto feature selection via Fisher criterion.
  * LIBXS_PREDICT_RF: Random Forest classification or regression (per-output),
- *   joined by boosted trees unless libxs_predict_set_forest names its size.
+ *   joined by boosted trees and lines unless libxs_predict_set_forest names its size.
  * LIBXS_PREDICT_HKNN: hierarchical kNN over a Fisher/Gini-guided
  *   kd-tree partition refined by Lloyd iterations.
  *
@@ -989,14 +989,15 @@ LIBXS_API void libxs_predict_set_category(libxs_predict_t* model,
 /**
  * Size of the forest LIBXS_PREDICT_RF grows, and how deep its trees may go.
  *
- * ntrees > 0: that many trees per output, and no boosted trees.
+ * ntrees > 0: that many trees per output, and neither boosted trees nor lines.
  * ntrees == 0 (default): 64 trees per output, joined by boosted trees. Each of
  *   these is small and grown on what the trees before it leave wrong, until rows
  *   held back stop improving. The same rows weigh the boosted trees against the
  *   forest, which may leave the forest alone, and tell how deep these trees go and
- *   whether they are better off with sums and differences of two inputs. A model
- *   takes longer to build and is larger with them; name the number of trees to
- *   bound either.
+ *   whether they are better off with sums and differences of two inputs. Last,
+ *   they tell what share of the answer a linear model gets (logistic for a class).
+ *   A model takes longer to build and is larger with boosted trees; name the number
+ *   of trees to bound either.
  * max_depth > 0: that depth for every output.
  * max_depth == 0 (default): twice the base-2 logarithm of the entry count, as
  *   before.
@@ -1379,8 +1380,8 @@ LIBXS_API void libxs_predict_prob(libxs_lock_t* lock,
  * An output a forest answers (LIBXS_PREDICT_RF) reports its trees' votes, each
  * weighted by its leaf's share, plus one pseudo-vote spread over the classes,
  * raised to a power fitted at build on rows the trees left out (one unless it
- * clearly lowers their log-loss). Boosted trees and stored rows equal to the
- * query join with the weights the build gave them (libxs_predict_set_forest).
+ * clearly lowers their log-loss). Boosted trees, lines, and stored rows equal to
+ * the query join with the weights the build gave them (libxs_predict_set_forest).
  * Novel is zero. It has no escape weights to learn, so it is scored without a
  * context only (with one, the result is 0).
  */
