@@ -84,7 +84,9 @@ Controls input processing and prediction strategy:
   (the latest of a series) end the rounds, weigh both, and tell
   how much stored rows equal to a query count. Inputs that are
   categories are read by their levels too (see
-  `libxs_predict_set_category`). Persisted in save/load.
+  `libxs_predict_set_category`). The boosted trees also try
+  sums and differences of two inputs and read them where the
+  held-back rows clearly gain by it. Persisted in save/load.
 - HKNN: hierarchical kNN. An output-aware partition replaces
   the clustering step; inference is kNN within each partition.
 
@@ -667,7 +669,8 @@ stores no global entry order, so it abstains from
 saving it again. Version 2 adds a CRC32 trailer, so a truncated
 or corrupted file is rejected. Version 3 carries the members of a
 series ensemble, the weight of the last value in a series forecast, and
-of a forest the boosted trees and the levels of its categories.
+of a forest the boosted trees, the levels of its categories, and the
+pairs of inputs it reads.
 
 ## CSV Import
 
@@ -850,6 +853,7 @@ All are read at build and default to the behavior without them.
 | `LIBXS_PREDICT_GLOBAL`          | 0 lets a series query read the nearest windows of its cluster only, as before 2.1; by default it reads those of the whole series. |
 | `LIBXS_PREDICT_LOSS`            | Overrides `libxs_predict_set_loss` at build (same values; 0 resets both families). |
 | `LIBXS_PREDICT_CATEGORY`        | 0 leaves categories to `libxs_predict_set_category` alone: an input the caller said nothing about is none. |
+| `LIBXS_PREDICT_PAIRS`           | 0 keeps the boosted trees from trying sums and differences of two inputs. By default up to 16 are chosen by what they tell about the outputs beyond either input, and an output reads them where its held-back loss falls by more than two standard errors. No series. |
 | `LIBXS_PREDICT_RF_FRONTIER`     | N > 0 builds each forest tree in up to N (at most 64) frontier parts; the trees are the same. Off by default. |
 | `LIBXS_PREDICT_RF_RANDOM`       | Split kind of a regression forest: 1 cuts at random points (extremely randomized trees), 0 at the best point; unset, it is scored per output at build. |
 | `LIBXS_PREDICT_RF_SEED`         | Seed of the forest's bootstraps, split trials and held-back rows (default 1013). Other seeds draw other forests of the same kind, to measure how much a result owes to the draw. |

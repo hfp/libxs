@@ -529,13 +529,14 @@ typedef struct internal_libxs_predict_gbt_t {
   int ntrees, kn;
 } internal_libxs_predict_gbt_t;
 
-/** An input the forest derives from one of the table's (libxs_predict_cat.h). */
+/** An input derived from those of the table (libxs_predict_cat.h, libxs_predict_pair.h). */
 typedef struct internal_libxs_predict_cat_t {
   /** Every level in ascending order, then the rows that hold each; NULL for a single level. */
   double* level;
-  /** The single level the input is compared with. */
+  /** The single level the input is compared with, or the sign of the other input. */
   double value;
-  int input, nlevel;
+  /** The input that is added to or subtracted from the first, negative for a category. */
+  int input, other, nlevel;
 } internal_libxs_predict_cat_t;
 
 typedef struct internal_libxs_predict_seen_row_t {
@@ -632,13 +633,13 @@ typedef struct internal_libxs_predict_rf_t {
   /** Per output, NULL where the forest answers alone. */
   internal_libxs_predict_gbt_t* gbt;
   /**
-   * The rows built from: the hash of their mseen inputs, ascending, and beside
+   * The rows built from: the hash of their nraw inputs, ascending, and beside
    * it their outputs and weight. Boosted trees smooth over the rows they were
    * fitted to, where a forest's leaves hold them. NULL where no output asks.
    */
   uint64_t* seen;
   double* seen_out;
-  int nseen, mseen;
+  int nseen;
   /** Build-only: what the tasks boosting the outputs share. */
   struct internal_libxs_predict_gbt_ctx_t* gbt_ctx;
 } internal_libxs_predict_rf_t;
@@ -4794,6 +4795,7 @@ LIBXS_API_INLINE void internal_libxs_predict_input_groups(libxs_predict_t* model
 
 #include "libxs_predict_cat.h"
 #include "libxs_predict_rf.h"
+#include "libxs_predict_pair.h"
 #include "libxs_predict_gbt.h"
 #include "libxs_predict_hknn.h"
 

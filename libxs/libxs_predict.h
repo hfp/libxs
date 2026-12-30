@@ -993,8 +993,10 @@ LIBXS_API void libxs_predict_set_category(libxs_predict_t* model,
  * ntrees == 0 (default): 64 trees per output, joined by boosted trees. Each of
  *   these is small and grown on what the trees before it leave wrong, until rows
  *   held back stop improving. The same rows weigh the boosted trees against the
- *   forest, which may leave the forest alone. A model takes longer to build and
- *   is larger with them; name the number of trees to bound either.
+ *   forest, which may leave the forest alone, and tell whether these trees are
+ *   better off with sums and differences of two inputs beside the inputs. A model
+ *   takes longer to build and is larger with them; name the number of trees to
+ *   bound either.
  * max_depth > 0: that depth for every output.
  * max_depth == 0 (default): twice the base-2 logarithm of the entry count, as
  *   before.

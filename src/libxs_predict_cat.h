@@ -78,8 +78,16 @@ LIBXS_API_INLINE void internal_libxs_predict_cat_swap(
     internal_libxs_predict_entry_t* const entries = model->entries;
     model->entries = rf->wide;
     rf->wide = entries;
-    model->ninputs = 2 * rf->nraw + rf->ncat - model->ninputs;
+    model->ninputs = (rf->nraw == model->ninputs) ? (rf->nraw + rf->ncat) : rf->nraw;
   }
+}
+
+
+/** Value of a pair: the first input and the second times the sign. */
+LIBXS_API_INLINE double internal_libxs_predict_pair_value(
+  const internal_libxs_predict_cat_t* pair, const double* inputs)
+{
+  return inputs[pair->input] + pair->value * inputs[pair->other];
 }
 
 
@@ -93,7 +101,8 @@ LIBXS_API_INLINE void internal_libxs_predict_cat_expand(
     const internal_libxs_predict_cat_t* const cat = rf->cat + i;
     const double v = inputs[cat->input];
     double r = 0; /* an absent value, or a level the corpus has not */
-    if (0 == cat->nlevel) r = (v == cat->value) ? 1 : 0;
+    if (0 <= cat->other) r = internal_libxs_predict_pair_value(cat, inputs);
+    else if (0 == cat->nlevel) r = (v == cat->value) ? 1 : 0;
     else if (LIBXS_NOTNAN(v)) {
       int lo = 0, hi = cat->nlevel - 1;
       while (lo < hi) {
@@ -276,6 +285,7 @@ LIBXS_API_INLINE int internal_libxs_predict_cat_input(const libxs_predict_t* mod
       }
       for (i = 0; i < nadd; ++i) {
         cat[rf->ncat + i].input = j;
+        cat[rf->ncat + i].other = -1;
         cat[rf->ncat + i].value = v[i];
       }
       if (EXIT_SUCCESS == result) rf->ncat += nadd;

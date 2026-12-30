@@ -765,7 +765,8 @@ LIBXS_API_INLINE size_t internal_libxs_predict_flat_write(unsigned char* dst,
     }
     /* from version 3: the power of each output's class distribution, and with the
      * second bit the boosted trees, which follow the forest's, and with the third
-     * the inputs derived from categories, which both of them read */
+     * the inputs derived from categories, which both of them read, and from pairs
+     * of inputs (in place of the number of levels: all bits, and the other input) */
     WRITE_U8((NULL != rf->power ? 1 : 0) | (NULL != rf->gbt ? 2 : 0)
       | (0 < rf->ncat ? 4 : 0));
     if (NULL != rf->power) {
@@ -776,7 +777,8 @@ LIBXS_API_INLINE size_t internal_libxs_predict_flat_write(unsigned char* dst,
       for (j = 0; j < rf->ncat; ++j) {
         const internal_libxs_predict_cat_t* const cat = rf->cat + j;
         WRITE_U16(cat->input);
-        WRITE_U32(cat->nlevel);
+        WRITE_U32((0 > cat->other) ? (uint32_t)cat->nlevel : UINT32_MAX);
+        if (0 <= cat->other) WRITE_U16(cat->other);
         if (0 == cat->nlevel) WRITE_F64(cat->value);
         else {
           WRITE_DENC(cat->level, (size_t)cat->nlevel, 1);
@@ -2109,7 +2111,7 @@ LIBXS_API_INLINE int internal_libxs_predict_ens_read(libxs_predict_t* model,
 }
 
 
-/** Reads the inputs a forest derives from categories; rf_free releases them. */
+/** Reads the inputs derived from categories and pairs; rf_free releases them. */
 LIBXS_API_INLINE int internal_libxs_predict_cat_load(const unsigned char** src,
   const unsigned char* end, internal_libxs_predict_rf_t* rf)
 {
@@ -2122,12 +2124,18 @@ LIBXS_API_INLINE int internal_libxs_predict_cat_load(const unsigned char** src,
   }
   for (i = 0; i < (int)ncat && EXIT_SUCCESS == result; ++i) {
     internal_libxs_predict_cat_t* const cat = rf->cat + i;
-    uint16_t input = 0;
+    uint16_t input = 0, other = 0;
     uint32_t n = 0;
     rf->ncat = i + 1;
+    cat->other = -1;
     result = internal_libxs_predict_read(src, end, &input, 2);
     if (EXIT_SUCCESS == result) result = internal_libxs_predict_read(src, end, &n, 4);
-    if (rf->nraw <= (int)input || INT_MAX / 2 < n) result = EXIT_FAILURE;
+    if (EXIT_SUCCESS == result && UINT32_MAX == n) {
+      result = internal_libxs_predict_read(src, end, &other, 2);
+      cat->other = (int)other;
+      n = 0;
+    }
+    if (rf->nraw <= LIBXS_MAX((int)input, cat->other) || INT_MAX / 2 < n) result = EXIT_FAILURE;
     if (EXIT_SUCCESS == result) {
       cat->input = (int)input;
       if (0 == n) result = internal_libxs_predict_read(src, end, &cat->value, 8);
@@ -2212,7 +2220,6 @@ LIBXS_API_INLINE int internal_libxs_predict_gbt_load(const unsigned char** src,
       result = internal_libxs_predict_denc_read(src, end, rf->seen_out + i, (size_t)n, stride);
     }
     rf->nseen = (int)n;
-    rf->mseen = ninp;
   }
   return result;
 }
