@@ -58,8 +58,8 @@
 #  define LIBXS_PREDICT_RF_HISTMAX 65536
 #endif
 /**
- * Step of a boosted tree (libxs_predict_gbt.h), or of a correction to the leaves
- * of a forest that answers alone. There regression uses it by default. A folded
+ * Step of a correction to the leaves of a forest that answers alone (for boosted
+ * trees, libxs_predict_gbt.h). There regression uses it by default. A folded
  * vote share is already unbiased, so folded outputs attempt corrections only when
  * the RF_RATE environment variable is set explicitly.
  */

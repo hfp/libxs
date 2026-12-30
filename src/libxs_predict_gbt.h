@@ -14,20 +14,32 @@
  * before it left wrong, by the gradient of the loss (log-loss of a class,
  * squared error of a quantity). Which of the two serves an output better is
  * data's to say, so rows held back from the boosting weigh them per output. The
- * same rows tell whether an output is better off with sums and differences of two
- * inputs (libxs_predict_pair.h).
+ * same rows tell how deep an output's trees go, and whether they are better off
+ * with sums and differences of two inputs (libxs_predict_pair.h).
  */
+
+/** Step of a tree, which the RF_RATE environment variable overrides. */
+#if !defined(LIBXS_PREDICT_GBT_RATE)
+#  define LIBXS_PREDICT_GBT_RATE 0.05
+#endif
 
 /** Rounds at most, and rounds the held-back rows may fail to improve. */
 #if !defined(LIBXS_PREDICT_GBT_ROUNDS)
-#  define LIBXS_PREDICT_GBT_ROUNDS 1000
+#  define LIBXS_PREDICT_GBT_ROUNDS 4000
 #endif
 #if !defined(LIBXS_PREDICT_GBT_PATIENCE)
 #  define LIBXS_PREDICT_GBT_PATIENCE 25
 #endif
-/** Splits between the root and a leaf at most. */
+/**
+ * Splits between the root and a leaf at most. The held-back rows choose between
+ * this depth and those a span less and more (span of zero: this depth), because
+ * the depth that serves an output does not follow from the size of the table.
+ */
 #if !defined(LIBXS_PREDICT_GBT_DEPTH)
 #  define LIBXS_PREDICT_GBT_DEPTH 6
+#endif
+#if !defined(LIBXS_PREDICT_GBT_SPAN)
+#  define LIBXS_PREDICT_GBT_SPAN 2
 #endif
 /** Shares of the rows a tree sees and of the inputs a node tries. */
 #if !defined(LIBXS_PREDICT_GBT_ROWS)
@@ -57,7 +69,8 @@
 #endif
 /** The bin of an absent value, past every other: at most this many bins. */
 #define INTERNAL_LIBXS_PREDICT_GBT_ABSENT 255
-#define INTERNAL_LIBXS_PREDICT_GBT_NODES (2 << LIBXS_PREDICT_GBT_DEPTH)
+#define INTERNAL_LIBXS_PREDICT_GBT_MAXDEPTH (LIBXS_PREDICT_GBT_DEPTH + LIBXS_PREDICT_GBT_SPAN)
+#define INTERNAL_LIBXS_PREDICT_GBT_NODES (2 << INTERNAL_LIBXS_PREDICT_GBT_MAXDEPTH)
 /** Steps of the weight between forest and boosted trees. */
 #define INTERNAL_LIBXS_PREDICT_GBT_NWEIGHT 4
 #define INTERNAL_LIBXS_PREDICT_GBT_EWEIGHT(MODEL, ROW) \
@@ -84,7 +97,7 @@ typedef struct internal_libxs_predict_gbt_work_t {
   libxs_barrier_t* team;
   double *f, *q, *loss; /* scores, class shares, and the held-back losses */
   double *best, *least; /* scores and held-back losses of the best round */
-  double *best0, *least0; /* those without the pairs, while the pairs are on trial */
+  double *best0, *least0; /* those to beat, while a depth or the pairs are on trial */
   float* y; /* label, or the quantity in units of its spread */
   int* rows[2]; /* a level's rows by node, and the next level's */
   internal_libxs_predict_gbt_pair_t* gh[2];
@@ -100,7 +113,7 @@ typedef struct internal_libxs_predict_gbt_work_t {
   int at[INTERNAL_LIBXS_PREDICT_GBT_NODES], count[INTERNAL_LIBXS_PREDICT_GBT_NODES];
   double mean, scale;
   size_t seed;
-  int m, nfsel; /* inputs the trees read, and those a node tries */
+  int m, nfsel, depth; /* inputs the trees read, those a node tries, and the splits */
   int kn, regress, nnodes, nunit;
   volatile int next, failed;
 } internal_libxs_predict_gbt_work_t;
@@ -141,7 +154,7 @@ LIBXS_API_INLINE double internal_libxs_predict_gbt_rate(const libxs_predict_t* m
   if (0 >= model->rf_ntrees && 0 < model->ninputs && UINT16_MAX > model->ninputs
     && LIBXS_PREDICT_GBT_MINHOLD <= model->nentries / LIBXS_PREDICT_RF_HOLD)
   {
-    result = (NULL != env && '\0' != *env) ? atof(env) : LIBXS_PREDICT_RF_RATE;
+    result = (NULL != env && '\0' != *env) ? atof(env) : LIBXS_PREDICT_GBT_RATE;
   }
   return (0 < result && 1 >= result) ? result : 0;
 }
@@ -361,7 +374,7 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_tree(const libxs_predict_t* mod
   }
   libxs_barrier_wait(w->team);
   for (depth = 0; first < last; ++depth) {
-    const int nsearch = (LIBXS_PREDICT_GBT_DEPTH > depth) ? ((last - first) * nfsel) : 0;
+    const int nsearch = (w->depth > depth) ? ((last - first) * nfsel) : 0;
     const int grab = LIBXS_MAX(nsearch / (ntasks * 16), 1);
     int *const src = w->rows[depth & 1], *const dst = w->rows[1 - (depth & 1)];
     internal_libxs_predict_gbt_pair_t* const gsrc = w->gh[depth & 1];
@@ -791,6 +804,7 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_begin(const libxs_predict_t* mo
   memset(w, 0, sizeof(*w));
   w->m = model->ninputs;
   w->nfsel = internal_libxs_predict_gbt_nfsel(w->m);
+  w->depth = LIBXS_PREDICT_GBT_DEPTH;
   w->regress = rf->regress[oi];
   w->kn = (0 != w->regress || 2 >= nc) ? 1 : nc;
   w->seed = rf->seed;
@@ -805,26 +819,23 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_begin(const libxs_predict_t* mo
       n * sizeof(internal_libxs_predict_gbt_pair_t));
   }
   w->split = (internal_libxs_predict_gbt_split_t*)malloc(
-    ((size_t)internal_libxs_predict_gbt_nfsel(w->m + c->npair) << LIBXS_PREDICT_GBT_DEPTH)
-      * sizeof(internal_libxs_predict_gbt_split_t));
+    ((size_t)internal_libxs_predict_gbt_nfsel(w->m + c->npair)
+      << INTERNAL_LIBXS_PREDICT_GBT_MAXDEPTH) * sizeof(internal_libxs_predict_gbt_split_t));
   w->unit = (internal_libxs_predict_gbt_unit_t*)malloc((n / LIBXS_PREDICT_GBT_CHUNK
     + INTERNAL_LIBXS_PREDICT_GBT_NODES) * sizeof(internal_libxs_predict_gbt_unit_t));
   w->offset = (int*)malloc((size_t)ntasks * sizeof(int));
   w->loss = (double*)malloc((size_t)c->nheld * sizeof(double));
   w->best = (double*)malloc(ns * w->kn * sizeof(double));
   w->least = (double*)malloc((size_t)c->nheld * sizeof(double));
-  if (0 < c->npair) {
-    w->best0 = (double*)malloc(ns * w->kn * sizeof(double));
-    w->least0 = (double*)malloc((size_t)c->nheld * sizeof(double));
-  }
+  w->best0 = (double*)malloc(ns * w->kn * sizeof(double));
+  w->least0 = (double*)malloc((size_t)c->nheld * sizeof(double));
   w->dist = (double*)malloc(ns * nc * sizeof(double));
   w->cover = (int*)malloc(ns * sizeof(int));
   w->leaf = (int*)malloc(ns * rf->ntrees * sizeof(int));
   if (NULL == w->f || (NULL == w->q && 0 == w->regress) || NULL == w->y || NULL == w->bag
     || NULL == w->rows[0] || NULL == w->rows[1] || NULL == w->gh[0] || NULL == w->gh[1]
     || NULL == w->split || NULL == w->unit || NULL == w->offset || NULL == w->loss
-    || NULL == w->best || NULL == w->least
-    || (0 < c->npair && (NULL == w->best0 || NULL == w->least0))
+    || NULL == w->best || NULL == w->least || NULL == w->best0 || NULL == w->least0
     || NULL == w->dist || NULL == w->cover || NULL == w->leaf)
   {
     w->failed = 1;
@@ -895,8 +906,8 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_free(internal_libxs_predict_gbt
 }
 
 
-/** Exchanges what the held-back rows said without the pairs and with them. */
-LIBXS_API_INLINE void internal_libxs_predict_gbt_pair_swap(
+/** Exchanges what the held-back rows said last and before, and sets the inputs read. */
+LIBXS_API_INLINE void internal_libxs_predict_gbt_swap(
   internal_libxs_predict_gbt_work_t* w, int m)
 {
   double *const best = w->best, *const least = w->least;
@@ -906,6 +917,46 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_pair_swap(
   w->least0 = least;
   w->m = m;
   w->nfsel = internal_libxs_predict_gbt_nfsel(m);
+}
+
+
+/**
+ * Boosts the output with every depth on trial and leaves the one the held-back
+ * rows lose least with (work->depth), and what they said about it. Returns its
+ * number of rounds, zero if all failed.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_gbt_depth_trial(const libxs_predict_t* model,
+  const internal_libxs_predict_gbt_ctx_t* c, internal_libxs_predict_gbt_work_t* w,
+  internal_libxs_predict_gbt_t* out, int tid, int ntasks)
+{
+  static const int step[] = { 0, -1, 1 };
+  const int n = (0 != LIBXS_PREDICT_GBT_SPAN) ? (int)(sizeof(step) / sizeof(*step)) : 1;
+  double least = HUGE_VAL;
+  int result = 0, depth = LIBXS_PREDICT_GBT_DEPTH, i, j;
+  for (i = 0; i < n; ++i) {
+    const int trial = LIBXS_PREDICT_GBT_DEPTH + step[i] * LIBXS_PREDICT_GBT_SPAN;
+    int rounds, better = 0;
+    if (0 == tid) {
+      if (0 < result) internal_libxs_predict_gbt_swap(w, w->m);
+      w->depth = trial;
+    }
+    libxs_barrier_wait(w->team);
+    rounds = internal_libxs_predict_gbt_fit(
+      model, c, w, out, c->hold, LIBXS_PREDICT_GBT_ROUNDS, tid, ntasks);
+    if (0 == tid) {
+      double loss = 0;
+      for (j = 0; j < c->nheld && 0 < rounds; ++j) loss += w->least[j];
+      if (0 < rounds && loss < least) {
+        least = loss;
+        depth = trial;
+        better = 1;
+      }
+      else if (0 < result) internal_libxs_predict_gbt_swap(w, w->m);
+      w->depth = depth;
+    }
+    if (0 != libxs_barrier_bcast(w->team, tid, 0, better)) result = rounds;
+  }
+  return result;
 }
 
 
@@ -920,7 +971,7 @@ LIBXS_API_INLINE int internal_libxs_predict_gbt_pair_trial(const libxs_predict_t
 {
   const int m = model->ninputs;
   int result = rounds, paired;
-  if (0 == tid) internal_libxs_predict_gbt_pair_swap(w, m + c->npair);
+  if (0 == tid) internal_libxs_predict_gbt_swap(w, m + c->npair);
   libxs_barrier_wait(w->team);
   paired = internal_libxs_predict_gbt_fit(
     model, c, w, out, c->hold, LIBXS_PREDICT_GBT_ROUNDS, tid, ntasks);
@@ -937,14 +988,14 @@ LIBXS_API_INLINE int internal_libxs_predict_gbt_pair_trial(const libxs_predict_t
     {
       result = paired;
     }
-    else internal_libxs_predict_gbt_pair_swap(w, m);
+    else internal_libxs_predict_gbt_swap(w, m);
   }
   return libxs_barrier_bcast(w->team, tid, 0, result);
 }
 
 
 /**
- * Boosts one output, alone or with a team: the held-back rows find the number of
+ * Boosts one output, alone or with a team: the held-back rows find the depth, the
  * rounds, the weight and the vote of stored rows, and then every row is fitted.
  */
 LIBXS_API_INLINE void internal_libxs_predict_gbt_output(libxs_barrier_t* team,
@@ -961,8 +1012,7 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_output(libxs_barrier_t* team,
     out->kn = w->kn;
   }
   if (0 == libxs_barrier_bcast(team, tid, 0, (0 == tid) ? w->failed : 0)) {
-    rounds = internal_libxs_predict_gbt_fit(
-      model, c, w, out, c->hold, LIBXS_PREDICT_GBT_ROUNDS, tid, ntasks);
+    rounds = internal_libxs_predict_gbt_depth_trial(model, c, w, out, tid, ntasks);
     if (0 < c->npair && 0 < rounds) {
       rounds = internal_libxs_predict_gbt_pair_trial(model, c, w, out, rounds, tid, ntasks);
     }

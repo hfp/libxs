@@ -81,9 +81,10 @@ Controls input processing and prediction strategy:
   regressed. Unless the caller names the number of trees,
   boosted trees (small trees grown one after another on what
   is still wrong) join the forest: rows held back at build
-  (the latest of a series) end the rounds, weigh both, and tell
-  how much stored rows equal to a query count. Inputs that are
-  categories are read by their levels too (see
+  (the latest of a series) choose the depth of these trees (4,
+  6 or 8), end the rounds, weigh both, and tell how much stored
+  rows equal to a query count. Inputs that are categories are
+  read by their levels too (see
   `libxs_predict_set_category`). The boosted trees also try
   sums and differences of two inputs and read them where the
   held-back rows clearly gain by it. Persisted in save/load.
@@ -857,4 +858,4 @@ All are read at build and default to the behavior without them.
 | `LIBXS_PREDICT_RF_FRONTIER`     | N > 0 builds each forest tree in up to N (at most 64) frontier parts; the trees are the same. Off by default. |
 | `LIBXS_PREDICT_RF_RANDOM`       | Split kind of a regression forest: 1 cuts at random points (extremely randomized trees), 0 at the best point; unset, it is scored per output at build. |
 | `LIBXS_PREDICT_RF_SEED`         | Seed of the forest's bootstraps, split trials and held-back rows (default 1013). Other seeds draw other forests of the same kind, to measure how much a result owes to the draw. |
-| `LIBXS_PREDICT_RF_RATE`         | Step of the boosted trees that join a forest (default 0.1, at most 1); 0 or less leaves the forest alone. A forest of a named size corrects its leaves with this step instead: a quantity by default, a class only if the variable is set. |
+| `LIBXS_PREDICT_RF_RATE`         | Step of the boosted trees that join a forest (default 0.05, at most 1); 0 or less leaves the forest alone. A forest of a named size corrects its leaves with this step instead (default 0.1): a quantity by default, a class only if the variable is set. |
