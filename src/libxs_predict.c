@@ -13,6 +13,7 @@
 #include <libxs/libxs_malloc.h>
 #include <libxs/libxs_gemm.h>
 #include <libxs/libxs_hash.h>
+#include <libxs/libxs_pack.h>
 #include "libxs_main.h"
 #include <locale.h>
 #if defined(__linux__)
@@ -236,18 +237,6 @@
  */
 #define INTERNAL_LIBXS_PREDICT_RF_LEFT(ND, X) ((X)[(ND)->feature] <= (ND)->value \
   || (0 != (ND)->miss && 0 == LIBXS_NOTNAN((X)[(ND)->feature])))
-/**
- * The bit a split's feature carries in a file where absent inputs go left. A
- * reader takes it as the flag only where the index is out of range without it,
- * so a split learns a side only where the corpus has at most this many inputs.
- */
-#define INTERNAL_LIBXS_PREDICT_RF_MISSLEFT 0x8000
-/**
- * Most inputs a corpus may have for its splits to learn the side an absent input
- * goes: beyond it, the serialized flag (INTERNAL_LIBXS_PREDICT_RF_MISSLEFT) could
- * not be told from an index, and absent inputs go right as they always did.
- */
-#define LIBXS_PREDICT_RF_MISSMAX 0x8000
 
 
 /** Lines of a file read through one large buffer rather than one call each. */
@@ -448,8 +437,7 @@ typedef struct internal_libxs_predict_rf_node_t {
   } data;
   uint16_t feature;
   uint8_t label;
-  /** Non-zero where an absent input goes left; the struct's last padding byte.
-   *  Serialized as INTERNAL_LIBXS_PREDICT_RF_MISSLEFT in the feature. */
+  /** Non-zero where an absent input goes left; the struct's last padding byte. */
   uint8_t miss;
 } internal_libxs_predict_rf_node_t;
 

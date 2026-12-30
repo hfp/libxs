@@ -200,12 +200,15 @@ static int check_loaded(const libxs_predict_t* model, int classes)
 
 int main(void)
 {
-  int result = EXIT_SUCCESS, classes;
-  for (classes = 0; classes < 2 && EXIT_SUCCESS == result; ++classes) {
-    libxs_predict_t* const model = build(classes, 0);
+  int result = EXIT_SUCCESS, i;
+  for (i = 0; i < 4 && EXIT_SUCCESS == result; ++i) {
+    const int classes = i & 1, named = i & 2; /* a named size has no boosted trees */
+    libxs_predict_t* const model = build(classes, (0 != named) ? 16 : 0);
     if (NULL == model) result = EXIT_FAILURE;
-    if (EXIT_SUCCESS == result) result = check_accuracy(model, classes);
-    if (EXIT_SUCCESS == result && 0 == classes) result = check_stored(model);
+    if (0 == named) {
+      if (EXIT_SUCCESS == result) result = check_accuracy(model, classes);
+      if (EXIT_SUCCESS == result && 0 == classes) result = check_stored(model);
+    }
     if (EXIT_SUCCESS == result) result = check_loaded(model, classes);
     libxs_predict_destroy(model);
   }

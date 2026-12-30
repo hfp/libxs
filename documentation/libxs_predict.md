@@ -671,7 +671,9 @@ saving it again. Version 2 adds a CRC32 trailer, so a truncated
 or corrupted file is rejected. Version 3 carries the members of a
 series ensemble, the weight of the last value in a series forecast, and
 of a forest the boosted trees, the levels of its categories, and the
-pairs of inputs it reads.
+pairs of inputs it reads. It also stores the trees of a forest packed
+(`libxs_vpack` at level 1, and thresholds and leaves as an index into
+the distinct values where that is smaller), without loss.
 
 ## CSV Import
 

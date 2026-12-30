@@ -19,8 +19,28 @@
 #define INTERNAL_LIBXS_PREDICT_DENC_RAW 0
 #define INTERNAL_LIBXS_PREDICT_DENC_CONST 1
 #define INTERNAL_LIBXS_PREDICT_DENC_DICT 2
+/* in a column of trees: floats, as each of them holds its value */
+#define INTERNAL_LIBXS_PREDICT_DENC_SINGLE 4
 /* a one-byte index addresses this many, which also bounds the distinct scan */
 #define INTERNAL_LIBXS_PREDICT_DENC_DICTMAX 256
+/* nodes of the trees packed together, unless a single tree has more */
+#define INTERNAL_LIBXS_PREDICT_RF_BLOCK (1 << 20)
+
+/** Bytes that grow as they are written. A failure sticks and is checked at the end. */
+typedef struct internal_libxs_predict_blob_t {
+  unsigned char* data;
+  size_t size, room;
+  int failed;
+} internal_libxs_predict_blob_t;
+
+/** The columns of a block of trees, and what packing them needs. */
+typedef struct internal_libxs_predict_pack_t {
+  double *value, *table; /* one per node, and the distinct values of a column */
+  uint32_t *code, *key; /* splits, then labels, and the input of every split */
+  uint32_t *rank, *count; /* index into the table, and the table's size per key */
+  int *order, *group; /* a column by value, and then by key */
+  uint64_t* word;
+} internal_libxs_predict_pack_t;
 
 
 /**
@@ -229,37 +249,237 @@ LIBXS_API_INLINE size_t internal_libxs_predict_hknn_tree_write(unsigned char* ds
 }
 
 
-/**
- * One tree's nodes as columns: the feature and label of every node and the jump
- * of every split, then the values and the leaves' confidences, each in the form
- * internal_libxs_predict_denc_write finds smallest. Values repeat within a tree:
- * a threshold sits between two of the values an input takes, and a leaf of a
- * tuned parameter holds one of a few dozen. With dst NULL the size is returned.
- * scratch holds as many doubles as the tree has nodes.
- */
-LIBXS_API_INLINE size_t internal_libxs_predict_rf_tree_write(unsigned char* dst,
-  const internal_libxs_predict_rf_tree_t* tree, double* scratch)
+/** Room for more bytes behind what the blob holds. Returns zero if there is none. */
+LIBXS_API_INLINE int internal_libxs_predict_blob_need(
+  internal_libxs_predict_blob_t* blob, size_t size)
 {
-  size_t result = 0;
-  int k, nleaf = 0;
-  for (k = 0; k < tree->nnodes; ++k) {
-    const internal_libxs_predict_rf_node_t* const nd = tree->nodes + k;
-    /* a split that sends absent inputs left says so in its feature (version 3) */
-    WRITE_U16((UINT16_MAX != nd->feature && 0 != nd->miss)
-      ? (uint16_t)(nd->feature | INTERNAL_LIBXS_PREDICT_RF_MISSLEFT) : nd->feature);
-    WRITE_U8(nd->label);
-    /* a split's jump, which a leaf has not (int32 as stored) */
-    if (UINT16_MAX != nd->feature) WRITE_U32((int32_t)nd->data.right);
-    scratch[k] = nd->value;
+  if (0 == blob->failed && blob->room < blob->size + size) {
+    const size_t room = LIBXS_MAX(blob->size + size, blob->room + blob->room / 2);
+    unsigned char* const data = (unsigned char*)realloc(blob->data, room);
+    if (NULL != data) {
+      blob->data = data;
+      blob->room = room;
+    }
+    else blob->failed = 1;
   }
-  WRITE_DENC(scratch, (size_t)tree->nnodes, 1);
-  for (k = 0; k < tree->nnodes; ++k) {
-    if (UINT16_MAX == tree->nodes[k].feature) {
-      scratch[nleaf++] = tree->nodes[k].data.leafp;
+  return (0 == blob->failed) ? 1 : 0;
+}
+
+
+LIBXS_API_INLINE void internal_libxs_predict_blob_put(
+  internal_libxs_predict_blob_t* blob, const void* data, size_t size)
+{
+  if (0 < size && 0 != internal_libxs_predict_blob_need(blob, size)) {
+    memcpy(blob->data + blob->size, data, size);
+    blob->size += size;
+  }
+}
+
+
+/** Whether a float holds the value. */
+LIBXS_API_INLINE int internal_libxs_predict_single(double value)
+{
+  const double a = LIBXS_FABS(value);
+  return ((3E38 >= a && (double)(float)value == value) || HUGE_VAL == a) ? 1 : 0;
+}
+
+
+/** Writes a value as a float or as a double and returns its size. */
+LIBXS_API_INLINE size_t internal_libxs_predict_real_write(unsigned char* dst,
+  double value, int single)
+{
+  size_t result = sizeof(double);
+  if (0 != single) {
+    const float f = (float)value;
+    result = sizeof(float);
+    memcpy(dst, &f, sizeof(float));
+  }
+  else memcpy(dst, &value, sizeof(double));
+  return result;
+}
+
+
+/**
+ * Integers as libxs_vpack writes them at level 1, the one stream whose format is
+ * fixed (documentation/libxs_pack.md) and which a file can hence hold. The number
+ * of values is the reader's to know. Returns the size in bytes.
+ */
+LIBXS_API_INLINE size_t internal_libxs_predict_ints_write(unsigned char* dst,
+  const uint32_t* values, int n, uint64_t* word)
+{
+  const size_t result = sizeof(uint64_t)
+    * libxs_vpack(word, values, LIBXS_DATATYPE_U32, (size_t)n, 32, 1);
+  memcpy(dst, word, result);
+  return result;
+}
+
+
+/**
+ * A column of values (n of them) in the smallest form: all the same, verbatim, or
+ * an index each into the distinct values of its key (NULL: one key for all). Trees
+ * split an input at few points, so an index per input is short. Floats stand in for
+ * doubles where nothing is lost. Any order of the table is correct, the sort only
+ * brings equal values together. Returns the size.
+ */
+LIBXS_API_INLINE size_t internal_libxs_predict_values_write(unsigned char* dst,
+  const internal_libxs_predict_pack_t* pack, double* values, const uint32_t* key,
+  int nkeys, int n)
+{
+  const int* const sorted = (NULL != key) ? pack->group : pack->order;
+  uint32_t* const count = pack->count;
+  size_t result = 0;
+  int single = INTERNAL_LIBXS_PREDICT_DENC_SINGLE, nd = 0, i;
+  for (i = 0; i < n; ++i) {
+    if (0 == internal_libxs_predict_single(values[i])) single = 0;
+    pack->order[i] = i;
+  }
+  if (0 < n) {
+    libxs_sort(pack->order, n, sizeof(int), libxs_cmp_f64_idx, values);
+    memset(count, 0, ((size_t)nkeys + 1) * sizeof(*count));
+    if (NULL != key) { /* by key, and as sorted within */
+      for (i = 0; i < n; ++i) ++count[key[i]+1];
+      for (i = 0; i < nkeys; ++i) count[i+1] += count[i];
+      for (i = 0; i < n; ++i) pack->group[count[key[pack->order[i]]]++] = pack->order[i];
+      memset(count, 0, ((size_t)nkeys + 1) * sizeof(*count));
+    }
+    for (i = 0; i < n; ++i) {
+      const int j = sorted[i], k = (NULL != key) ? (int)key[j] : 0;
+      if (0 == count[k] || 0 != memcmp(values + j, pack->table + nd - 1, sizeof(double))) {
+        pack->table[nd++] = values[j];
+        ++count[k];
+      }
+      pack->rank[j] = count[k] - 1;
+    }
+    if (1 == nd) {
+      WRITE_U8(INTERNAL_LIBXS_PREDICT_DENC_CONST | single);
+      result += internal_libxs_predict_real_write(dst + result, pack->table[0], single);
+    }
+    else {
+      const size_t width = (0 != single) ? sizeof(float) : sizeof(double);
+      WRITE_U8(INTERNAL_LIBXS_PREDICT_DENC_DICT | single);
+      result += internal_libxs_predict_ints_write(dst + result, count, nkeys, pack->word);
+      for (i = 0; i < nd; ++i) {
+        result += internal_libxs_predict_real_write(dst + result, pack->table[i], single);
+      }
+      result += internal_libxs_predict_ints_write(dst + result, pack->rank, n, pack->word);
+      if (1 + (size_t)n * width <= result) {
+        result = 0;
+        WRITE_U8(INTERNAL_LIBXS_PREDICT_DENC_RAW | single);
+        for (i = 0; i < n; ++i) {
+          result += internal_libxs_predict_real_write(dst + result, values[i], single);
+        }
+      }
     }
   }
-  WRITE_DENC(scratch, (size_t)nleaf, 1);
   return result;
+}
+
+
+/**
+ * A block of trees as columns: the number of trees and of the nodes in each, per
+ * node the jump of a split to its right child (zero: a leaf), per split twice the
+ * input plus whether absent values go left, and the threshold, and per leaf the
+ * label, the value, and the confidence. Returns the size.
+ */
+LIBXS_API_INLINE size_t internal_libxs_predict_rf_block_write(unsigned char* dst,
+  const internal_libxs_predict_pack_t* pack, const internal_libxs_predict_rf_tree_t trees[],
+  int ntrees, int ninputs)
+{
+  double* const value = pack->value;
+  size_t result = 0;
+  int n = 0, ns = 0, nl = 0, t, k;
+  WRITE_U32(ntrees);
+  for (t = 0; t < ntrees; ++t) pack->code[t] = (uint32_t)trees[t].nnodes;
+  result += internal_libxs_predict_ints_write(dst + result, pack->code, ntrees, pack->word);
+  for (t = 0; t < ntrees; ++t) {
+    for (k = 0; k < trees[t].nnodes; ++k) {
+      const internal_libxs_predict_rf_node_t* const nd = trees[t].nodes + k;
+      const int split = (UINT16_MAX != nd->feature) ? 1 : 0;
+      pack->code[n++] = (0 != split) ? (uint32_t)nd->data.right : 0;
+      ns += split;
+    }
+  }
+  result += internal_libxs_predict_ints_write(dst + result, pack->code, n, pack->word);
+  for (t = 0, n = 0; t < ntrees; ++t) {
+    for (k = 0; k < trees[t].nnodes; ++k) {
+      const internal_libxs_predict_rf_node_t* const nd = trees[t].nodes + k;
+      if (UINT16_MAX != nd->feature) {
+        pack->code[n] = 2 * (uint32_t)nd->feature + ((0 != nd->miss) ? 1 : 0);
+        pack->key[n] = nd->feature;
+        value[n++] = nd->value;
+      }
+      else {
+        pack->code[ns+nl] = nd->label;
+        value[ns+nl] = nd->value;
+        ++nl;
+      }
+    }
+  }
+  result += internal_libxs_predict_ints_write(dst + result, pack->code, ns, pack->word);
+  result += internal_libxs_predict_values_write(
+    dst + result, pack, value, pack->key, ninputs, ns);
+  result += internal_libxs_predict_ints_write(dst + result, pack->code + ns, nl, pack->word);
+  result += internal_libxs_predict_values_write(dst + result, pack, value + ns, NULL, 1, nl);
+  for (t = 0, n = 0; t < ntrees; ++t) {
+    for (k = 0; k < trees[t].nnodes; ++k) {
+      const internal_libxs_predict_rf_node_t* const nd = trees[t].nodes + k;
+      if (UINT16_MAX == nd->feature) value[n++] = nd->data.leafp;
+    }
+  }
+  result += internal_libxs_predict_values_write(dst + result, pack, value, NULL, 1, nl);
+  return result;
+}
+
+
+/** An output's trees in blocks, which bound the memory that packing them takes. */
+LIBXS_API_INLINE void internal_libxs_predict_rf_trees_write(
+  internal_libxs_predict_blob_t* blob, const internal_libxs_predict_rf_tree_t trees[],
+  int ntrees, int ninputs)
+{
+  int t = 0;
+  while (t < ntrees && 0 == blob->failed) {
+    internal_libxs_predict_pack_t pack;
+    size_t n = (size_t)LIBXS_MAX(trees[t].nnodes, 1), nkeys, nwords;
+    int u = t + 1;
+    while (u < ntrees && INTERNAL_LIBXS_PREDICT_RF_BLOCK >= n + trees[u].nnodes) {
+      n += (size_t)LIBXS_MAX(trees[u].nnodes, 1);
+      ++u;
+    }
+    nkeys = (size_t)LIBXS_MAX(ninputs, 1);
+    nwords = libxs_vpack_bound(LIBXS_MAX(n, nkeys), 32);
+    pack.value = (double*)malloc(n * sizeof(double));
+    pack.table = (double*)malloc(n * sizeof(double));
+    pack.code = (uint32_t*)malloc(n * sizeof(uint32_t));
+    pack.key = (uint32_t*)malloc(n * sizeof(uint32_t));
+    pack.rank = (uint32_t*)malloc(n * sizeof(uint32_t));
+    pack.count = (uint32_t*)malloc((nkeys + 1) * sizeof(uint32_t));
+    pack.order = (int*)malloc(n * sizeof(int));
+    pack.group = (int*)malloc(n * sizeof(int));
+    pack.word = (uint64_t*)malloc(nwords * sizeof(uint64_t));
+    if (NULL == pack.value || NULL == pack.table || NULL == pack.code || NULL == pack.key
+      || NULL == pack.rank || NULL == pack.count || NULL == pack.order
+      || NULL == pack.group || NULL == pack.word)
+    {
+      blob->failed = 1;
+    }
+    /* four columns of integers, and three of values with two such in a table each */
+    else if (0 != internal_libxs_predict_blob_need(blob,
+      sizeof(uint32_t) + 3 + (10 * nwords + 3 * n) * sizeof(uint64_t)))
+    {
+      blob->size += internal_libxs_predict_rf_block_write(
+        blob->data + blob->size, &pack, trees + t, u - t, ninputs);
+    }
+    free(pack.value);
+    free(pack.table);
+    free(pack.code);
+    free(pack.key);
+    free(pack.rank);
+    free(pack.count);
+    free(pack.order);
+    free(pack.group);
+    free(pack.word);
+    t = u;
+  }
 }
 
 
@@ -267,36 +487,60 @@ LIBXS_API_INLINE size_t internal_libxs_predict_rf_tree_write(unsigned char* dst,
  * The boosted trees and what their answers are weighed with: per output the
  * weight, the vote of stored rows, the starting scores (none: no trees) and the
  * trees, then the stored rows' hashes and, a column at a time, their outputs and
- * weights. scratch as for the trees. With dst NULL the size is returned.
+ * weights.
  */
-LIBXS_API_INLINE size_t internal_libxs_predict_gbt_write(unsigned char* dst,
-  const internal_libxs_predict_rf_t* rf, double* scratch)
+LIBXS_API_INLINE void internal_libxs_predict_gbt_write(
+  internal_libxs_predict_blob_t* blob, const internal_libxs_predict_rf_t* rf)
 {
-  size_t result = 0;
-  int i, k;
+  const uint32_t nseen = (uint32_t)rf->nseen;
+  int i;
   for (i = 0; i < rf->noutputs; ++i) {
     const internal_libxs_predict_gbt_t* const gbt = rf->gbt + i;
-    const int kn = (0 < gbt->ntrees) ? gbt->kn : 0;
-    WRITE_F64(gbt->weight);
-    WRITE_F64(gbt->prior);
-    WRITE_U8(kn);
+    const uint8_t kn = (uint8_t)((0 < gbt->ntrees) ? gbt->kn : 0);
+    const uint32_t ntrees = (uint32_t)gbt->ntrees;
+    internal_libxs_predict_blob_put(blob, &gbt->weight, sizeof(double));
+    internal_libxs_predict_blob_put(blob, &gbt->prior, sizeof(double));
+    internal_libxs_predict_blob_put(blob, &kn, sizeof(kn));
     if (0 < kn) {
-      WRITE_BLK(gbt->bias, (size_t)kn * sizeof(double));
-      WRITE_U32(gbt->ntrees);
-      for (k = 0; k < gbt->ntrees; ++k) {
-        WRITE_U32(gbt->trees[k].nnodes);
-        result += internal_libxs_predict_rf_tree_write(
-          (NULL != dst) ? (dst + result) : NULL, &gbt->trees[k], scratch);
+      internal_libxs_predict_blob_put(blob, gbt->bias, (size_t)kn * sizeof(double));
+      internal_libxs_predict_blob_put(blob, &ntrees, sizeof(ntrees));
+      internal_libxs_predict_rf_trees_write(
+        blob, gbt->trees, gbt->ntrees, rf->nraw + rf->ncat);
+    }
+  }
+  internal_libxs_predict_blob_put(blob, &nseen, sizeof(nseen));
+  if (0 < nseen) {
+    const size_t stride = (size_t)rf->noutputs + 1;
+    internal_libxs_predict_blob_put(blob, rf->seen, nseen * sizeof(uint64_t));
+    for (i = 0; i <= rf->noutputs; ++i) {
+      if (0 != internal_libxs_predict_blob_need(blob, 1 + nseen * sizeof(double))) {
+        blob->size += internal_libxs_predict_denc_write(
+          blob->data + blob->size, rf->seen_out + i, nseen, stride);
       }
     }
   }
-  WRITE_U32(rf->nseen);
-  if (0 < rf->nseen) {
-    const size_t n = (size_t)rf->nseen, stride = (size_t)rf->noutputs + 1;
-    WRITE_BLK(rf->seen, n * sizeof(uint64_t));
-    for (i = 0; i <= rf->noutputs; ++i) WRITE_DENC(rf->seen_out + i, n, stride);
+}
+
+
+/** The trees of a forest by output, the corrections of their leaves, and the boosted trees. */
+LIBXS_API_INLINE void internal_libxs_predict_rf_write(
+  internal_libxs_predict_blob_t* blob, const internal_libxs_predict_rf_t* rf)
+{
+  int i;
+  for (i = 0; i < rf->noutputs; ++i) {
+    internal_libxs_predict_rf_trees_write(
+      blob, rf->trees + (size_t)i * rf->ntrees, rf->ntrees, rf->nraw + rf->ncat);
   }
-  return result;
+  for (i = 0; i < rf->ntrees * rf->noutputs; ++i) {
+    const internal_libxs_predict_rf_tree_t* const tree = rf->trees + i;
+    const uint8_t flag = (uint8_t)((NULL != tree->incr) ? 1 : 0);
+    internal_libxs_predict_blob_put(blob, &flag, sizeof(flag));
+    if (0 != flag) {
+      internal_libxs_predict_blob_put(blob, tree->incr,
+        (size_t)tree->nnodes * rf->nclass[i / rf->ntrees] * sizeof(double));
+    }
+  }
+  if (NULL != rf->gbt) internal_libxs_predict_gbt_write(blob, rf);
 }
 
 
@@ -658,11 +902,12 @@ LIBXS_API_INLINE size_t internal_libxs_predict_hknn_write(unsigned char* dst,
 
 
 /**
- * A flat file without its trailing CRC; with dst NULL the size is returned.
- * rf_scratch holds as many doubles as the largest tree has nodes.
+ * A flat file without its trailing CRC; with dst NULL the size is returned. The
+ * trees of a forest are packed beforehand (internal_libxs_predict_rf_write).
  */
 LIBXS_API_INLINE size_t internal_libxs_predict_flat_write(unsigned char* dst,
-  const libxs_predict_t* model, int has_sidx, int has_ih, double* rf_scratch)
+  const libxs_predict_t* model, int has_sidx, int has_ih,
+  const internal_libxs_predict_blob_t* trees)
 {
   const int m = model->ninputs, n = model->noutputs;
   const int has_ew = (0 != model->has_eweight) ? 1 : 0;
@@ -745,7 +990,6 @@ LIBXS_API_INLINE size_t internal_libxs_predict_flat_write(unsigned char* dst,
   }
   if (NULL != model->rf) {
     const internal_libxs_predict_rf_t* const rf = model->rf;
-    const int total_trees = rf->ntrees * rf->noutputs;
     WRITE_U16(rf->ntrees);
     WRITE_U16(rf->noutputs);
     for (j = 0; j < rf->noutputs; ++j) WRITE_U16((int16_t)rf->label_offset[j]);
@@ -766,7 +1010,8 @@ LIBXS_API_INLINE size_t internal_libxs_predict_flat_write(unsigned char* dst,
     /* from version 3: the power of each output's class distribution, and with the
      * second bit the boosted trees, which follow the forest's, and with the third
      * the inputs derived from categories, which both of them read, and from pairs
-     * of inputs (in place of the number of levels: all bits, and the other input) */
+     * of inputs (in place of the number of levels: all bits, and the other input).
+     * The trees are packed (internal_libxs_predict_rf_block_write) */
     WRITE_U8((NULL != rf->power ? 1 : 0) | (NULL != rf->gbt ? 2 : 0)
       | (0 < rf->ncat ? 4 : 0));
     if (NULL != rf->power) {
@@ -786,21 +1031,7 @@ LIBXS_API_INLINE size_t internal_libxs_predict_flat_write(unsigned char* dst,
         }
       }
     }
-    for (c = 0; c < total_trees; ++c) {
-      const internal_libxs_predict_rf_tree_t* tree = &rf->trees[c];
-      WRITE_U32(tree->nnodes);
-      WRITE_U8(NULL != tree->incr ? 1 : 0);
-      result += internal_libxs_predict_rf_tree_write(
-        (NULL != dst) ? (dst + result) : NULL, tree, rf_scratch);
-      if (NULL != tree->incr) {
-        WRITE_BLK(tree->incr, (size_t)tree->nnodes
-          * (size_t)rf->nclass[c / rf->ntrees] * sizeof(double));
-      }
-    }
-    if (NULL != rf->gbt) {
-      result += internal_libxs_predict_gbt_write(
-        (NULL != dst) ? (dst + result) : NULL, rf, rf_scratch);
-    }
+    WRITE_BLK(trees->data, trees->size);
   }
   result += internal_libxs_predict_escape_write(
     (NULL != dst) ? (dst + result) : NULL, model);
@@ -847,8 +1078,8 @@ LIBXS_API int libxs_predict_save(const libxs_predict_t* model, void* buffer, siz
     const int hknn = (LIBXS_PREDICT_HKNN == model->decompose
       && NULL != model->hknn_po_assignments) ? 1 : 0;
     const int has_ih = internal_libxs_predict_has_ihash(model);
-    double* rf_scratch = NULL;
-    int rf_scratch_pool = 0, has_sidx = 1, c;
+    internal_libxs_predict_blob_t trees = { NULL, 0, 0, 0 };
+    int has_sidx = 1, c;
     /**
      * A model loaded from a version-1 flat file has no sorted_idx to write, so
      * its presence is a flag rather than an invariant. Fabricating indices
@@ -858,27 +1089,16 @@ LIBXS_API int libxs_predict_save(const libxs_predict_t* model, void* buffer, siz
       const internal_libxs_predict_cluster_t* cl = &model->clusters[c];
       if (0 < cl->nentries && NULL == cl->sorted_idx) has_sidx = 0;
     }
-    if (0 == hknn && NULL != model->rf) { /* sizes the forest's columns */
-      const int total_trees = model->rf->ntrees * model->rf->noutputs;
-      int maxnodes = 1, j;
-      for (c = 0; c < total_trees; ++c) {
-        maxnodes = LIBXS_MAX(maxnodes, model->rf->trees[c].nnodes);
-      }
-      for (c = 0; NULL != model->rf->gbt && c < model->rf->noutputs; ++c) {
-        for (j = 0; j < model->rf->gbt[c].ntrees; ++j) {
-          maxnodes = LIBXS_MAX(maxnodes, model->rf->gbt[c].trees[j].nnodes);
-        }
-      }
-      rf_scratch = (double*)LIBXS_PREDICT_MALLOC(
-        (size_t)maxnodes * sizeof(double), rf_scratch_pool);
-      if (NULL == rf_scratch) result = EXIT_FAILURE;
+    if (0 == hknn && NULL != model->rf) {
+      internal_libxs_predict_rf_write(&trees, model->rf);
+      if (0 != trees.failed) result = EXIT_FAILURE;
     }
     if (EXIT_SUCCESS == result) {
       /* exact, as the records encode their columns by content */
       const size_t body = ((0 != hknn)
         ? internal_libxs_predict_hknn_write(NULL, model, has_ih)
         : internal_libxs_predict_flat_write(NULL, model, has_sidx, has_ih,
-          rf_scratch)) + internal_libxs_predict_ens_write(NULL, model);
+          &trees)) + internal_libxs_predict_ens_write(NULL, model);
       const size_t required = body + sizeof(uint32_t); /* trailing CRC32 */
       if (NULL == buffer) *size = required;
       else if (*size < required) {
@@ -891,7 +1111,7 @@ LIBXS_API int libxs_predict_save(const libxs_predict_t* model, void* buffer, siz
         const size_t head = (0 != hknn)
           ? internal_libxs_predict_hknn_write(dst, model, has_ih)
           : internal_libxs_predict_flat_write(dst, model, has_sidx, has_ih,
-            rf_scratch);
+            &trees);
         internal_libxs_predict_ens_write(dst + head, model);
         result = internal_libxs_predict_crc(buffer, body, &crc);
         if (EXIT_SUCCESS == result) {
@@ -900,7 +1120,7 @@ LIBXS_API int libxs_predict_save(const libxs_predict_t* model, void* buffer, siz
         }
       }
     }
-    LIBXS_PREDICT_FREE(rf_scratch, rf_scratch_pool);
+    free(trees.data);
   }
   return result;
 }
@@ -1295,14 +1515,14 @@ LIBXS_API_INLINE int internal_libxs_predict_hknn_cluster_read(const unsigned cha
 
 
 /**
- * A tree written by internal_libxs_predict_rf_tree_write, nn nodes as the count
- * before it said. A split must name an input the model has and jump forward
+ * A tree of a version-2 file, nn nodes as the count before it said: the input and
+ * label of every node with the jump of a split behind them, then the values and the
+ * leaves' confidences. A split must name an input the model has and jump forward
  * within the tree, since the tree is packed preorder: a split's left child is
  * the next node and its right child the jump away.
  */
 LIBXS_API_INLINE int internal_libxs_predict_rf_tree_read(const unsigned char** src,
-  const unsigned char* end, int ninp, int nn, int flagged,
-  internal_libxs_predict_rf_tree_t* tree)
+  const unsigned char* end, int ninp, int nn, internal_libxs_predict_rf_tree_t* tree)
 {
   int result = internal_libxs_predict_avail(*src, end, (size_t)nn, 3);
   int scratch_pool = 0, nleaf = 0, k;
@@ -1322,14 +1542,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_tree_read(const unsigned char** s
     uint8_t lab = 0;
     result = internal_libxs_predict_read(src, end, &f, 2);
     if (EXIT_SUCCESS == result) result = internal_libxs_predict_read(src, end, &lab, 1);
-    /* the flag is an index out of range that its bit brings into range */
     nd->miss = 0;
-    if (0 != flagged && UINT16_MAX != f && ninp <= f
-      && ninp > (f & ~INTERNAL_LIBXS_PREDICT_RF_MISSLEFT))
-    {
-      f = (uint16_t)(f & ~INTERNAL_LIBXS_PREDICT_RF_MISSLEFT);
-      nd->miss = 1;
-    }
     nd->feature = f;
     nd->label = lab;
     nd->value = 0;
@@ -1362,6 +1575,243 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_tree_read(const unsigned char** s
     }
   }
   LIBXS_PREDICT_FREE(scratch, scratch_pool);
+  return result;
+}
+
+
+/**
+ * Reads n integers that internal_libxs_predict_ints_write wrote. libxs_vunpack
+ * trusts its stream, so the size of this one is first taken from the widths in its
+ * header, a byte per eight values, and held against the end of the file.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_ints_read(const unsigned char** src,
+  const unsigned char* end, uint32_t* values, int n)
+{
+  int result = EXIT_SUCCESS;
+  if (0 < n) {
+    const unsigned char* const head = *src;
+    const size_t ngroups = ((size_t)n + 7) / 8;
+    size_t nwords = (ngroups + 8) / 8, nbits = 0, i;
+    result = internal_libxs_predict_avail(head, end, nwords, sizeof(uint64_t));
+    if (EXIT_SUCCESS == result && 8 != head[0]) result = EXIT_FAILURE;
+    for (i = 1; i <= ngroups && EXIT_SUCCESS == result; ++i) {
+      if (32 < head[i]) result = EXIT_FAILURE;
+      nbits += head[i];
+    }
+    if (EXIT_SUCCESS == result) {
+      nwords += 8 * ((nbits + 63) / 64);
+      result = internal_libxs_predict_avail(head, end, nwords, sizeof(uint64_t));
+    }
+    if (EXIT_SUCCESS == result) {
+      int pool = 0;
+      uint64_t* const word = (uint64_t*)LIBXS_PREDICT_MALLOC(
+        nwords * sizeof(uint64_t), pool);
+      result = (NULL != word)
+        ? internal_libxs_predict_read(src, end, word, nwords * sizeof(uint64_t))
+        : EXIT_FAILURE;
+      if (EXIT_SUCCESS == result && nwords != libxs_vunpack(
+        values, word, nwords, LIBXS_DATATYPE_U32, (size_t)n))
+      {
+        result = EXIT_FAILURE;
+      }
+      LIBXS_PREDICT_FREE(word, pool);
+    }
+  }
+  return result;
+}
+
+
+/** Reads n values stored as floats or as doubles. */
+LIBXS_API_INLINE int internal_libxs_predict_reals_read(const unsigned char** src,
+  const unsigned char* end, double* values, size_t n, int single)
+{
+  const size_t width = (0 != single) ? sizeof(float) : sizeof(double);
+  int result = internal_libxs_predict_avail(*src, end, n, width);
+  size_t i;
+  for (i = 0; i < n && EXIT_SUCCESS == result; ++i) {
+    float f = 0;
+    result = internal_libxs_predict_read(
+      src, end, (0 != single) ? (void*)&f : (void*)(values + i), width);
+    if (0 != single) values[i] = f;
+  }
+  return result;
+}
+
+
+/** Reads a column of n values that internal_libxs_predict_values_write wrote. */
+LIBXS_API_INLINE int internal_libxs_predict_values_read(const unsigned char** src,
+  const unsigned char* end, double* values, const uint32_t* key, int nkeys, int n)
+{
+  int result = EXIT_SUCCESS, i;
+  uint8_t tag = 0;
+  if (0 < n) result = internal_libxs_predict_read(src, end, &tag, 1);
+  if (0 < n && EXIT_SUCCESS == result) {
+    const int single = tag & INTERNAL_LIBXS_PREDICT_DENC_SINGLE, form = tag - single;
+    if (INTERNAL_LIBXS_PREDICT_DENC_RAW == form) {
+      result = internal_libxs_predict_reals_read(src, end, values, (size_t)n, single);
+    }
+    else if (INTERNAL_LIBXS_PREDICT_DENC_CONST == form) {
+      result = internal_libxs_predict_reals_read(src, end, values, 1, single);
+      for (i = 1; i < n && EXIT_SUCCESS == result; ++i) values[i] = values[0];
+    }
+    else if (INTERNAL_LIBXS_PREDICT_DENC_DICT == form) {
+      uint32_t* const count = (uint32_t*)malloc((size_t)nkeys * 2 * sizeof(uint32_t));
+      uint32_t* const rank = (uint32_t*)malloc((size_t)n * sizeof(uint32_t));
+      double* table = NULL;
+      size_t nd = 0;
+      result = (NULL != count && NULL != rank)
+        ? internal_libxs_predict_ints_read(src, end, count, nkeys) : EXIT_FAILURE;
+      for (i = 0; i < nkeys && EXIT_SUCCESS == result; ++i) {
+        count[nkeys+i] = (uint32_t)nd; /* where the values of a key start */
+        nd += count[i];
+        if ((size_t)n < nd) result = EXIT_FAILURE;
+      }
+      if (EXIT_SUCCESS == result) {
+        table = (double*)malloc((nd + 1) * sizeof(double));
+        result = (NULL != table)
+          ? internal_libxs_predict_reals_read(src, end, table, nd, single) : EXIT_FAILURE;
+      }
+      if (EXIT_SUCCESS == result) result = internal_libxs_predict_ints_read(src, end, rank, n);
+      for (i = 0; i < n && EXIT_SUCCESS == result; ++i) {
+        const int k = (NULL != key) ? (int)key[i] : 0;
+        if (rank[i] < count[k]) values[i] = table[count[nkeys+k]+rank[i]];
+        else result = EXIT_FAILURE;
+      }
+      free(table);
+      free(rank);
+      free(count);
+    }
+    else result = EXIT_FAILURE; /* a form this build does not know */
+  }
+  return result;
+}
+
+
+/**
+ * Reads a block of trees that internal_libxs_predict_rf_block_write wrote. A split
+ * must name an input the model has and jump forward within its tree. The caller
+ * releases the trees, also if the block turns out to be damaged.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_rf_block_read(const unsigned char** src,
+  const unsigned char* end, int ninputs, internal_libxs_predict_rf_tree_t trees[], int ntrees)
+{
+  uint32_t *code = (uint32_t*)malloc((size_t)ntrees * sizeof(uint32_t)), *key = NULL;
+  double *value = NULL, *leafp = NULL;
+  int result = (NULL != code)
+    ? internal_libxs_predict_ints_read(src, end, code, ntrees) : EXIT_FAILURE;
+  int n = 0, ns = 0, nl = 0, t, k;
+  for (t = 0; t < ntrees && EXIT_SUCCESS == result; ++t) {
+    if (0 == code[t] || (uint32_t)(INT_MAX - n) < code[t]) result = EXIT_FAILURE;
+    else {
+      trees[t].nnodes = (int)code[t];
+      n += (int)code[t];
+    }
+  }
+  /* what is allocated is bounded by the file: a column takes a byte per eight nodes */
+  if (EXIT_SUCCESS == result) {
+    result = internal_libxs_predict_avail(*src, end, (size_t)n / 8, 1);
+  }
+  free(code);
+  code = NULL;
+  if (EXIT_SUCCESS == result) {
+    code = (uint32_t*)malloc((size_t)n * sizeof(uint32_t));
+    key = (uint32_t*)malloc((size_t)n * sizeof(uint32_t));
+    value = (double*)malloc((size_t)n * sizeof(double));
+    leafp = (double*)malloc((size_t)n * sizeof(double));
+    result = (NULL != code && NULL != key && NULL != value && NULL != leafp)
+      ? internal_libxs_predict_ints_read(src, end, code, n) : EXIT_FAILURE;
+  }
+  for (t = 0, n = 0; t < ntrees && EXIT_SUCCESS == result; ++t) {
+    const int nn = trees[t].nnodes;
+    trees[t].nodes = (internal_libxs_predict_rf_node_t*)internal_libxs_predict_rf_nodes_malloc(
+      (size_t)nn * sizeof(internal_libxs_predict_rf_node_t));
+    if (NULL == trees[t].nodes) result = EXIT_FAILURE;
+    for (k = 0; k < nn && EXIT_SUCCESS == result; ++k) {
+      internal_libxs_predict_rf_node_t* const nd = trees[t].nodes + k;
+      const uint32_t jump = code[n++];
+      nd->feature = (uint16_t)((0 != jump) ? 0 : UINT16_MAX);
+      nd->label = 0;
+      nd->miss = 0;
+      if (0 == jump) ++nl;
+      else if (1 < jump && (uint32_t)(nn - k) > jump) {
+        nd->data.right = (int)jump;
+        ++ns;
+      }
+      else result = EXIT_FAILURE;
+    }
+  }
+  if (EXIT_SUCCESS == result) result = internal_libxs_predict_ints_read(src, end, code, ns);
+  for (k = 0; k < ns && EXIT_SUCCESS == result; ++k) {
+    key[k] = code[k] / 2;
+    if ((uint32_t)ninputs <= key[k]) result = EXIT_FAILURE;
+  }
+  if (EXIT_SUCCESS == result) {
+    result = internal_libxs_predict_values_read(src, end, value, key, ninputs, ns);
+  }
+  if (EXIT_SUCCESS == result) {
+    result = internal_libxs_predict_ints_read(src, end, code + ns, nl);
+  }
+  if (EXIT_SUCCESS == result) {
+    result = internal_libxs_predict_values_read(src, end, value + ns, NULL, 1, nl);
+  }
+  if (EXIT_SUCCESS == result) {
+    result = internal_libxs_predict_values_read(src, end, leafp, NULL, 1, nl);
+  }
+  if (EXIT_SUCCESS == result) {
+    int s = 0, l = 0;
+    for (t = 0; t < ntrees; ++t) {
+      for (k = 0; k < trees[t].nnodes; ++k) {
+        internal_libxs_predict_rf_node_t* const nd = trees[t].nodes + k;
+        if (UINT16_MAX != nd->feature) {
+          nd->feature = (uint16_t)key[s];
+          nd->miss = (uint8_t)(code[s] & 1);
+          nd->value = value[s++];
+        }
+        else {
+          nd->label = (uint8_t)code[ns+l];
+          nd->value = value[ns+l];
+          nd->data.leafp = (float)leafp[l++];
+        }
+      }
+    }
+  }
+  free(leafp);
+  free(value);
+  free(key);
+  free(code);
+  return result;
+}
+
+
+/** Reads what internal_libxs_predict_rf_trees_write wrote. */
+LIBXS_API_INLINE int internal_libxs_predict_rf_trees_read(const unsigned char** src,
+  const unsigned char* end, int ninputs, internal_libxs_predict_rf_tree_t trees[], int ntrees)
+{
+  int result = EXIT_SUCCESS, t = 0;
+  while (t < ntrees && EXIT_SUCCESS == result) {
+    uint32_t n = 0;
+    result = internal_libxs_predict_read(src, end, &n, 4);
+    if (0 == n || (uint32_t)(ntrees - t) < n) result = EXIT_FAILURE;
+    if (EXIT_SUCCESS == result) {
+      result = internal_libxs_predict_rf_block_read(src, end, ninputs, trees + t, (int)n);
+      t += (int)n;
+    }
+  }
+  return result;
+}
+
+
+/** Reads the corrections of a tree's leaves, if the tree has any. */
+LIBXS_API_INLINE int internal_libxs_predict_rf_incr_read(const unsigned char** src,
+  const unsigned char* end, int nclass, internal_libxs_predict_rf_tree_t* tree)
+{
+  const size_t n = (size_t)tree->nnodes * nclass;
+  int result = internal_libxs_predict_avail(*src, end, n, sizeof(double));
+  if (EXIT_SUCCESS == result && 0 < n) {
+    tree->incr = (double*)malloc(n * sizeof(double));
+    result = (NULL != tree->incr)
+      ? internal_libxs_predict_read(src, end, tree->incr, n * sizeof(double)) : EXIT_FAILURE;
+  }
   return result;
 }
 
@@ -2185,7 +2635,7 @@ LIBXS_API_INLINE int internal_libxs_predict_gbt_load(const unsigned char** src,
     }
     if (EXIT_SUCCESS == result && 0 != kn) {
       result = internal_libxs_predict_read(src, end, &n, 4);
-      if (EXIT_SUCCESS == result) result = internal_libxs_predict_avail(*src, end, n, 4);
+      if (EXIT_SUCCESS == result) result = internal_libxs_predict_avail(*src, end, n / 8, 1);
       if (EXIT_SUCCESS == result && (INT_MAX < n || 0 != n % kn)) result = EXIT_FAILURE;
       if (EXIT_SUCCESS == result) {
         gbt->kn = kn;
@@ -2194,13 +2644,9 @@ LIBXS_API_INLINE int internal_libxs_predict_gbt_load(const unsigned char** src,
         if (NULL != gbt->trees) gbt->ntrees = (int)n;
         else result = EXIT_FAILURE;
       }
-      for (k = 0; k < gbt->ntrees && EXIT_SUCCESS == result; ++k) {
-        result = internal_libxs_predict_read(src, end, &n, 4);
-        if (0 == n || INT_MAX < n) result = EXIT_FAILURE;
-        if (EXIT_SUCCESS == result) {
-          result = internal_libxs_predict_rf_tree_read(
-            src, end, ninp, (int)n, 1, &gbt->trees[k]);
-        }
+      if (EXIT_SUCCESS == result) {
+        result = internal_libxs_predict_rf_trees_read(
+          src, end, ninp, gbt->trees, gbt->ntrees);
       }
     }
   }
@@ -2592,39 +3038,29 @@ LIBXS_API libxs_predict_t* libxs_predict_load(const void* buffer, size_t size)
                 ok = internal_libxs_predict_cat_load(&src, end, rf);
               }
             }
+            for (j = 0; j < (int)rf_nouts && EXIT_SUCCESS == ok && 2 < version; ++j) {
+              ok = internal_libxs_predict_rf_trees_read(&src, end, rf->nraw + rf->ncat,
+                rf->trees + (size_t)j * rf_ntrees, (int)rf_ntrees);
+            }
             for (ti = 0; ti < total_trees && EXIT_SUCCESS == ok; ++ti) {
               uint32_t nn = 0;
               uint8_t hasincr = 0;
-              int k;
               if (1 >= version) {
                 ok = internal_libxs_predict_load_rf_tree_v1(
                   &src, end, (int)ninp, &rf->trees[ti]);
-                continue;
               }
-              if (EXIT_SUCCESS == ok) {
-                ok = internal_libxs_predict_read(&src, end, &nn, 4);
-              }
-              if (EXIT_SUCCESS == ok) {
-                ok = internal_libxs_predict_read(&src, end, &hasincr, 1);
-              }
-              if (EXIT_SUCCESS == ok && nn > 0) {
-                if (INT_MAX < nn) ok = EXIT_FAILURE;
+              else {
+                if (2 == version) ok = internal_libxs_predict_read(&src, end, &nn, 4);
                 if (EXIT_SUCCESS == ok) {
-                  ok = internal_libxs_predict_rf_tree_read(&src, end, rf->nraw + rf->ncat,
-                    (int)nn, 2 < version, &rf->trees[ti]);
+                  ok = internal_libxs_predict_read(&src, end, &hasincr, 1);
+                }
+                if (EXIT_SUCCESS == ok && 0 < nn) {
+                  ok = (INT_MAX >= nn) ? internal_libxs_predict_rf_tree_read(
+                    &src, end, rf->nraw, (int)nn, &rf->trees[ti]) : EXIT_FAILURE;
                 }
                 if (EXIT_SUCCESS == ok && 0 != hasincr) {
-                  const int nk = (int)nn * rf->nclass[ti / (int)rf_ntrees];
-                  ok = internal_libxs_predict_avail(src, end, (size_t)nk, 8);
-                  if (EXIT_SUCCESS == ok) {
-                    rf->trees[ti].incr = (double*)malloc(
-                      (size_t)nk * sizeof(double));
-                    if (NULL == rf->trees[ti].incr) ok = EXIT_FAILURE;
-                  }
-                  for (k = 0; k < nk && EXIT_SUCCESS == ok; ++k) {
-                    ok = internal_libxs_predict_read(&src, end,
-                      &rf->trees[ti].incr[k], 8);
-                  }
+                  ok = internal_libxs_predict_rf_incr_read(
+                    &src, end, rf->nclass[ti / (int)rf_ntrees], &rf->trees[ti]);
                 }
               }
             }

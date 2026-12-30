@@ -287,7 +287,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_sort(
       libxs_sort(ord, nsub, sizeof(*ord), libxs_cmp_f64_idx, keys);
       /* absent values are also scored on the left of every cut between two
        * present ones, which the split then records (miss_left) */
-      both = (0 < nmiss && LIBXS_PREDICT_RF_MISSMAX >= nfeat) ? 1 : 0;
+      both = (0 < nmiss) ? 1 : 0;
       if (0 != regress) {
         double sum_l = 0, sqr_l = 0, sum_t = 0, sqr_t = 0, sum_m = 0, sqr_m = 0;
         for (i = 0; i < nsub; ++i) {
@@ -467,7 +467,6 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
   const int width = (0 != regress) ? 3 : ncls;
   int nfused;
   const size_t per = internal_libxs_predict_rf_hist(nbins, width, nfeatsub, &nfused);
-  const int both_ok = (LIBXS_PREDICT_RF_MISSMAX >= nfeat) ? 1 : 0;
   double best_score = -1.0, mu = 0;
   int acc_pool = 0, fsel_pool = 0;
   double* acc = values_scratch;
@@ -559,7 +558,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
                 }
               }
             }
-            if (0 != both_ok && 0 < hm[0] && b + 1 < nbins) {
+            if (0 < hm[0] && b + 1 < nbins) {
               const double nl2 = nl + hm[0], nr2 = tot_n - nl2;
               if (nl2 >= min_leaf && nr2 >= min_leaf && 0 < nr2) {
                 const double sl2 = sl + hm[1], ql2 = ql + hm[2];
@@ -626,7 +625,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
                 }
               }
             }
-            if (0 != both_ok && 0 < nm && b + 1 < nbins) {
+            if (0 < nm && b + 1 < nbins) {
               const double nl2 = nl + nm, nr2 = tot_n - nl2;
               if (nl2 >= min_leaf && nr2 >= min_leaf && 0 < nr2) {
                 double gini_l = 1.0, gini_r = 1.0, gini;
@@ -722,9 +721,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_random(
         }
       }
       /* the absent values on the left of the same point instead */
-      if (0 < nm && LIBXS_PREDICT_RF_MISSMAX >= nfeat
-        && nl + nm >= min_leaf && nr - nm >= min_leaf && 0 < nr - nm)
-      {
+      if (0 < nm && nl + nm >= min_leaf && nr - nm >= min_leaf && 0 < nr - nm) {
         const double sl2 = sl + sm, ql2 = ql + qm, sr2 = sr - sm, qr2 = qr - qm;
         const double sse = (ql2 - sl2 * sl2 / (nl + nm))
           + (qr2 - sr2 * sr2 / (nr - nm));

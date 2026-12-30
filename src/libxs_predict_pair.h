@@ -157,7 +157,7 @@ LIBXS_API_INLINE internal_libxs_predict_pair_ctx_t* internal_libxs_predict_pair_
   /* a series has none: its inputs are the lags of a quantity, and its view differences them */
   if ((NULL == env || 0 != atoi(env)) && 1 < m && 0 >= model->nseries && 0 >= model->nts
     && NULL == model->decompose_mat
-    && LIBXS_PREDICT_RF_MISSMAX > model->ninputs + LIBXS_PREDICT_PAIR_MAX)
+    && UINT16_MAX > model->ninputs + LIBXS_PREDICT_PAIR_MAX)
   {
     result = (internal_libxs_predict_pair_ctx_t*)calloc(
       1, sizeof(internal_libxs_predict_pair_ctx_t));

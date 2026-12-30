@@ -261,7 +261,7 @@ LIBXS_API_INLINE int internal_libxs_predict_cat_input(const libxs_predict_t* mod
       nadd = 1;
     }
   }
-  if (0 < nadd && LIBXS_PREDICT_RF_MISSMAX > rf->nraw + rf->ncat + nadd) {
+  if (0 < nadd && UINT16_MAX > rf->nraw + rf->ncat + nadd) {
     internal_libxs_predict_cat_t* const cat = (internal_libxs_predict_cat_t*)realloc(
       rf->cat, (size_t)(rf->ncat + nadd) * sizeof(internal_libxs_predict_cat_t));
     if (NULL != cat) {

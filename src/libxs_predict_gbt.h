@@ -135,6 +135,27 @@ typedef struct internal_libxs_predict_gbt_ctx_t {
 } internal_libxs_predict_gbt_ctx_t;
 
 
+/**
+ * The float nearest to a value, unless that is out of its range. Gradients are
+ * floats, so a tree knows no value better, and a file stores a float in half the
+ * room of a double. Rounding at build rather than in the file makes a loaded model
+ * answer as the one that was saved.
+ */
+LIBXS_API_INLINE double internal_libxs_predict_gbt_round(double value)
+{
+  const double a = LIBXS_FABS(value);
+  return (1E-30 < a && 1E30 > a) ? (double)(float)value : value;
+}
+
+
+/** A cut between two values of an input, as a float where that still parts them. */
+LIBXS_API_INLINE double internal_libxs_predict_gbt_cut(double lo, double hi)
+{
+  const double mid = 0.5 * (lo + hi), cut = internal_libxs_predict_gbt_round(mid);
+  return (lo <= cut && cut < hi) ? cut : mid;
+}
+
+
 /** Number of inputs a node tries out of m. */
 LIBXS_API_INLINE int internal_libxs_predict_gbt_nfsel(int m)
 {
@@ -225,13 +246,15 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_bins(const libxs_predict_t* mod
       if (1 < n) libxs_sort(v, n, sizeof(*v), libxs_cmp_f64, NULL);
       for (i = 0; i < n; ++i) distinct += (0 == i || v[i-1] < v[i]) ? 1 : 0;
       if (nbins >= distinct) {
-        for (i = 1; i < n; ++i) if (v[i-1] < v[i]) cut[nc++] = 0.5 * (v[i-1] + v[i]);
+        for (i = 1; i < n; ++i) {
+          if (v[i-1] < v[i]) cut[nc++] = internal_libxs_predict_gbt_cut(v[i-1], v[i]);
+        }
       }
       else for (k = 1; k < nbins; ++k) {
         int at = LIBXS_MAX((int)((size_t)k * n / nbins), 1);
         while (at < n && v[at-1] == v[at]) ++at; /* a cut lies between two values */
         if (at < n) {
-          const double x = 0.5 * (v[at-1] + v[at]);
+          const double x = internal_libxs_predict_gbt_cut(v[at-1], v[at]);
           if (0 == nc || cut[nc-1] < x) cut[nc++] = x;
         }
       }
@@ -258,7 +281,7 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_bins(const libxs_predict_t* mod
 
 /** Best split of n rows of a node by one input; absent values are tried on both sides. */
 LIBXS_API_INLINE void internal_libxs_predict_gbt_search(
-  const internal_libxs_predict_gbt_ctx_t* c, int p, int m, int feature, const int* rows,
+  const internal_libxs_predict_gbt_ctx_t* c, int p, int feature, const int* rows,
   const internal_libxs_predict_gbt_pair_t* gh, int n,
   internal_libxs_predict_gbt_split_t* split)
 {
@@ -286,8 +309,7 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_search(
   split->gain = 1E-6;
   if (2 * minhess <= split->hs) {
     const double parent = split->gs * split->gs / (split->hs + lambda);
-    /* a file marks the side of absent values in the feature's index */
-    const int nsides = (0 < hm && LIBXS_PREDICT_RF_MISSMAX >= m) ? 2 : 1;
+    const int nsides = (0 < hm) ? 2 : 1;
     double gl = 0, hl = 0;
     /* past the last cut all present values are left and the absent ones right */
     for (b = 0; b < nc || (b == nc && 0 < hm); ++b) {
@@ -388,7 +410,7 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_tree(const libxs_predict_t* mod
         const int node = first + i / nfsel;
         const int feature = internal_libxs_predict_rf_feat(i % nfsel, m,
           w->seed + (size_t)(tree + 1) * 0x51ED27u + (size_t)node * 0x9E3779B9u);
-        internal_libxs_predict_gbt_search(c, p, m, feature,
+        internal_libxs_predict_gbt_search(c, p, feature,
           src + w->at[node], gsrc + w->at[node], w->count[node], w->split + i);
       }
     }
@@ -552,7 +574,10 @@ LIBXS_API_INLINE int internal_libxs_predict_gbt_fit(const libxs_predict_t* model
       const int tree = r * kn + k;
       internal_libxs_predict_gbt_tree(model, c, w, hold, tree, k, tid, ntasks);
       if (NULL == hold && 0 == tid) {
-        for (i = 0; i < w->nnodes; ++i) w->node[i].value *= c->rate * w->scale;
+        for (i = 0; i < w->nnodes; ++i) {
+          w->node[i].value = internal_libxs_predict_gbt_round(
+            w->node[i].value * c->rate * w->scale);
+        }
         out->trees[tree].nnodes = internal_libxs_predict_rf_pack_tree(
           w->node, w->nnodes, &out->trees[tree].nodes);
         if (0 >= out->trees[tree].nnodes) stop = 1;
