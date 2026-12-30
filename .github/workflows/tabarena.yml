@@ -8,12 +8,19 @@ permissions:
 # per push: the datasets take the better part of an hour even in shares. A
 # lower Elo is no failure, only an error or a missing dataset is. To accept a
 # result as the new reference, take tabarena_lite.csv from the artifact
-# "tabarena" into python/.
+# "tabarena" into python/. Launched manually, it can also run chosen datasets
+# on several splits, which tells whether a gap is more than one split's luck.
 on:
   schedule:
     - cron: "0 4 * * 0"
   workflow_dispatch:
     inputs:
+      datasets:
+        description: "Datasets: lite (all), sample, quick, or NAME,NAME,..."
+        default: "lite"
+      splits:
+        description: "Splits per dataset (at most 9 or 30)"
+        default: "1"
       env:
         description: "Environment for all steps, e.g., LIBXS_PREDICT_RF_SEED=2"
         default: ""
@@ -21,6 +28,8 @@ on:
 env:
   # Fixed, so that a changed result is ours. It pins AutoGluon in turn.
   TABARENA: git+https://github.com/autogluon/tabarena.git@149be1ed1b9bb106bce5395423585945b0de04d4
+  DATASETS: ${{ github.event.inputs.datasets || 'lite' }}
+  SPLITS: ${{ github.event.inputs.splits || '1' }}
 
 jobs:
   # One cache for all shares and references. It is filled in one place, where an
@@ -97,7 +106,9 @@ jobs:
         fail-on-cache-miss: true
 
     - name: Run share
-      run: python3 python/tabarena_run.py results ${{ matrix.part }}/${{ strategy.job-total }}
+      env:
+        PART: ${{ matrix.part }}/${{ strategy.job-total }}
+      run: python3 python/tabarena_run.py results "${PART}" "${DATASETS}" "${SPLITS}"
 
     # What a failed share did finish still counts; a second attempt overwrites.
     - uses: actions/upload-artifact@v7
@@ -134,7 +145,7 @@ jobs:
         merge-multiple: true
 
     - name: Compare
-      run: python3 python/tabarena_run.py results eval
+      run: python3 python/tabarena_run.py results eval "${DATASETS}" "${SPLITS}"
 
     - name: Summary
       if: always()

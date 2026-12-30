@@ -2,25 +2,35 @@
 Runs LIBXS PREDICT (tabarena_libxs.py) through TabArena at its default
 configuration and compares it with TabArena's cached results.
 
-    python3 tabarena_run.py OUTDIR [lite|quick|sample|NAME,NAME,...]
-    python3 tabarena_run.py OUTDIR PART/PARTS
-    python3 tabarena_run.py OUTDIR eval
+    python3 tabarena_run.py OUTDIR [SCOPE] [SPLITS]
+    python3 tabarena_run.py OUTDIR PART/PARTS [SCOPE] [SPLITS]
+    python3 tabarena_run.py OUTDIR eval [SCOPE] [SPLITS]
     python3 tabarena_run.py list
+    python3 tabarena_run.py data
 
-quick: the first split of three small datasets (TabArena's quickstart).
-sample: the first split of fifteen datasets, five per problem type, small to
-mid size, for an impression within the hour on a laptop.
-lite: the first split of every dataset. Results land in OUTDIR/experiments,
-the leaderboard and figures in OUTDIR/eval.
-NAME,...: the first split of the datasets named (case ignored), run afresh
-even where OUTDIR holds a result, so a changed library is what is measured.
-PART/PARTS: one of several shares of lite, e.g., 2/6, dealt by the run times
-in tabarena_lite.csv so that the shares take about equally long. Nothing is
-compared: collect every OUTDIR/experiments in one place and use eval there.
-eval: runs nothing and compares the lite results found with the reference
-(tabarena_lite.csv) and TabArena's. OUTDIR/eval receives summary.md, and
-tabarena_lite.csv as the reference this run would make. Fails if a dataset is
-missing, but not for a worse result.
+SCOPE is one of lite, quick, sample, or NAME,NAME,... (by default quick, and
+lite for shares and eval):
+
+quick: three small datasets (TabArena's quickstart).
+sample: fifteen datasets, five per problem type, small to mid size, for an
+impression within the hour on a laptop.
+lite: every dataset. Results land in OUTDIR/experiments, the leaderboard and
+figures in OUTDIR/eval.
+NAME,...: the datasets named (case ignored), run afresh even where OUTDIR
+holds a result, so a changed library is what is measured.
+
+SPLITS: how many of a dataset's splits to run, the first one by default. A
+dataset has 9 or 30 (three folds, repeated), and a larger number means all of
+them. A single split of a small dataset says little: several give the gap to
+other methods with its standard error.
+PART/PARTS: one of several shares of the scope, e.g., 2/6, dealt by the run
+times in tabarena_lite.csv so that the shares take about equally long. Nothing
+is compared: collect every OUTDIR/experiments in one place and use eval there.
+eval: runs nothing and compares the results found with TabArena's. State the
+scope and splits of the shares. OUTDIR/eval receives summary.md. The first
+split of every dataset is also compared with the reference (tabarena_lite.csv),
+and OUTDIR/eval receives the reference this run would make. Fails if a result
+is missing, but not for a worse one.
 list: the datasets with their problem type, size and metric.
 data: downloads the datasets which OpenML's cache lacks, and nothing else.
 .github/workflows/tabarena.yml runs lite in shares every week, and states the
@@ -33,6 +43,7 @@ follow for five or more datasets, an Elo over fewer saying little.
 """
 
 import glob
+import math
 import os
 import re
 import subprocess
@@ -69,6 +80,7 @@ SAMPLE = QUICK + [
 ]
 
 BASELINES = ["RF", "XT", "XGB", "GBM", "CAT", "KNN", "LR"]
+RIVALS = ["CAT", "XGB"]
 REFERENCE = os.path.join(HERE, "tabarena_lite.csv")
 PREFIX = "[New] "
 
@@ -80,13 +92,14 @@ def datasets(context):
 
 def resolve(context, names):
     known = {d.lower(): d for d in context.task_metadata["dataset"]}
+    names = [name.strip() for name in names if name.strip()]
     unknown = [name for name in names if name.lower() not in known]
     if unknown:
         sys.exit(
             f"Unknown dataset(s): {', '.join(unknown)}; "
             "see: tabarena_run.py list"
         )
-    return [known[name.lower()] for name in names]
+    return list(dict.fromkeys(known[name.lower()] for name in names))
 
 
 def reference():
@@ -131,35 +144,86 @@ def fetch(context, passes=40, pause=60):
     sys.exit(f"OpenML did not deliver task(s) {', '.join(map(str, todo))}")
 
 
-def share(names, part, parts):
+def tasks(context, names, splits):
+    """The first splits of the datasets as (dataset, split, repeat, fold)."""
+    grid = context.task_metadata_collection.task_grid()
+    grid = grid[grid["dataset"].isin(names) & (grid["split"] < splits)]
+    cols = [grid[c] for c in ("dataset", "split", "repeat", "fold")]
+    return [(d, int(s), int(r), int(f)) for d, s, r, f in zip(*cols)]
+
+
+def share(todo, part, parts):
     """Longest first, each to the share with the least to do so far."""
     seconds = reference()[0]["seconds"]
     # a dataset the reference lacks counts as a typical one
-    cost = {n: seconds.get(n, seconds.median()) for n in names}
+    cost = {t: seconds.get(t[0], seconds.median()) for t in todo}
     load, mine = [0.0] * parts, []
-    for name in sorted(names, key=lambda n: (-cost[n], n)):
+    for task in sorted(todo, key=lambda t: (-cost[t], t)):
         least = load.index(min(load))
-        load[least] += cost[name]
+        load[least] += cost[task]
         if part - 1 == least:
-            mine.append(name)
+            mine.append(task)
     return mine
 
 
+def errors(res, name):
+    """Errors at default settings: a row per split LIBXS ran, by method."""
+    d = res[(res["dataset"] == name) & res["method"].str.endswith("(default)")]
+    d = d.pivot_table(index="fold", columns="method", values="metric_error")
+    new = [m for m in d.columns if m.startswith(PREFIX)]
+    if not new:
+        return None
+    d = d.rename(columns={new[0]: "LIBXS"}).dropna(subset=["LIBXS"])
+    return d.dropna(axis=1).rename(columns=lambda m: m.split(" (")[0])
+
+
 def table(res, names):
-    res = res[(res["fold"] == 0) & res["method"].str.endswith("(default)")]
+    """LIBXS and the baselines by dataset, averaged over the splits run."""
     rows = []
     for name in names:
-        d = res[res["dataset"] == name]
-        new = d[d["method"].str.startswith(PREFIX)]
-        if new.empty:
+        d = errors(res, name)
+        if d is None:
             continue
-        err = float(new["metric_error"].iloc[0])
-        row = {"dataset": name, "metric": d["metric"].iloc[0], "LIBXS": err}
-        for b in BASELINES:
-            v = d[d["method"] == f"{b} (default)"]["metric_error"]
-            row[b] = float(v.iloc[0]) if not v.empty else float("nan")
-        row["place"] = f"{int((d['metric_error'] < err).sum()) + 1}/{len(d)}"
-        row["train_s"] = float(new["time_train_s"].iloc[0])
+        mean = d.mean()
+        own = res[res["dataset"] == name]
+        own = own[own["method"].str.startswith(PREFIX)]
+        row = {"dataset": name, "metric": own["metric"].iloc[0]}
+        row["splits"] = len(d)
+        for method in ["LIBXS"] + BASELINES:
+            row[method] = mean.get(method, float("nan"))
+        row["place"] = f"{int((mean < mean['LIBXS']).sum()) + 1}/{len(mean)}"
+        row["train_s"] = float(own["time_train_s"].mean())
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def gaps(context, res, names):
+    """How far LIBXS is behind the RIVALS (negative: ahead) by dataset.
+
+    The splits share training rows, so their results are not independent, and
+    the usual standard error is too small. It is corrected by the ratio of test
+    to training rows (Nadeau and Bengio, 2003).
+    """
+    grid = context.task_metadata_collection.task_grid()
+    folds = grid.groupby("dataset")["fold"].nunique()
+    rows = []
+    for name in names:
+        d = errors(res, name)
+        if d is None:
+            continue
+        n, row = len(d), {"dataset": name, "splits": len(d)}
+        row["LIBXS"] = f"{d['LIBXS'].mean():.4g}"
+        for rival in RIVALS:
+            if rival not in d:
+                continue
+            mean, diff = d[rival].mean(), d["LIBXS"] - d[rival]
+            row[rival] = f"{mean:.4g}"
+            gap = f"{diff.mean() / mean:+.1%}" if 0 < mean else "n/a"
+            if 0 < mean and 1 < n:
+                var = diff.var() * (1 / n + 1 / (folds[name] - 1))
+                gap += f" +- {math.sqrt(var) / mean:.1%}"
+            row[f"to {rival}"] = gap
+            row[f"ahead of {rival}"] = f"{int((diff < 0).sum())}/{n}"
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -254,6 +318,47 @@ def summarize(leaderboard, res, names, outdir):
     return missing
 
 
+def summarize_splits(context, res, todo, outdir):
+    """Writes summary.md for chosen datasets or several splits."""
+    new = res[res["method"].str.startswith(PREFIX)]
+    found = set(zip(new["dataset"], new["fold"]))
+    missing = [
+        f"{d} (split {s})" for d, s, _, _ in todo if (d, s) not in found
+    ]
+    names = list(dict.fromkeys(t[0] for t in todo))
+    out = [f"### TabArena: libxs {revision()}, {len(names)} datasets", ""]
+    if missing:
+        out += [f"**Missing: {', '.join(missing)}.**", ""]
+    out += [
+        "Error at default settings, averaged over the splits (lower is "
+        "better), and how far LIBXS is behind (negative: ahead) with its "
+        "standard error. Less than two of those is no clear difference.",
+        "",
+        gaps(context, res, names).to_markdown(index=False),
+        "",
+    ]
+    with open(os.path.join(outdir, "summary.md"), "w") as f:
+        f.write("\n".join(out))
+    print("\n".join(out))
+    return missing
+
+
+def arguments(args):
+    """The share, scope, and number of splits from the command line."""
+    part, evaluate = None, False
+    if args and "eval" == args[0]:
+        evaluate, args = True, args[1:]
+    elif args and re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", args[0]):
+        part, args = tuple(map(int, args[0].split("/"))), args[1:]
+        if part[1] < part[0]:
+            sys.exit(f"Share {part[0]} of only {part[1]}")
+    scope = args[0] if args else ("lite" if part or evaluate else "quick")
+    splits = args[1] if len(args) > 1 else "1"
+    if len(args) > 2 or not re.fullmatch(r"[1-9][0-9]*", splits):
+        sys.exit(__doc__.strip())
+    return part, evaluate, scope, int(splits)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__.strip())
@@ -267,26 +372,21 @@ def main():
         fetch(context)
         return
     outdir = os.path.abspath(sys.argv[1])
-    scope = sys.argv[2] if len(sys.argv) > 2 else "quick"
-    names = list(context.task_metadata["dataset"])
-    part = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", scope)
-    run_kwargs = {}
-    if part:
-        part, parts = int(part[1]), int(part[2])
-        if parts < part:
-            sys.exit(f"Share {part} of only {parts}")
-        names = share(names, part, parts)
-        print(f"Share {part}/{parts}: {', '.join(names) or 'empty'}")
-        if not names:
-            return
-    elif "quick" == scope:
-        names = QUICK
-    elif "sample" == scope:
-        names = SAMPLE
-    elif scope not in ("lite", "eval"):
+    part, evaluate, scope, splits = arguments(sys.argv[2:])
+    names, run_kwargs = {"quick": QUICK, "sample": SAMPLE}.get(scope), {}
+    if "lite" == scope:
+        names = list(context.task_metadata["dataset"])
+    elif names is None:
         names = resolve(context, scope.split(","))
         run_kwargs["cache_mode"] = "ignore"
-    if "eval" == scope:
+    todo = tasks(context, names, splits)
+    if part:
+        todo = share(todo, *part)
+        listed = ", ".join(f"{d}:{s}" for d, s, _, _ in todo)
+        print(f"Share {part[0]}/{part[1]}: {listed or 'empty'}")
+        if not todo:
+            return
+    if evaluate:
         # registered as they are: running the jobs, even from results alone,
         # would download every dataset
         path = os.path.join(outdir, "experiments", "**", "results.pkl")
@@ -299,11 +399,19 @@ def main():
         experiments = TabArenaV0pt1ExperimentBundle(
             models=[(LibxsModel.config_generator(), 0)],
         ).build_experiments()
-        context.build_and_run_jobs(
+        jobs = context.build_jobs(
             experiments,
+            dataset_names=sorted({t[0] for t in todo}),
+            split_indices=sorted({f"r{r}f{f}" for _, _, r, f in todo}),
+        )
+        wanted = {(d, r, f) for d, _, r, f in todo}
+        context.run_jobs(
+            [
+                job
+                for job in jobs
+                if (job.task.dataset, job.task.repeat, job.task.fold) in wanted
+            ],
             expname=os.path.join(outdir, "experiments"),
-            subset="lite",
-            build_kwargs={"dataset_names": names},
             new_result_prefix=PREFIX,
             register=not part,
             debug_mode=True,
@@ -312,36 +420,39 @@ def main():
     if part:
         return
     evaldir = os.path.join(outdir, "eval")
-    if "eval" == scope:  # any output needs the packages for figures
+    few = len(names) < 5  # an Elo over few datasets says little
+    if evaluate or few or 1 < splits:
+        scored = {}
+        if few or 1 < splits:  # on what was asked for alone
+            scored["tasks"] = [(d, s) for d, s, _, _ in todo]
+        # any output needs the packages for figures
         leaderboard, res = context.compare(
-            output_dir=None, return_results=True, plot=False
+            output_dir=None, return_results=True, plot=False, **scored
         )
-        os.makedirs(evaldir, exist_ok=True)
-        leaderboard.to_csv(os.path.join(evaldir, "leaderboard.csv"))
-        res.to_csv(os.path.join(evaldir, "results.csv"), index=False)
-    elif 5 <= len(names):
+    else:
         leaderboard, res = context.compare(
             output_dir=evaldir, return_results=True
         )
-    else:  # scored on the datasets run alone: an Elo over few says little
-        leaderboard, res = context.compare(
-            output_dir=None,
-            return_results=True,
-            datasets=names,
-            folds=[0],
-            plot=False,
-        )
+    if evaluate:
+        os.makedirs(evaldir, exist_ok=True)
+        leaderboard.to_csv(os.path.join(evaldir, "leaderboard.csv"))
+        res.to_csv(os.path.join(evaldir, "results.csv"), index=False)
     rows = table(res, names)
     print(rows.to_string(index=False, float_format=lambda v: f"{v:.4g}"))
-    if 5 <= len(names):
+    if not few:
         website = context.leaderboard_to_website_format(
             leaderboard=leaderboard
         )
         print(website.to_markdown(index=False))
-    if "eval" == scope:
-        missing = summarize(leaderboard, res, names, evaldir)
+    if evaluate:
+        if "lite" == scope and 1 == splits:
+            missing = summarize(leaderboard, res, names, evaldir)
+        else:
+            missing = summarize_splits(context, res, todo, evaldir)
         if missing:
             sys.exit(f"Missing: {', '.join(missing)}")
+    elif 1 < splits:
+        print(gaps(context, res, names).to_string(index=False))
 
 
 if __name__ == "__main__":
