@@ -60,7 +60,9 @@ Controls input processing and prediction strategy:
   build by trial (each is built on part of the corpus and scored
   on a held-back part: a class output by the Brier score of its
   class distribution with two classes and by its log-loss with more,
-  a quantity by its error; see `set_loss`). Read the chosen mode from
+  a quantity by its error; see `set_loss`). For a table, another
+  mode than RF must beat RF by two standard errors of their
+  difference. Read the chosen mode from
   `libxs_predict_query_t::decompose`.
 - RAW (0): no decomposition, standard kNN (default).
 - SPREAD: sum/diff modes for anti-correlated pairs (2 series).

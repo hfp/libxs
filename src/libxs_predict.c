@@ -883,6 +883,9 @@ LIBXS_EXTERN_C struct libxs_predict_t {
   struct internal_libxs_predict_hknn_team_t* sync_hknn;
   /* A probe of the mode trial between the builder's making and unmaking of it. */
   libxs_predict_t* sync_probe;
+  /* The forest's error per held-back entry of the mode trial, NULL before it was scored. */
+  double* sync_forest;
+  int sync_forest_pool;
   /* The trees of the forest's probe between the builder's making and unmaking of them. */
   void* sync_rf;
 };

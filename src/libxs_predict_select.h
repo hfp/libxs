@@ -29,6 +29,13 @@
  * margin gives the slice something it can resolve. Shortlisting therefore
  * guards a risk that is only large where it does not matter, at the price of
  * excluding the mode that would have won.
+ *
+ * That holds between two modes of like strength. The forest with its boosted
+ * trees is the strongest on most tables, and there the slice errs one way: the
+ * trial left it on eleven of 50 tables, and none of them gained. A mode other
+ * than the forest is therefore charged LIBXS_PREDICT_TRIALZ standard errors of
+ * its difference from the forest, entry by entry, so that it wins by a margin
+ * the slice resolves or not at all. A series is scored without the charge.
  */
 
 #if !defined(LIBXS_PREDICT_NDECOMPOSE)
@@ -55,6 +62,10 @@
 #if !defined(LIBXS_PREDICT_TRIALCAP)
 # define LIBXS_PREDICT_TRIALCAP 8192
 #endif
+/** Standard errors a mode must beat the forest by in the trial of a table. */
+#if !defined(LIBXS_PREDICT_TRIALZ)
+# define LIBXS_PREDICT_TRIALZ 2.0
+#endif
 #if !defined(LIBXS_PREDICT_BRIERCAP)
 # define LIBXS_PREDICT_BRIERCAP 64
 #endif
@@ -65,13 +76,16 @@
 #endif
 
 
-/** Candidate by index, ordered so that a prefix is a sensible shortlist. */
+/**
+ * Candidate by index, ordered so that a prefix is a sensible shortlist. The
+ * forest is the first, since the others are measured against it.
+ */
 LIBXS_API_INLINE int internal_libxs_predict_decompose_cand(int i)
 {
   int result;
   switch (i) {
-    case 0: result = LIBXS_PREDICT_RAW; break;
-    case 1: result = LIBXS_PREDICT_RF; break;
+    case 0: result = LIBXS_PREDICT_RF; break;
+    case 1: result = LIBXS_PREDICT_RAW; break;
     case 2: result = LIBXS_PREDICT_FISHER; break;
     case 3: result = LIBXS_PREDICT_HKNN; break;
     case 4: result = LIBXS_PREDICT_PCA; break;
@@ -348,6 +362,9 @@ LIBXS_API_INLINE libxs_predict_t* internal_libxs_predict_decompose_make(
  * order, so the tasks agree without a broadcast; a different team sums in a
  * different order, which can tip a near-tie, as in the mean/median trial.
  *
+ * The forest leaves its error per entry, and any mode scored after it is charged
+ * for the uncertainty of the difference (LIBXS_PREDICT_TRIALZ).
+ *
  * Returns a large value if the mode cannot be built, which is how a candidate
  * that fails on this corpus takes itself out of the running.
  */
@@ -362,7 +379,14 @@ LIBXS_API_INLINE double internal_libxs_predict_decompose_probe(
     libxs_predict_t* probe = internal_libxs_predict_decompose_make(model, mode,
       score, role);
     model->sync_partial = (double*)LIBXS_PREDICT_MALLOC(
-      (size_t)ntasks * sizeof(double), model->sync_partial_pool);
+      (size_t)ntasks * 3 * sizeof(double), model->sync_partial_pool);
+    if (LIBXS_PREDICT_RF == mode && NULL == model->sync_forest) {
+      model->sync_forest = (double*)LIBXS_PREDICT_MALLOC(
+        (size_t)model->nentries * sizeof(double), model->sync_forest_pool);
+      if (NULL != model->sync_forest) {
+        memset(model->sync_forest, 0, (size_t)model->nentries * sizeof(double));
+      }
+    }
     if (NULL == model->sync_partial || NULL == probe || 0 >= probe->nentries) {
       libxs_predict_destroy(probe);
       probe = NULL;
@@ -384,10 +408,11 @@ LIBXS_API_INLINE double internal_libxs_predict_decompose_probe(
       /* a class output's distribution: values, then masses */
       double* dist = (double*)LIBXS_PREDICT_MALLOC(
         (size_t)2 * LIBXS_PREDICT_BRIERCAP * sizeof(double), dist_pool);
-      double err = (NULL != pred) ? 0.0 : 1e30;
+      double err = (NULL != pred) ? 0.0 : 1e30, diff = 0, square = 0;
       for (i = 0; i < model->nentries; ++i) {
         if (1 == role[i]) {
           if (NULL != pred && tid == nval % ntasks) {
+            const double before = err;
             libxs_predict_eval(NULL, probe, model->entries[i].inputs, pred,
               NULL, 1);
             for (j = 0; j < n; ++j) {
@@ -427,22 +452,41 @@ LIBXS_API_INLINE double internal_libxs_predict_decompose_probe(
                 err += internal_libxs_predict_loss(model, (pred[j] - actual) / mad[j]);
               }
             }
+            if (NULL == model->sync_forest) diff = 0;
+            else if (LIBXS_PREDICT_RF == mode) model->sync_forest[nval] = err - before;
+            else {
+              const double d = err - before - model->sync_forest[nval];
+              diff += d;
+              square += d * d;
+            }
           }
           ++nval;
         }
       }
       LIBXS_PREDICT_FREE(dist, dist_pool);
       LIBXS_PREDICT_FREE(pred, pred_pool);
-      model->sync_partial[tid] = err;
+      model->sync_partial[tid * 3 + 0] = err;
+      model->sync_partial[tid * 3 + 1] = diff;
+      model->sync_partial[tid * 3 + 2] = square;
     }
     libxs_barrier_wait(barrier);
     if (0 != built && 0 < nval) {
-      double err = 0;
-      for (i = 0; i < ntasks; ++i) err += model->sync_partial[i];
+      double err = 0, diff = 0, square = 0;
+      for (i = 0; i < ntasks; ++i) {
+        err += model->sync_partial[i * 3 + 0];
+        diff += model->sync_partial[i * 3 + 1];
+        square += model->sync_partial[i * 3 + 2];
+      }
+      square -= diff * diff / nval; /* nval times the variance of a difference */
+      if (0 < square) err += LIBXS_PREDICT_TRIALZ * sqrt(square);
       result = err / ((double)nval * n);
     }
     libxs_barrier_wait(barrier); /* every task has read the partials */
     if (0 == tid) {
+      if (LIBXS_PREDICT_RF == mode && 0 == built) { /* nothing to measure others against */
+        LIBXS_PREDICT_FREE(model->sync_forest, model->sync_forest_pool);
+        model->sync_forest = NULL;
+      }
       libxs_predict_destroy(probe);
       model->sync_probe = NULL;
     }
@@ -538,6 +582,12 @@ LIBXS_API_INLINE void internal_libxs_predict_decompose_score(
             : 1e30;
           if (0 == tid) total[c] += s;
         }
+        libxs_barrier_wait(barrier); /* the forest's errors are this fold's */
+        if (0 == tid) {
+          LIBXS_PREDICT_FREE(model->sync_forest, model->sync_forest_pool);
+          model->sync_forest = NULL;
+        }
+        libxs_barrier_wait(barrier);
       }
     }
     /* the verdict is read before a later stage zeroes it again */
