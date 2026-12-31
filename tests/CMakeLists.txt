@@ -37,6 +37,7 @@ set(
   predict_pair
   predict_persist
   predict_prob
+  predict_rank
   predict_reach
   predict_serial
   predict_series

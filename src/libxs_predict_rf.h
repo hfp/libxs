@@ -57,6 +57,10 @@
 #if !defined(LIBXS_PREDICT_RF_HISTMAX)
 #  define LIBXS_PREDICT_RF_HISTMAX 65536
 #endif
+/** Values (rows times inputs) up to which a forest is grown over ranks. */
+#if !defined(LIBXS_PREDICT_RF_RANKMAX)
+#  define LIBXS_PREDICT_RF_RANKMAX (((size_t)1) << 27)
+#endif
 /**
  * Step of a correction to the leaves of a forest that answers alone (for boosted
  * trees, libxs_predict_gbt.h). There regression uses it by default. A folded
@@ -315,8 +319,8 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_sort(
           if (nleft >= min_leaf && nright >= min_leaf) {
             const double sum_r = sum_t - sum_l;
             const double sqr_r = sqr_t - sqr_l;
-            const double sse = (sqr_l - sum_l * sum_l / nleft)
-              + (sqr_r - sum_r * sum_r / nright);
+            const double sse = LIBXS_MAX(0.0, (sqr_l - sum_l * sum_l / nleft)
+              + (sqr_r - sum_r * sum_r / nright));
             if (0 > best_score || sse < best_score) {
               best_score = sse;
               node->feature = f;
@@ -330,7 +334,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_sort(
             const int nl = nleft + nmiss, nr = nright - nmiss;
             const double sl = sum_l + sum_m, ql = sqr_l + sqr_m;
             const double sr = sum_t - sl, qr = sqr_t - ql;
-            const double sse = (ql - sl * sl / nl) + (qr - sr * sr / nr);
+            const double sse = LIBXS_MAX(0.0, (ql - sl * sl / nl) + (qr - sr * sr / nr));
             if (0 > best_score || sse < best_score) {
               best_score = sse;
               node->feature = f;
@@ -547,7 +551,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
             { const double nr = tot_n - nl;
               if (nl >= min_leaf && nr >= min_leaf) {
                 const double sr = tot_s - sl, qr = tot_q - ql;
-                const double sse = (ql - sl * sl / nl) + (qr - sr * sr / nr);
+                const double sse = LIBXS_MAX(0.0, (ql - sl * sl / nl) + (qr - sr * sr / nr));
                 if (0 > best_score || sse < best_score) {
                   best_score = sse;
                   node->feature = fsel[base + j];
@@ -563,7 +567,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_hist(
               if (nl2 >= min_leaf && nr2 >= min_leaf && 0 < nr2) {
                 const double sl2 = sl + hm[1], ql2 = ql + hm[2];
                 const double sr = tot_s - sl2, qr = tot_q - ql2;
-                const double sse = (ql2 - sl2 * sl2 / nl2) + (qr - sr * sr / nr2);
+                const double sse = LIBXS_MAX(0.0, (ql2 - sl2 * sl2 / nl2) + (qr - sr * sr / nr2));
                 if (0 > best_score || sse < best_score) {
                   best_score = sse;
                   node->feature = fsel[base + j];
@@ -712,7 +716,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_random(
         }
       }
       if (nl >= min_leaf && nr >= min_leaf) {
-        const double sse = (ql - sl * sl / nl) + (qr - sr * sr / nr);
+        const double sse = LIBXS_MAX(0.0, (ql - sl * sl / nl) + (qr - sr * sr / nr));
         if (0 > best || sse < best) {
           best = sse;
           node->feature = f;
@@ -723,13 +727,435 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_random(
       /* the absent values on the left of the same point instead */
       if (0 < nm && nl + nm >= min_leaf && nr - nm >= min_leaf && 0 < nr - nm) {
         const double sl2 = sl + sm, ql2 = ql + qm, sr2 = sr - sm, qr2 = qr - qm;
-        const double sse = (ql2 - sl2 * sl2 / (nl + nm))
-          + (qr2 - sr2 * sr2 / (nr - nm));
+        const double sse = LIBXS_MAX(0.0, (ql2 - sl2 * sl2 / (nl + nm))
+          + (qr2 - sr2 * sr2 / (nr - nm)));
         if (0 > best || sse < best) {
           best = sse;
           node->feature = f;
           node->miss_left = 1;
           node->threshold = t;
+        }
+      }
+    }
+  }
+  return (0 <= node->feature) ? 1 : 0;
+}
+
+
+/**
+ * Orders `n` keys whose upper half is a rank below `nrank`: insertion for a few,
+ * otherwise counting passes over the ranks' bits only. `tmp` holds n keys, and
+ * the result is in the array returned. Equal ranks keep their order.
+ */
+LIBXS_API_INLINE unsigned long long* internal_libxs_predict_rf_rank_sort(
+  unsigned long long* key, unsigned long long* tmp, int n, int nrank)
+{
+  unsigned long long* result = key;
+  int i, j;
+  if (24 >= n) {
+    for (i = 1; i < n; ++i) {
+      const unsigned long long k = key[i];
+      for (j = i; 0 < j && k < key[j - 1]; --j) key[j] = key[j - 1];
+      key[j] = k;
+    }
+  }
+  else {
+    int nbits = 1, width = 4, shift = 0;
+    while (nbits < 31 && (1 << nbits) < nrank) ++nbits;
+    while (width < 10 && (2 << width) <= n) ++width;
+    width = (nbits + (nbits + width - 1) / width - 1) / ((nbits + width - 1) / width);
+    for (; shift < nbits; shift += width) {
+      const int nb = 1 << width, mask = nb - 1, at = 32 + shift;
+      int count[1024], sum = 0;
+      memset(count, 0, (size_t)nb * sizeof(int));
+      for (i = 0; i < n; ++i) ++count[(int)(result[i] >> at) & mask];
+      for (j = 0; j < nb; ++j) { const int c = count[j]; count[j] = sum; sum += c; }
+      for (i = 0; i < n; ++i) tmp[count[(int)(result[i] >> at) & mask]++] = result[i];
+      { unsigned long long* const t = tmp; tmp = result; result = t; }
+    }
+  }
+  return result;
+}
+
+
+/** Weighted impurity of a cut, `move` being the classes that change the side. */
+LIBXS_API_INLINE double internal_libxs_predict_rf_gini(
+  const int* left, const int* right, const int* move, int ncls, int nl, int nr)
+{
+  double gini_l = 1.0, gini_r = 1.0;
+  int k;
+  for (k = 0; k < ncls; ++k) {
+    const int m = (NULL != move) ? move[k] : 0;
+    const int cl = left[k] + m, cr = right[k] - m;
+    if (cl > 0) { const double p = (double)cl / nl; gini_l -= p * p; }
+    if (cr > 0) { const double p = (double)cr / nr; gini_r -= p * p; }
+  }
+  return ((double)nl * gini_l + (double)nr * gini_r) / (nl + nr);
+}
+
+
+/**
+ * internal_libxs_predict_rf_split_sort over the ranks: the same candidates and
+ * the same scores, but a node orders small integers instead of the values. Where
+ * an input has no more distinct values than the node has room for, its rows are
+ * summed by rank and nothing is ordered at all. `scratch` holds three values per
+ * row of the node.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_rf_split_rank(
+  const internal_libxs_predict_rf_grow_t* g, const int* subset, int nsub,
+  internal_libxs_predict_rf_build_node_t* node, size_t seed, double* scratch)
+{
+  const int ncls = (0 < g->nclass && 128 >= g->nclass) ? g->nclass : 128;
+  const int regress = g->regress, min_leaf = g->leaf_floor;
+  double* const dev = scratch;
+  int* const lab = (int*)scratch;
+  double best_score = -1.0, mu = 0;
+  int best_a = 0, best_b = 0, trial, i;
+  node->feature = -1;
+  node->miss_left = 0;
+  node->label = -1;
+  if (0 != regress) {
+    for (i = 0; i < nsub; ++i) mu += g->rank_out[subset[i]];
+    if (0 < nsub) mu /= nsub;
+    for (i = 0; i < nsub; ++i) dev[i] = g->rank_out[subset[i]] - mu;
+  }
+  else {
+    for (i = 0; i < nsub; ++i) {
+      const int c = (int)g->rank_out[subset[i]];
+      lab[i] = (c < ncls) ? c : (ncls - 1);
+    }
+  }
+  for (trial = 0; trial < g->nfeatsub; ++trial) {
+    const int f = internal_libxs_predict_rf_feat(trial, g->nfeat, seed);
+    const int* const rank = g->rank + (size_t)f * g->nrows;
+    const int nrank = g->nrank[f], nall = nrank + 1; /* and the absent values */
+    const int wide = (0 != regress) ? (3 * (size_t)nall <= 2 * (size_t)nsub)
+      : ((size_t)nall * ncls <= 4 * (size_t)nsub);
+    int nleft = 0, nmiss = 0, prev = -1;
+    double sum_l = 0, sum_t = 0, sqr_t = 0, sum_m = 0;
+    double* const acc = scratch + nsub; /* count, sum, and sum of squares by rank */
+    int* const cnt = (int*)acc; /* classes by rank */
+    const unsigned long long* order = NULL;
+    int left[128], right[128], miss[128], n = 0, k;
+    if (0 == regress) {
+      memset(left, 0, (size_t)ncls * sizeof(int));
+      memset(right, 0, (size_t)ncls * sizeof(int));
+      memset(miss, 0, (size_t)ncls * sizeof(int));
+    }
+    if (0 != wide) {
+      n = nall;
+      if (0 != regress) {
+        memset(acc, 0, (size_t)nall * 3 * sizeof(double));
+        for (i = 0; i < nsub; ++i) {
+          double* const a = acc + (size_t)rank[subset[i]] * 3;
+          a[0] += 1.0; a[1] += dev[i]; a[2] += dev[i] * dev[i];
+        }
+        for (i = 0; i < nall; ++i) { sum_t += acc[i * 3 + 1]; sqr_t += acc[i * 3 + 2]; }
+        nmiss = (int)acc[(size_t)nrank * 3];
+        sum_m = acc[(size_t)nrank * 3 + 1];
+      }
+      else {
+        memset(cnt, 0, (size_t)nall * ncls * sizeof(int));
+        for (i = 0; i < nsub; ++i) {
+          ++cnt[(size_t)rank[subset[i]] * ncls + lab[i]]; ++right[lab[i]];
+        }
+        for (k = 0; k < ncls; ++k) {
+          miss[k] = cnt[(size_t)nrank * ncls + k]; nmiss += miss[k];
+        }
+      }
+    }
+    else {
+      unsigned long long* const key = (unsigned long long*)acc;
+      int same = 1;
+      n = nsub;
+      for (i = 0; i < nsub; ++i) {
+        const int r = rank[subset[i]];
+        key[i] = ((unsigned long long)r << 32) | (unsigned int)i;
+        same &= (r == (int)(key[0] >> 32));
+      }
+      if (0 != same) continue;
+      order = internal_libxs_predict_rf_rank_sort(key, key + nsub, nsub, nall);
+      for (i = 0; i < nsub; ++i) {
+        const int at = (int)(order[i] & 0xFFFFFFFFU), r = (int)(order[i] >> 32);
+        if (0 != regress) {
+          const double d = dev[at];
+          sum_t += d; sqr_t += d * d;
+          if (nrank <= r) { sum_m += d; ++nmiss; }
+        }
+        else {
+          ++right[lab[at]];
+          if (nrank <= r) { ++miss[lab[at]]; ++nmiss; }
+        }
+      }
+    }
+    for (i = 0; i < n; ++i) {
+      int r = i, c = 0;
+      if (NULL != order) r = (int)(order[i] >> 32);
+      else if (0 != regress) c = (int)acc[(size_t)i * 3];
+      else for (k = 0; k < ncls; ++k) c += cnt[(size_t)i * ncls + k];
+      if (NULL == order && 0 == c) continue;
+      if (0 <= prev && r != prev) { /* a cut between the ranks prev and r */
+        const int nright = nsub - nleft;
+        int side;
+        for (side = 0; side < 2; ++side) { /* absent values right, then left */
+          const int nl = nleft + ((0 != side) ? nmiss : 0);
+          const int nr = nright - ((0 != side) ? nmiss : 0);
+          if (0 != side && (0 == nmiss || nrank <= r)) break;
+          if (nl >= min_leaf && nr >= min_leaf) {
+            double score;
+            if (0 != regress) {
+              const double sl = (0 != side) ? (sum_l + sum_m) : sum_l;
+              const double sr = sum_t - sl;
+              score = LIBXS_MAX(sqr_t - sl * sl / nl - sr * sr / nr, 0.0);
+            }
+            else {
+              score = internal_libxs_predict_rf_gini(left, right,
+                (0 != side) ? miss : NULL, ncls, nl, nr);
+            }
+            if (0 > best_score || score < best_score) {
+              best_score = score;
+              node->feature = f;
+              node->miss_left = side;
+              best_a = prev; best_b = r;
+            }
+          }
+        }
+      }
+      prev = r;
+      if (NULL != order) {
+        const int at = (int)(order[i] & 0xFFFFFFFFU);
+        if (0 != regress) sum_l += dev[at];
+        else { ++left[lab[at]]; --right[lab[at]]; }
+        ++nleft;
+      }
+      else {
+        if (0 != regress) sum_l += acc[(size_t)i * 3 + 1];
+        else for (k = 0; k < ncls; ++k) {
+          left[k] += cnt[(size_t)i * ncls + k]; right[k] -= cnt[(size_t)i * ncls + k];
+        }
+        nleft += c;
+      }
+    }
+  }
+  if (0 <= node->feature) {
+    const double* const val = g->rank_val + (size_t)node->feature * g->nrows;
+    const int nrank = g->nrank[node->feature];
+    node->threshold = 0.5 * (val[best_a] + ((best_b < nrank) ? val[best_b] : HUGE_VAL));
+  }
+  return (0 <= node->feature) ? 1 : 0;
+}
+
+
+/** Space for the ranks (internal_libxs_predict_rf_ranks), if the table is not too large. */
+LIBXS_API_INLINE void internal_libxs_predict_rf_ranks_alloc(libxs_predict_t* model)
+{
+  internal_libxs_predict_rf_t* const rf = model->rf;
+  const size_t p = (size_t)model->nentries, m = (size_t)model->ninputs;
+  int f, any = 0;
+  if (NULL != rf && 0 < p && 0 < m && LIBXS_PREDICT_RF_RANKMAX / p >= m) {
+    rf->rank = (int*)LIBXS_PREDICT_MALLOC(p * m * sizeof(int), rf->rank_pool);
+    rf->nrank = (int*)LIBXS_PREDICT_MALLOC(m * sizeof(int), rf->nrank_pool);
+    rf->rank_val = (double*)LIBXS_PREDICT_MALLOC(p * m * sizeof(double), rf->rank_val_pool);
+    rf->rank_out = (double*)LIBXS_PREDICT_MALLOC(
+      p * (size_t)model->noutputs * sizeof(double), rf->rank_out_pool);
+    for (f = 0; f < model->noutputs; ++f) any |= rf->regress[f];
+    if (0 != any) { /* only a quantity splits at random points */
+      rf->rank_row = (int*)LIBXS_PREDICT_MALLOC(p * m * sizeof(int), rf->rank_row_pool);
+    }
+    if (NULL == rf->rank || NULL == rf->nrank || NULL == rf->rank_val
+      || NULL == rf->rank_out || (0 != any && NULL == rf->rank_row))
+    {
+      internal_libxs_predict_rf_ranks_free(model->rf);
+    }
+  }
+}
+
+
+/** Ranks the inputs, one column per unit of work, and lays out the outputs. */
+LIBXS_API_INLINE void internal_libxs_predict_rf_ranks(
+  libxs_predict_t* model, int tid, int ntasks)
+{
+  const internal_libxs_predict_rf_t* const rf = model->rf;
+  const int p = model->nentries, m = model->ninputs, no = model->noutputs;
+  if (NULL != rf && NULL != rf->rank) {
+    int key_pool = 0, ord_pool = 0, f, i;
+    double* const key = (double*)LIBXS_PREDICT_MALLOC((size_t)p * sizeof(double), key_pool);
+    int* const ord = (int*)LIBXS_PREDICT_MALLOC((size_t)p * sizeof(int), ord_pool);
+    for (f = tid; f < m; f += ntasks) {
+      int* const rank = rf->rank + (size_t)f * p;
+      double* const val = rf->rank_val + (size_t)f * p;
+      int nrank = 0;
+      if (NULL != key && NULL != ord) {
+        int n = 0;
+        for (i = 0; i < p; ++i) {
+          const double v = model->entries[i].inputs[f];
+          key[i] = v;
+          if (0 != LIBXS_NOTNAN(v)) {
+            if (HUGE_VAL <= v || -HUGE_VAL >= v) nrank = -1;
+            ord[n++] = i;
+          }
+        }
+        if (0 <= nrank) {
+          libxs_sort(ord, n, sizeof(*ord), libxs_cmp_f64_idx, key);
+          for (i = 0; i < n; ++i) {
+            const double v = key[ord[i]];
+            if (0 == i || val[nrank - 1] < v) val[nrank++] = v;
+            rank[ord[i]] = nrank - 1;
+          }
+          for (i = 0; i < p; ++i) if (0 == LIBXS_NOTNAN(key[i])) rank[i] = nrank;
+        }
+      }
+      else nrank = -1;
+      rf->nrank[f] = nrank;
+    }
+    for (f = tid; f < no; f += ntasks) {
+      double* const out = rf->rank_out + (size_t)f * p;
+      for (i = 0; i < p; ++i) {
+        const double v = model->entries[i].outputs[f];
+        out[i] = (0 != rf->regress[f]) ? v
+          : (double)((LIBXS_ROUNDX(int, v) + rf->label_offset[f]) & 127);
+      }
+    }
+    LIBXS_PREDICT_FREE(ord, ord_pool);
+    LIBXS_PREDICT_FREE(key, key_pool);
+  }
+}
+
+
+/** Lays the ranks out by row, once every column is ranked. */
+LIBXS_API_INLINE void internal_libxs_predict_rf_ranks_row(
+  libxs_predict_t* model, int tid, int ntasks)
+{
+  const internal_libxs_predict_rf_t* const rf = model->rf;
+  if (NULL != rf && NULL != rf->rank_row) {
+    const int p = model->nentries, m = model->ninputs;
+    int begin, end, i, f;
+    internal_libxs_predict_split(p, tid, ntasks, &begin, &end);
+    for (; begin < end; begin += 64) {
+      const int stop = LIBXS_MIN(begin + 64, end);
+      for (f = 0; f < m; ++f) {
+        const int* const rank = rf->rank + (size_t)f * p;
+        for (i = begin; i < stop; ++i) rf->rank_row[(size_t)i * m + f] = rank[i];
+      }
+    }
+  }
+}
+
+
+/** An input that could not be ranked (infinite values) leaves the table without. */
+LIBXS_API_INLINE void internal_libxs_predict_rf_ranks_check(libxs_predict_t* model)
+{
+  const internal_libxs_predict_rf_t* const rf = model->rf;
+  if (NULL != rf && NULL != rf->rank) {
+    int f, ok = 1;
+    for (f = 0; f < model->ninputs; ++f) if (0 > rf->nrank[f]) ok = 0;
+    if (0 == ok) internal_libxs_predict_rf_ranks_free(model->rf);
+  }
+}
+
+
+/**
+ * internal_libxs_predict_rf_split_random over the ranks: every input is a
+ * candidate, hence the rows are passed one by one with all their inputs side by
+ * side. A cut's score follows from the sum and the count left of it. `scratch`
+ * holds three values per row, and five per input past these.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_rf_split_random_rank(
+  const internal_libxs_predict_rf_grow_t* g, const int* subset, int nsub,
+  internal_libxs_predict_rf_build_node_t* node, size_t seed, double* scratch)
+{
+  const int min_leaf = g->leaf_floor, m = g->nfeat;
+  double* const LIBXS_RESTRICT point = scratch + (size_t)nsub * 3;
+  double* const LIBXS_RESTRICT suml = point + m;
+  double* const LIBXS_RESTRICT summ = suml + m;
+  int* const LIBXS_RESTRICT lo = (int*)(summ + m);
+  int* const LIBXS_RESTRICT hi = lo + m; /* then the rank of the cut */
+  int* const LIBXS_RESTRICT cntl = hi + m;
+  int* const LIBXS_RESTRICT cntm = cntl + m;
+  const int* const LIBXS_RESTRICT nrank = g->nrank;
+  double best = -1.0, mu = 0, sum = 0, sqr = 0;
+  int trial, i, f;
+  node->feature = -1;
+  node->miss_left = 0;
+  node->label = -1;
+  for (i = 0; i < nsub; ++i) mu += g->rank_out[subset[i]];
+  if (0 < nsub) mu /= nsub;
+  for (f = 0; f < m; ++f) { lo[f] = nrank[f]; hi[f] = -1; }
+  if (0 == g->has_missing) {
+    for (i = 0; i < nsub; ++i) {
+      const int* const LIBXS_RESTRICT row = g->rank_row + (size_t)subset[i] * m;
+      LIBXS_PRAGMA_SIMD
+      for (f = 0; f < m; ++f) {
+        lo[f] = LIBXS_MIN(lo[f], row[f]); hi[f] = LIBXS_MAX(hi[f], row[f]);
+      }
+    }
+  }
+  else {
+    for (i = 0; i < nsub; ++i) { /* an absent value is past the last rank */
+      const int* const LIBXS_RESTRICT row = g->rank_row + (size_t)subset[i] * m;
+      LIBXS_PRAGMA_SIMD
+      for (f = 0; f < m; ++f) {
+        const int h = (row[f] < nrank[f]) ? row[f] : -1;
+        lo[f] = LIBXS_MIN(lo[f], row[f]); hi[f] = LIBXS_MAX(hi[f], h);
+      }
+    }
+  }
+  for (trial = 0; trial < g->nfeatsub; ++trial) {
+    f = internal_libxs_predict_rf_feat(trial, m, seed);
+    if (lo[f] < hi[f]) { /* a uniform point inside the node's range (splitmix64) */
+      const double* const val = g->rank_val + (size_t)f * g->nrows;
+      unsigned long long h = (unsigned long long)seed * 0x9E3779B97F4A7C15ULL
+        + (unsigned long long)(trial + 1) * 0xBF58476D1CE4E5B9ULL;
+      int at = lo[f], end = hi[f];
+      double t;
+      h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9ULL;
+      h = (h ^ (h >> 27)) * 0x94D049BB133111EBULL;
+      h ^= h >> 31;
+      t = val[at] + (double)(h >> 11) * (1.0 / 9007199254740992.0) * (val[end] - val[at]);
+      if (!(t < val[end])) t = val[at];
+      point[f] = t;
+      while (at + 1 < end) { /* the last rank whose value is not above t */
+        const int mid = at + (end - at) / 2;
+        if (val[mid] <= t) at = mid; else end = mid;
+      }
+      hi[f] = at;
+    }
+    else hi[f] = -1;
+  }
+  for (f = 0; f < m; ++f) { suml[f] = 0; summ[f] = 0; cntl[f] = 0; cntm[f] = 0; }
+  for (i = 0; i < nsub; ++i) {
+    const int* const LIBXS_RESTRICT row = g->rank_row + (size_t)subset[i] * m;
+    const double d = g->rank_out[subset[i]] - mu;
+    sum += d; sqr += d * d;
+    LIBXS_PRAGMA_SIMD
+    for (f = 0; f < m; ++f) {
+      suml[f] += (row[f] <= hi[f]) ? d : 0.0;
+      cntl[f] += (row[f] <= hi[f]) ? 1 : 0;
+    }
+    if (0 != g->has_missing) {
+      LIBXS_PRAGMA_SIMD
+      for (f = 0; f < m; ++f) {
+        summ[f] += (row[f] >= nrank[f]) ? d : 0.0;
+        cntm[f] += (row[f] >= nrank[f]) ? 1 : 0;
+      }
+    }
+  }
+  for (trial = 0; trial < g->nfeatsub; ++trial) {
+    f = internal_libxs_predict_rf_feat(trial, m, seed);
+    if (0 <= hi[f]) {
+      const int nm = cntm[f];
+      int side;
+      for (side = 0; side < ((0 < nm) ? 2 : 1); ++side) { /* absent values right, then left */
+        const int nl = cntl[f] + ((0 != side) ? nm : 0), nr = nsub - nl;
+        if (nl >= min_leaf && nr >= min_leaf && 0 < nr) {
+          const double sl = suml[f] + ((0 != side) ? summ[f] : 0.0), sr = sum - sl;
+          const double sse = LIBXS_MAX(sqr - sl * sl / nl - sr * sr / nr, 0.0);
+          if (0 > best || sse < best) {
+            best = sse;
+            node->feature = f;
+            node->miss_left = side;
+            node->threshold = point[f];
+          }
         }
       }
     }
@@ -747,6 +1173,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split_random(
  * corpus under BINROWS rows is never binned, so it is split exactly throughout.
  */
 LIBXS_API_INLINE int internal_libxs_predict_rf_split(
+  const internal_libxs_predict_rf_grow_t* g,
   const internal_libxs_predict_entry_t* entries,
   const unsigned char* bins, int stride, int label_at,
   const double* bin_edge, int nbins,
@@ -757,7 +1184,14 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_split(
 {
   int result;
   *bin_out = -1;
-  if (0 != regress && 0 != random) {
+  if (NULL != g->rank && NULL != values_scratch
+    && (NULL == bins || LIBXS_PREDICT_RF_BINMIN > nsub))
+  {
+    result = (0 != regress && 0 != random)
+      ? internal_libxs_predict_rf_split_random_rank(g, subset, nsub, node, seed, values_scratch)
+      : internal_libxs_predict_rf_split_rank(g, subset, nsub, node, seed, values_scratch);
+  }
+  else if (0 != regress && 0 != random) {
     result = internal_libxs_predict_rf_split_random(entries, subset, nsub,
       nfeat, nfeatsub, node, seed, output_idx, min_leaf);
   }
@@ -905,7 +1339,7 @@ LIBXS_API_INLINE int internal_libxs_predict_rf_build_part(
       ? (float)((best_count + 1.0) / (nc + ((0 < nclass) ? nclass : 1)))
       : 0.f;
     if (depth >= max_depth || nc <= min_leaf || 0 != pure
-      || 0 == internal_libxs_predict_rf_split(entries, bins, stride,
+      || 0 == internal_libxs_predict_rf_split(g, entries, bins, stride,
         label_at, bin_edge, nbins, subset + si, nc, nfeat, nfeatsub,
         &split, &split_bin,
         /* candidates differ by tree, for a best split as for a random one */
@@ -1310,7 +1744,7 @@ LIBXS_API_INLINE double internal_libxs_predict_rf_score(libxs_barrier_t* barrier
     int* bootstrap = (int*)LIBXS_PREDICT_MALLOC((size_t)ntrain * sizeof(int),
       boot_pool);
     double* values_scratch = (double*)LIBXS_PREDICT_MALLOC(
-      (size_t)ntrain * sizeof(double), values_pool);
+      ((size_t)ntrain * 3 + (size_t)m * 5) * sizeof(double), values_pool);
     int* index_scratch = (int*)LIBXS_PREDICT_MALLOC(
       (size_t)ntrain * sizeof(int), index_pool);
     const size_t boot_n = (size_t)ntrain * 2 + 1;
@@ -1332,7 +1766,14 @@ LIBXS_API_INLINE double internal_libxs_predict_rf_score(libxs_barrier_t* barrier
        * ranks depths against each other rather than reporting an error */
       { internal_libxs_predict_rf_grow_t g;
         g.entries = entries; g.bins = NULL; g.bin_edge = NULL; g.nbins = 0;
-        g.bin_stride = 0; g.label_at = -1;
+        g.bin_stride = 0; g.label_at = -1; g.rank = NULL;
+        if (NULL != model->rf && NULL != model->rf->rank) {
+          const internal_libxs_predict_rf_t* const rf = model->rf;
+          g.rank = rf->rank; g.nrank = rf->nrank; g.rank_row = rf->rank_row;
+          g.has_missing = model->has_missing; g.rank_val = rf->rank_val;
+          g.rank_out = rf->rank_out + (size_t)output_idx * model->nentries;
+          g.nrows = model->nentries;
+        }
         g.values_scratch = values_scratch; g.index_scratch = index_scratch;
         g.nfeat = m; g.random = (0 != regress) ? random : 0;
         g.nfeatsub = (0 != g.random) ? m : internal_libxs_predict_rf_nfeatsub(m, regress);
@@ -1530,6 +1971,7 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_bins_tasks(
 LIBXS_API_INLINE void internal_libxs_predict_rf_bins_free(libxs_predict_t* model)
 {
   if (NULL != model->rf) {
+    internal_libxs_predict_rf_ranks_free(model->rf);
     LIBXS_PREDICT_FREE(model->rf->bins, model->rf->bins_pool);
     LIBXS_PREDICT_FREE(model->rf->bin_edge, model->rf->edge_pool);
     model->rf->bins = NULL;
@@ -1888,6 +2330,11 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_grow_init(
   g->entries = model->entries;
   g->bins = rf->bins; g->bin_edge = rf->bin_edge; g->nbins = rf->nbins;
   g->bin_stride = rf->bin_stride;
+  g->rank_row = rf->rank_row; g->has_missing = model->has_missing;
+  g->rank = rf->rank; g->nrank = rf->nrank; g->rank_val = rf->rank_val;
+  g->rank_out = (NULL != rf->rank_out)
+    ? (rf->rank_out + (size_t)output * model->nentries) : NULL;
+  g->nrows = model->nentries;
   g->label_at = (NULL != rf->bins && 0 == rf->regress[output])
     ? (m + output) : -1;
   g->values_scratch = values_scratch; g->index_scratch = index_scratch;
@@ -1908,6 +2355,7 @@ LIBXS_API_INLINE size_t internal_libxs_predict_rf_values_count(
 {
   size_t result = (NULL != rf->bins)
     ? LIBXS_PREDICT_RF_BINMIN : (size_t)nrows;
+  if (NULL != rf->rank) result = result * 3 + (size_t)nfeat * 5;
   if (NULL != rf->bins) {
     const int ncls = (0 != rf->regress[output]) ? 1
       : ((0 < rf->nclass[output] && 128 >= rf->nclass[output])

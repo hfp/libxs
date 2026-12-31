@@ -470,6 +470,11 @@ typedef struct internal_libxs_predict_rf_grow_t {
   const internal_libxs_predict_entry_t* entries;
   const unsigned char* bins;
   const double* bin_edge;
+  /** The table's ranks (internal_libxs_predict_rf_ranks), or NULL to split over
+   *  the inputs themselves, and this output's values by row. */
+  const int *rank, *nrank, *rank_row;
+  const double *rank_val, *rank_out;
+  int nrows, has_missing;
   /** Bytes per row of the bins, and where in it this output's label sits, or
    *  negative where the label is read from the entry (a real-valued output). */
   int bin_stride, label_at;
@@ -577,6 +582,14 @@ typedef struct internal_libxs_predict_rf_t {
   int bin_stride;
   /* how calib_fold, bins and bin_edge were allocated, being build scratch */
   int fold_pool, bins_pool, edge_pool;
+  /**
+   * Per input a column of ranks among the input's distinct values, the count of
+   * these, and the values by rank; an absent value ranks past the last. Then a
+   * column of values per output. Build scratch as the bins are.
+   */
+  int *rank, *nrank, *rank_row; /* the last by row instead of by column */
+  double *rank_val, *rank_out;
+  int rank_pool, nrank_pool, rank_row_pool, rank_val_pool, rank_out_pool;
   /** Offset added to a rounded output to bring its labels to zero. Only a
    *  folded output has one, and only a folded output is in range for it. */
   int* label_offset;
@@ -1061,6 +1074,19 @@ LIBXS_API_INLINE void internal_libxs_predict_cluster_free(
 }
 
 
+/** Releases what trees are grown over (internal_libxs_predict_rf_ranks). */
+LIBXS_API_INLINE void internal_libxs_predict_rf_ranks_free(internal_libxs_predict_rf_t* rf)
+{
+  LIBXS_PREDICT_FREE(rf->rank, rf->rank_pool);
+  LIBXS_PREDICT_FREE(rf->nrank, rf->nrank_pool);
+  LIBXS_PREDICT_FREE(rf->rank_row, rf->rank_row_pool);
+  LIBXS_PREDICT_FREE(rf->rank_val, rf->rank_val_pool);
+  LIBXS_PREDICT_FREE(rf->rank_out, rf->rank_out_pool);
+  rf->rank = NULL; rf->nrank = NULL; rf->rank_row = NULL;
+  rf->rank_val = NULL; rf->rank_out = NULL;
+}
+
+
 /** Releases a forest and everything it holds; NULL is accepted. */
 LIBXS_API_INLINE void internal_libxs_predict_rf_free(internal_libxs_predict_rf_t* rf)
 {
@@ -1076,6 +1102,7 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_free(internal_libxs_predict_rf_t
     }
     LIBXS_PREDICT_FREE(rf->calib_fold, rf->fold_pool);
     /* normally released with the last tree; here for a build that gave up */
+    internal_libxs_predict_rf_ranks_free(rf);
     LIBXS_PREDICT_FREE(rf->bins, rf->bins_pool);
     LIBXS_PREDICT_FREE(rf->bin_edge, rf->edge_pool);
     free(rf->label_offset);
@@ -6530,7 +6557,16 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
   /* as above: the test reads model->rf, which the stage itself sets */
   result = libxs_barrier_bcast(barrier, tid, 0, result);
   if (0 != libxs_barrier_bcast(barrier, tid, 0, rf_new)) {
-    if (0 == tid) internal_libxs_predict_cat_swap(model, model->rf);
+    if (0 == tid) {
+      internal_libxs_predict_cat_swap(model, model->rf);
+      internal_libxs_predict_rf_ranks_alloc(model);
+    }
+    libxs_barrier_wait(barrier);
+    internal_libxs_predict_rf_ranks(model, tid, ntasks);
+    libxs_barrier_wait(barrier); /* every column is ranked before any is read */
+    if (0 == tid) internal_libxs_predict_rf_ranks_check(model);
+    libxs_barrier_wait(barrier);
+    internal_libxs_predict_rf_ranks_row(model, tid, ntasks);
     libxs_barrier_wait(barrier);
     internal_libxs_predict_rf_random_trial(barrier, model, tid, ntasks);
     libxs_barrier_wait(barrier);
