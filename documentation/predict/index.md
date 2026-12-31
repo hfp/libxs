@@ -220,7 +220,7 @@ so that split holds out the largest shapes. The others use `mix`.
 | Crystals, accuracy (all queries)    | **82.3%** | 78.3%     |
 | Crystals, precision at ~47% coverage| **96.8%** | 96.5%     |
 | Earthquakes, MAE                    | 0.237     | 0.237     |
-| ETTh1, MSE (same 154-hour windows)  | **0.081** | 0.208     |
+| ETTh1, MSE (same 231-hour windows)  | **0.075** | 0.210     |
 
 Reading a window relative to its last value  
 moves the result more than the model choice does.
@@ -233,13 +233,14 @@ a fraction of the coverage, and the ordering reverses wherever the coverage is
 useful (at ~70% coverage 93.8% against 90.2%). It overtakes only below ~35%
 coverage, reaching 100% at 1.8%. Earthquakes: 0.254 if the boosted objective is
 left unaligned to the MAE metric, which alone inverts the result. ETT: both read
-the window of 154 hours the sizer selects; ours reads it relative to its last
+the window of 231 hours the sizer selects; ours reads it relative to its last
 value, which the build chooses by trial, and draws the forecast toward that value
-as far as held-back data says. Its trials decide by squared error, the metric's
-own (0.085 by absolute error), as XGBoost's objective is squared error here and
-absolute error on earthquakes: each side keeps its defaults, with its objective
-matched to the metric, and nothing is tuned. Five windows instead of one
-(opt-in) reach 0.079.
+and toward a linear forecast from the same window, each as far as held-back data
+says (0.081 without the linear one). Its trials decide by squared error, the
+metric's own (0.082 by absolute error), as XGBoost's objective is squared error
+here and absolute error on earthquakes: each side keeps its defaults, with its
+objective matched to the metric, and nothing is tuned. Five windows instead of
+one (opt-in) reach 0.072.
 Persistence (repeat the last value) scores 0.117.
 
 ---
@@ -312,7 +313,7 @@ serves the whole grid.
 | EWMA (λ = 0.94)                | 6954     | 0.577     |
 | GARCH(1,1)                     | 6893     | 0.478     |
 | HAR                            | **6334** | **0.463** |
-| Ours (mean, no blend)          | 6915     | 0.545     |
+| Ours (mean)                    | 6438     | 0.465     |
 
 Prices do not beat "no change"; the size of the next moves can be forecast.  
 Absolute error asks for the median: a third of the mean of a squared return.
@@ -324,10 +325,14 @@ Note: squared daily log returns of AMD (percent squared), a window of 20 days,
 the variance over the next 5 scored by MSE and by QLIKE, the first
 80% for training. The library's trials judge by absolute error, which picks the
 median of the neighbors and the last value; the stock sample's `vol` mode asks
-for the mean (`set_central`) and no blend (`set_series_persist`). INTC is the
-counterexample: its test period is three times as volatile as its training
-period, which GARCH and HAR follow by construction and matching by absolute
-level does not (QLIKE 2.7 against 0.74).
+for the mean (`set_central`) and no blend with the last value
+(`set_series_persist`). It reads the returns as ratios to their mean over the 250
+days before, a level the baselines are not given, and a linear forecast has a
+share in the result, chosen on held-back data. On AMD, neither the lead of HAR
+over ours (p = 0.92 by QLIKE, 0.37 by MSE) nor that of ours over GARCH (0.51 and
+0.09) is significant (Diebold-Mariano). INTC's test period is three times as
+volatile as its training period: QLIKE 0.71 against 0.74 (GARCH, p = 0.31) and
+0.84 (HAR, p = 0.01).
 
 ---
 
@@ -335,9 +340,9 @@ level does not (QLIKE 2.7 against 0.74).
 
 | Domain         | Ours                       | Literature      | Confidence               |
 | -------------- | -------------------------: | --------------: | ------------------------ |
-| ETT\*\* (H=96) | MSE 0.081 (persist. 0.117) | 0.053–0.056     | 0 parameters, 1 CPU core |
-| Sunspots       | MAE 16.0 (20.4 at t+6)     | MAE 19.8–45.5   | 1.0 (dense cycles)       |
-| Discharge      | 0.12 err/σ                 | 0.10–0.47 err/σ | 1.0 (seasonal)           |
+| ETT\*\* (H=96) | MSE 0.075 (persist. 0.117) | 0.053–0.056     | 22k coefficients, CPU    |
+| Sunspots       | MAE 15.7 (19.8 at t+6)     | MAE 19.8–45.5   | 1.0 (dense cycles)       |
+| Discharge      | 0.11 err/σ                 | 0.10–0.47 err/σ | 1.0 (seasonal)           |
 | SOI\*          | MAE 0.77 mb (month avg. 0.82) | –            | 1.0 (no clear lead)      |
 | Earthquakes    | MAE 0.237 (0.244 flat kNN) | 0.184–0.283     | 0.955 (ambiguous)        |
 | Crystals       | 82.3% → 96.4% (conf ≥ 0.9) | ≈75–80%         | 52% gated coverage       |
