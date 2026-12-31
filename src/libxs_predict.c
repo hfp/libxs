@@ -5544,6 +5544,32 @@ LIBXS_API_INLINE int internal_libxs_predict_ts_persist_on(const libxs_predict_t*
 
 
 /**
+ * The blend of a series forecast that its held-back errors earn, as an index into
+ * err: the weight of the last value, and per share of the lines each such weight.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_ts_blend(
+  const libxs_predict_t* model, const double err[])
+{
+  const int ng = (0 != internal_libxs_predict_ts_persist_on(model))
+    ? LIBXS_PREDICT_PERSISTGRID : 1;
+  int g, result = 0;
+  for (g = 1; g < ng; ++g) if (err[g] < err[result]) result = g;
+  /* a gain the folds cannot tell from noise leaves the forecast as it is */
+  if (err[result] > (1.0 - LIBXS_PREDICT_PERSISTMARGIN) * err[0]) result = 0;
+  if (NULL != model->ts_line) { /* the lines have to gain on that, with any weight */
+    const double margin = (0 < model->nmember)
+      ? LIBXS_PREDICT_LINEMARGIN : LIBXS_PREDICT_PERSISTMARGIN;
+    int with = LIBXS_PREDICT_PERSISTGRID;
+    for (g = with + 1; g < INTERNAL_LIBXS_PREDICT_NBLEND; ++g) {
+      if (g % LIBXS_PREDICT_PERSISTGRID < ng && err[g] < err[with]) with = g;
+    }
+    if (err[with] < (1.0 - margin) * err[result]) result = with;
+  }
+  return result;
+}
+
+
+/**
  * How far to draw a series forecast toward the last value. The model as built
  * is scored on the held-back folds of the window trial, and with it each blend
  * of its forecast and the last value on a grid of weights; the least error over
@@ -5592,25 +5618,13 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_persist_trial(libxs_barrier_t* b
         model, w - cum, nfold, model->decompose, nout, err, cum, tid, ntasks);
     }
     if (0 == tid && 1e30 > score) {
-      const int ng = (0 != last) ? LIBXS_PREDICT_PERSISTGRID : 1;
-      int g, best = 0;
-      for (g = 1; g < ng; ++g) if (err[g] < err[best]) best = g;
-      /* a gain the folds cannot tell from noise leaves the forecast as it is */
-      if (err[best] > (1.0 - LIBXS_PREDICT_PERSISTMARGIN) * err[0]) best = 0;
-      if (NULL != model->ts_line) { /* the lines have to gain on that, with any weight */
-        const double margin = (0 < model->nmember)
-          ? LIBXS_PREDICT_LINEMARGIN : LIBXS_PREDICT_PERSISTMARGIN;
-        int with = LIBXS_PREDICT_PERSISTGRID;
-        for (g = with + 1; g < INTERNAL_LIBXS_PREDICT_NBLEND; ++g) {
-          if (g % LIBXS_PREDICT_PERSISTGRID < ng && err[g] < err[with]) with = g;
-        }
-        if (err[with] < (1.0 - margin) * err[best]) {
-          model->ts_line->share = (double)(with / LIBXS_PREDICT_PERSISTGRID)
-            / (LIBXS_PREDICT_LINEGRID - 1);
-          best = with % LIBXS_PREDICT_PERSISTGRID;
-        }
+      const int best = internal_libxs_predict_ts_blend(model, err);
+      if (LIBXS_PREDICT_PERSISTGRID <= best) {
+        model->ts_line->share = (double)(best / LIBXS_PREDICT_PERSISTGRID)
+          / (LIBXS_PREDICT_LINEGRID - 1);
       }
-      model->ts_persist = (double)best / (LIBXS_PREDICT_PERSISTGRID - 1);
+      model->ts_persist = (double)(best % LIBXS_PREDICT_PERSISTGRID)
+        / (LIBXS_PREDICT_PERSISTGRID - 1);
     }
   }
   if (0 == tid && NULL != model->ts_line) {

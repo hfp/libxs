@@ -62,8 +62,10 @@ Controls input processing and prediction strategy:
   class distribution with two classes and by its log-loss with more,
   a quantity by its error; see `set_loss`). For a table, another
   mode than RF must beat RF by two standard errors of their
-  difference. A series forecast of more than 12 steps is judged by
-  12 of them, spread evenly; the model then forecasts every step.
+  difference. Where the lines forecast a series alone, RAW is taken,
+  as the mode has no part in the answer (see `set_series_lines`). A
+  series forecast of more than 12 steps is judged by 12 of them,
+  spread evenly; the model then forecasts every step.
   Read the chosen mode from `libxs_predict_query_t::decompose`.
 - RAW (0): no decomposition, standard kNN (default).
 - SPREAD: sum/diff modes for anti-correlated pairs (2 series).
@@ -861,7 +863,7 @@ All are read at build and default to the behavior without them.
 | Variable                        | Effect                                                              |
 | ------------------------------- | ------------------------------------------------------------------- |
 | `LIBXS_PREDICT_WINDOW_FOLDS`    | Held-back splits scored per candidate window when `set_series` is given a negative window (default 3, at least 1). |
-| `LIBXS_PREDICT_DECOMPOSE_FOLDS` | Folds scored per candidate when the decomposition or the coordinate is chosen by trial (default 3 for a series, 1 otherwise; 0 or less keeps the default). |
+| `LIBXS_PREDICT_DECOMPOSE_FOLDS` | Folds scored per candidate when the decomposition or the coordinate is chosen by trial (default 3 for a series, 1 otherwise; 0 or less keeps the default). The lines of a series are fitted for three folds and take no share with another number. |
 | `LIBXS_PREDICT_REFINE`          | Overrides `libxs_predict_set_refine` (same values). |
 | `LIBXS_PREDICT_REACH`           | Overrides `libxs_predict_set_reach` at build (same values, `none` for `LIBXS_PREDICT_REACH_NONE`). |
 | `LIBXS_PREDICT_FOCUS`           | Overrides `libxs_predict_set_focus` at build (same values, `none` for `LIBXS_PREDICT_FOCUS_NONE`). |

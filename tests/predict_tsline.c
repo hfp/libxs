@@ -16,7 +16,7 @@
 #define NTRAIN 1200
 #define WINDOW 32
 #define HORIZON 4
-#define NCASE 5
+#define NCASE 6
 
 
 /* noise in [-1, 1), the same on every platform */
@@ -40,7 +40,7 @@ static double value(int t, int series, unsigned int* state)
 }
 
 
-/* 0: as is, 1: two series, 2: logarithm, 3: differenced, 4: an ensemble */
+/* 0: as is, 1: two series, 2: logarithm, 3: differenced, 4: an ensemble, 5: any mode */
 static libxs_predict_t* build(const double series[], int kind, int ntasks, int lines)
 {
   const int s = (1 == kind) ? 2 : 1;
@@ -49,7 +49,8 @@ static libxs_predict_t* build(const double series[], int kind, int ntasks, int l
   if (EXIT_SUCCESS == ok) {
     libxs_predict_set_mode(result, LIBXS_PREDICT_TEMPORAL);
     libxs_predict_set_series(result, s, WINDOW);
-    libxs_predict_set_decompose(result, LIBXS_PREDICT_RAW);
+    libxs_predict_set_decompose(result, (5 == kind)
+      ? LIBXS_PREDICT_AUTO_DECOMPOSE : LIBXS_PREDICT_RAW);
     libxs_predict_set_diff(result, (3 == kind) ? 1 : -1);
     if (2 == kind) libxs_predict_set_transform(result, -1, LIBXS_PREDICT_LOG);
     if (4 == kind) libxs_predict_set_series_ensemble(result, 3);
@@ -134,11 +135,12 @@ static double error(const libxs_predict_t* model, const libxs_predict_t* loaded,
  * What follows a window is linear in it, and a model that recalls the past alone
  * misses it by more than the limits. The lines read more than one series, the
  * transform and the series as given where the model differences it, a loaded model
- * has them, and a team builds them as well.
+ * has them, and a team builds them as well. Without noise they forecast alone, and
+ * the mode chosen by trial is then not the forest, which would be grown for nothing.
  */
 int main(void)
 {
-  static const double limit[NCASE] = { 1.5, 0.6, 1.5, 1.6, 1.7 };
+  static const double limit[NCASE] = { 1.5, 0.6, 1.5, 1.6, 1.7, 5E-4 };
   double* const series = (double*)malloc(2 * NSTEP * sizeof(double));
   int result = (NULL != series) ? EXIT_SUCCESS : EXIT_FAILURE;
   unsigned int state = 1;
@@ -149,10 +151,17 @@ int main(void)
   }
   for (kind = 0; kind < NCASE && EXIT_SUCCESS == result; ++kind) {
     for (ntasks = 1; ntasks <= 3 && EXIT_SUCCESS == result; ntasks += 2) {
-      libxs_predict_t* const model = build(series, kind, ntasks, 1);
+      const double* const from = series + ((5 == kind) ? 1 : 0);
+      libxs_predict_t* const model = build(from, kind, ntasks, 1);
       libxs_predict_t* const loaded = (NULL != model) ? reload(model) : NULL;
       if (NULL != loaded) {
-        const double err = error(model, loaded, series, (1 == kind) ? 2 : 1);
+        const double err = error(model, loaded, from, (1 == kind) ? 2 : 1);
+        libxs_predict_query_t q;
+        libxs_predict_query(model, &q);
+        if (LIBXS_PREDICT_RAW != q.decompose) {
+          fprintf(stderr, "case %d, %d tasks: mode %d\n", kind, ntasks, q.decompose);
+          result = EXIT_FAILURE;
+        }
         if (0 > err || limit[kind] < err) {
           fprintf(stderr, "case %d, %d tasks: error %f\n", kind, ntasks, err);
           result = EXIT_FAILURE;

@@ -616,6 +616,11 @@ LIBXS_API_INLINE void internal_libxs_predict_decompose_score(
  * The candidate with the lowest total, or -1 where nothing was scoreable (see
  * internal_libxs_predict_cand_apply). Taken in candidate order by one task, so
  * the answer does not depend on how the scoring was distributed.
+ *
+ * Where the lines are to forecast alone (see internal_libxs_predict_ts_blend), the
+ * mode has no part in the answer and the plain one is taken: a forest would be
+ * grown for every step to no effect. Ranking the modes by the blend each ends up
+ * in was measured as well, and gained nothing on held-out data.
  */
 LIBXS_API_INLINE int internal_libxs_predict_decompose_reduce(
   const libxs_predict_t* model, const double total[])
@@ -628,7 +633,18 @@ LIBXS_API_INLINE int internal_libxs_predict_decompose_reduce(
       result = c;
     }
   }
-  LIBXS_UNUSED(model);
+  if (0 <= result && NULL != model->ts_cand_persist) {
+    const int blend = internal_libxs_predict_ts_blend(model,
+      model->ts_cand_persist + (size_t)result * INTERNAL_LIBXS_PREDICT_NBLEND);
+    if (LIBXS_PREDICT_LINEGRID - 1 == blend / LIBXS_PREDICT_PERSISTGRID) {
+      for (c = 0; c < LIBXS_PREDICT_NCAND; ++c) {
+        if (LIBXS_PREDICT_RAW == internal_libxs_predict_cand_mode(c) && 1e30 > total[c]) {
+          result = c;
+          break;
+        }
+      }
+    }
+  }
   return result;
 }
 

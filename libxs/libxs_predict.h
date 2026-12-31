@@ -715,6 +715,8 @@ LIBXS_API void libxs_predict_set_target(libxs_predict_t* model, int target);
  * Scoring costs one build per candidate (per fold on a timeseries), so this is
  * requested rather than the default. Modes that cannot apply are skipped:
  * SPREAD needs at least two series, and PCA and HKNN cannot take absent inputs.
+ * Where the lines (libxs_predict_set_series_lines) forecast a series alone, RAW is
+ * taken, as the mode has no part in the answer.
  * A series forecast of more than 12 steps is judged by 12 of them, spread evenly,
  * as a forest grows its trees per step; the model built then forecasts every step.
  * A window requested as LIBXS_PREDICT_AUTO_WINDOW is resolved first, under the
