@@ -123,7 +123,7 @@ int main(int argc, char* argv[])
         libxs_predict_push(NULL, model, inputs, outputs);
       }
 #endif
-      if (EXIT_SUCCESS == libxs_predict_build(model, 0, 2, quality)) {
+      if (EXIT_SUCCESS == predict_build(model, 0, 2, quality)) {
         libxs_predict_query_t qi;
         LIBXS_MEMZERO(&qi);
         libxs_predict_query(model, &qi);

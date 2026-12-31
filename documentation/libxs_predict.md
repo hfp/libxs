@@ -62,8 +62,9 @@ Controls input processing and prediction strategy:
   class distribution with two classes and by its log-loss with more,
   a quantity by its error; see `set_loss`). For a table, another
   mode than RF must beat RF by two standard errors of their
-  difference. Read the chosen mode from
-  `libxs_predict_query_t::decompose`.
+  difference. A series forecast of more than 12 steps is judged by
+  12 of them, spread evenly; the model then forecasts every step.
+  Read the chosen mode from `libxs_predict_query_t::decompose`.
 - RAW (0): no decomposition, standard kNN (default).
 - SPREAD: sum/diff modes for anti-correlated pairs (2 series).
   Forward: sum = (A+B)/2, diff = (A-B)/2.

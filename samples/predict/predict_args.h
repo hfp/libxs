@@ -23,6 +23,9 @@
  */
 
 #include <libxs/libxs_predict.h>
+#if defined(_OPENMP)
+# include <omp.h>
+#endif
 
 
 /** Non-zero if the whole token is a number, and therefore a positional. */
@@ -106,6 +109,24 @@ LIBXS_INLINE int predict_split_ok(double split)
   if (0 == result) {
     fprintf(stderr, "Training fraction %g is outside (0, 1).\n", split);
   }
+  return result;
+}
+
+
+/* Builds the model with every thread there is, or with the calling one without OpenMP. */
+LIBXS_INLINE int predict_build(libxs_predict_t* model, int nclusters, int order, double quality)
+{
+  int result = EXIT_FAILURE;
+#if defined(_OPENMP)
+# pragma omp parallel
+  { const int tid = omp_get_thread_num();
+    const int built = libxs_predict_build_task(model, nclusters, order, quality,
+      tid, omp_get_num_threads());
+    if (0 == tid) result = built;
+  }
+#else
+  result = libxs_predict_build(model, nclusters, order, quality);
+#endif
   return result;
 }
 

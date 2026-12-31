@@ -75,6 +75,14 @@
 #if !defined(LIBXS_PREDICT_LINEMARGIN)
 #  define LIBXS_PREDICT_LINEMARGIN 0.05
 #endif
+/**
+ * Steps of a longer forecast that the mode trial and a forest's probes learn and
+ * score, spread evenly from the first to the last. A forest grows its trees per
+ * step, so its share of a trial grows with them.
+ */
+#if !defined(LIBXS_PREDICT_TRIALSTEPS)
+#  define LIBXS_PREDICT_TRIALSTEPS 12
+#endif
 /* Blends of a series forecast: per share of the lines the weights of the last value. */
 #define INTERNAL_LIBXS_PREDICT_NBLEND (LIBXS_PREDICT_LINEGRID * LIBXS_PREDICT_PERSISTGRID)
 /* Trees of a member's forest where the caller asked for no count: the median over members stands in for the rest. */
@@ -766,6 +774,8 @@ LIBXS_EXTERN_C struct libxs_predict_t {
    */
   int ts_level, ts_pyramid, ts_level_eff, ts_pyramid_eff;
   int diff_mode, diff_order;
+  /* steps ahead a probe forecasts, its outputs evenly spread among them (0: an output per step) */
+  int ts_span;
   int refine;
   /** Absent inputs accepted (set_missing), and whether any is actually present.
    *  The second is derived - from the entries at build, from the stored points
@@ -5241,6 +5251,15 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_score(
 }
 
 
+/* The step ahead (from zero) that output i forecasts. */
+LIBXS_API_INLINE int internal_libxs_predict_ts_step(const libxs_predict_t* model, int i)
+{
+  const int n = model->noutputs;
+  return (1 < n && n < model->ts_span)
+    ? (int)(((size_t)i * (model->ts_span - 1) + (n - 1) / 2) / (n - 1)) : i;
+}
+
+
 /**
  * Score one window by building the model the caller will actually get.
  *
@@ -5258,12 +5277,16 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_score(
  * its tasks; shared is then the model whose fields carry the team's state, as
  * in the mode trial. A single task passes NULL for barrier and shared.
  *
+ * With fewer outputs than the model has steps (nout), the probe learns that many
+ * steps, evenly spread, and is scored on them.
+ *
  * Returns the weighted mean absolute error over the horizon, or a large value
  * if the window cannot be scored.
  */
 LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
   libxs_barrier_t* barrier, libxs_predict_t* shared, const libxs_predict_t* model,
-  int w, int nfold, int decompose, double* persist, int cum, int tid, int ntasks)
+  int w, int nfold, int decompose, int nout, double* persist, int cum, int tid,
+  int ntasks)
 {
   const int s = model->nseries;
   const int a = model->naux;
@@ -5294,7 +5317,7 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
       int built = 0;
       if (cut <= w + h) continue; /* the same verdict on every task */
       if (0 == tid) {
-        probe = libxs_predict_create(s * w + a + model->nderiv, h);
+        probe = libxs_predict_create(s * w + a + model->nderiv, nout);
         if (NULL != probe) {
           int step_pool = 0;
           double* step = (double*)LIBXS_PREDICT_MALLOC(
@@ -5303,6 +5326,7 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
             int t, j;
             /* one model is scored: the probe plans no ensemble, not even when the variable asks */
             probe->nens = 0;
+            probe->ts_span = h;
             probe->persist_mode = -1;
             probe->line_mode = -1;
             probe->eval_mode = model->eval_mode;
@@ -5326,8 +5350,9 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
             probe->window = w;
             if (NULL != model->transforms) {
               int o;
-              for (o = 0; o < h; ++o) {
-                libxs_predict_set_transform(probe, o, model->transforms[o]);
+              for (o = 0; o < nout; ++o) {
+                libxs_predict_set_transform(probe, o,
+                  model->transforms[internal_libxs_predict_ts_step(probe, o)]);
               }
             }
             for (t = 0; t < cut; ++t) {
@@ -5390,9 +5415,9 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
               x[we * s + j] = model->aux_buf[(size_t)t * a + j];
             }
             libxs_predict_eval(NULL, probe, x, y, NULL, 1);
-            for (j = 0; j < h; ++j) {
-              const double d = y[j]
-                - model->ts_buf[(size_t)(t + j) * s + model->target];
+            for (j = 0; j < nout; ++j) {
+              const double d = y[j] - model->ts_buf[
+                (size_t)(t + internal_libxs_predict_ts_step(probe, j)) * s + model->target];
               part[0] += internal_libxs_predict_loss(model, d);
             }
             if (NULL != persist) { /* the same forecasts drawn toward the last value */
@@ -5408,8 +5433,9 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
                 }
                 internal_libxs_predict_tsline_eval(model, fold, x, line);
               }
-              for (j = 0; j < h; ++j) {
-                const double truth = model->ts_buf[(size_t)(t + j) * s + model->target];
+              for (j = 0; j < nout; ++j) {
+                const int ahead = internal_libxs_predict_ts_step(probe, j);
+                const double truth = model->ts_buf[(size_t)(t + ahead) * s + model->target];
                 /* changes add up to the values, in which the last one cancels */
                 if (0 != cum) { cy += y[j]; ct += truth; }
                 for (g = 0; g < LIBXS_PREDICT_PERSISTGRID; ++g) {
@@ -5420,8 +5446,8 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
                   part[2 + g] += internal_libxs_predict_ts_loss(model, d);
                   for (b = 1; b < LIBXS_PREDICT_LINEGRID && NULL != fold; ++b) {
                     const double wb = (double)b / (LIBXS_PREDICT_LINEGRID - 1);
-                    const double e = line[j] - model->ts_line->raw[
-                      (size_t)(t + cum + j) * s + model->target];
+                    const double e = line[ahead] - model->ts_line->raw[
+                      (size_t)(t + cum + ahead) * s + model->target];
                     part[2 + b * LIBXS_PREDICT_PERSISTGRID + g] += internal_libxs_predict_ts_loss(
                       model, d + wb * (e - d));
                   }
@@ -5457,12 +5483,12 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
       }
       if (0 != built && 0 < own[1]) {
         const double nsc = own[1];
-        fold_err += fw * own[0] / (nsc * h);
+        fold_err += fw * own[0] / (nsc * nout);
         fold_wsum += fw;
         if (NULL != persist) { /* a fold's errors weigh as its error does */
           int g;
           for (g = 0; g < INTERNAL_LIBXS_PREDICT_NBLEND; ++g) {
-            persist[g] += fw * own[2 + g] / (nsc * h);
+            persist[g] += fw * own[2 + g] / (nsc * nout);
           }
         }
       }
@@ -5481,11 +5507,31 @@ LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe_ex(
 }
 
 
+/**
+ * Outputs of the mode trial's probes: every step of a short forecast, else evenly
+ * spread ones. A differenced model needs each step, as its changes add up.
+ */
+LIBXS_API_INLINE int internal_libxs_predict_ts_trialsteps(const libxs_predict_t* model)
+{
+  return (0 > model->diff_mode && LIBXS_PREDICT_TRIALSTEPS < model->noutputs)
+    ? LIBXS_PREDICT_TRIALSTEPS : model->noutputs;
+}
+
+
+/* Outputs of the probes that score a mode by itself: only a forest pays per step. */
+LIBXS_API_INLINE int internal_libxs_predict_ts_probesteps(
+  const libxs_predict_t* model, int decompose)
+{
+  return (LIBXS_PREDICT_RF == decompose)
+    ? internal_libxs_predict_ts_trialsteps(model) : model->noutputs;
+}
+
+
 LIBXS_API_INLINE double internal_libxs_predict_ts_window_probe(
   const libxs_predict_t* model, int w, int nfold, int decompose)
 {
   return internal_libxs_predict_ts_window_probe_ex(NULL, NULL, model, w, nfold,
-    decompose, NULL, 0, 0, 1);
+    decompose, internal_libxs_predict_ts_probesteps(model, decompose), NULL, 0, 0, 1);
 }
 
 
@@ -5509,8 +5555,9 @@ LIBXS_API_INLINE int internal_libxs_predict_ts_persist_on(const libxs_predict_t*
  * hold on the sunspot series.
  *
  * Where the decomposition trial built this model on these folds already, its
- * errors are taken from there and nothing is built. A differenced model is
- * scored on its changes, which add up to the values it forecasts.
+ * errors are taken from there and nothing is built, unless it scored fewer steps
+ * than this trial does: a mode then blends alike, named or chosen. A differenced
+ * model is scored on its changes, which add up to the values it forecasts.
  *
  * Every task of the team enters, and each fold's probe is built by all of them
  * with its windows dealt across the tasks. The builder alone used to build the
@@ -5526,8 +5573,10 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_persist_trial(libxs_barrier_t* b
   const int last = internal_libxs_predict_ts_persist_on(model);
   if (0 < model->window && 1 >= cum && (0 != last || NULL != model->ts_line)) {
     /* the builder's verdict: the candidates' errors are freed by it below */
+    const int nout = internal_libxs_predict_ts_probesteps(model, model->decompose);
     const int reuse = libxs_barrier_bcast(barrier, tid, 0,
-      (NULL != model->ts_cand_persist && 0 < model->ts_cand_won) ? 1 : 0);
+      (NULL != model->ts_cand_persist && 0 < model->ts_cand_won
+        && nout == internal_libxs_predict_ts_trialsteps(model)) ? 1 : 0);
     double own[INTERNAL_LIBXS_PREDICT_NBLEND] = { 0 };
     /* only the builder reads the candidates' errors, which it frees afterwards */
     double* const err = (0 != reuse && 0 == tid)
@@ -5540,7 +5589,7 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_persist_trial(libxs_barrier_t* b
       const char* const fe = getenv("LIBXS_PREDICT_WINDOW_FOLDS");
       const int nfold = (NULL != fe) ? LIBXS_MAX(atoi(fe), 1) : 3;
       score = internal_libxs_predict_ts_window_probe_ex(barrier, model,
-        model, w - cum, nfold, model->decompose, err, cum, tid, ntasks);
+        model, w - cum, nfold, model->decompose, nout, err, cum, tid, ntasks);
     }
     if (0 == tid && 1e30 > score) {
       const int ng = (0 != last) ? LIBXS_PREDICT_PERSISTGRID : 1;
@@ -5976,6 +6025,7 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_expand(libxs_predict_t* model)
 {
   const int s = model->nseries;
   const int h = model->noutputs;
+  const int span = LIBXS_MAX(model->ts_span, h);
   int nts = model->nts, diff_d, w, m, nwindows;
   int raw_pool = 0, in_pool = 0, out_pool = 0, wf;
   const char* const lenv = getenv("LIBXS_PREDICT_LEVEL");
@@ -6024,7 +6074,7 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_expand(libxs_predict_t* model)
   if (m != model->ninputs) {
     model->ninputs = m;
   }
-  nwindows = nts - w - h + 1;
+  nwindows = nts - w - span + 1;
   raw = (double*)LIBXS_PREDICT_MALLOC((size_t)2 * s * w * sizeof(double), raw_pool);
   /**
    * One pair of window buffers for the whole scan rather than a pair per
@@ -6060,7 +6110,8 @@ LIBXS_API_INLINE void internal_libxs_predict_ts_expand(libxs_predict_t* model)
         memcpy(inputs, lags, (size_t)m * sizeof(double));
       }
       for (i = 0; i < h; ++i) {
-        outputs[i] = model->ts_buf[(t + w + i) * s + model->target];
+        outputs[i] = model->ts_buf[
+          (t + w + internal_libxs_predict_ts_step(model, i)) * s + model->target];
       }
       if (EXIT_SUCCESS == internal_libxs_predict_grow(model)) {
         double* slot = internal_libxs_predict_slot(model, model->nentries);

@@ -103,7 +103,7 @@ int main(int argc, char* argv[])
         vals[1] = darwin[t];
         libxs_predict_push(NULL, model, vals, NULL);
       }
-      if (EXIT_SUCCESS == libxs_predict_build(model, 0, 2, quality)) {
+      if (EXIT_SUCCESS == predict_build(model, 0, 2, quality)) {
         libxs_predict_query_t qi;
         LIBXS_MEMZERO(&qi);
         libxs_predict_query(model, &qi);
@@ -133,7 +133,7 @@ int main(int argc, char* argv[])
             vals[1] = darwin[t];
             libxs_predict_push(NULL, raw_model, vals, NULL);
           }
-          if (EXIT_SUCCESS == libxs_predict_build(raw_model, 0, 2, quality)) {
+          if (EXIT_SUCCESS == predict_build(raw_model, 0, 2, quality)) {
             libxs_predict_query_t rqi;
             LIBXS_MEMZERO(&rqi);
             libxs_predict_query(raw_model, &rqi);
@@ -156,7 +156,7 @@ int main(int argc, char* argv[])
           for (t = 0; t < train_end; ++t) {
             libxs_predict_push(NULL, solo_model, &tahiti[t], NULL);
           }
-          if (EXIT_SUCCESS == libxs_predict_build(solo_model, 0, 2, quality)) {
+          if (EXIT_SUCCESS == predict_build(solo_model, 0, 2, quality)) {
             libxs_predict_query_t sqi;
             LIBXS_MEMZERO(&sqi);
             libxs_predict_query(solo_model, &sqi);

@@ -523,14 +523,22 @@ LIBXS_API_INLINE void internal_libxs_predict_decompose_score(
     /* an ensemble's model holds the longest window, its decomposition is chosen where one model would be */
     const int wtrial = (0 < model->nmember && 0 < model->ens_wtrial)
       ? model->ens_wtrial : model->window;
-    for (c = tid; c < LIBXS_PREDICT_NCAND; c += ntasks) {
-      total[c] = 1e30;
-      if (0 != internal_libxs_predict_cand_ok(model, c)) {
+    const int nout = internal_libxs_predict_ts_trialsteps(model);
+    double* const persist = model->ts_cand_persist;
+    /* the team builds each candidate, as for a table: a forest alone outlasts all the others */
+    for (c = 0; c < LIBXS_PREDICT_NCAND; ++c) {
+      double err[INTERNAL_LIBXS_PREDICT_NBLEND] = { 0 };
+      const double s = (0 != internal_libxs_predict_cand_ok(model, c))
+        ? internal_libxs_predict_ts_window_probe_ex(barrier, model, model, wtrial, nfold,
+          internal_libxs_predict_cand_mode(c), nout, (NULL != persist) ? err : NULL,
+          0, tid, ntasks)
+        : 1e30;
+      if (0 == tid) {
+        total[c] = s;
         /* in its own slot: the weights of the winner then need no build of their own */
-        total[c] = internal_libxs_predict_ts_window_probe_ex(
-          NULL, NULL, model, wtrial, nfold, internal_libxs_predict_cand_mode(c),
-          (NULL != model->ts_cand_persist) ? (model->ts_cand_persist
-            + (size_t)c * INTERNAL_LIBXS_PREDICT_NBLEND) : NULL, 0, 0, 1);
+        if (NULL != persist) {
+          memcpy(persist + (size_t)c * INTERNAL_LIBXS_PREDICT_NBLEND, err, sizeof(err));
+        }
       }
     }
   }
