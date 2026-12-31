@@ -41,6 +41,10 @@
 #if !defined(LIBXS_PREDICT_GBT_SPAN)
 #  define LIBXS_PREDICT_GBT_SPAN 2
 #endif
+/* Held-back rows from which a gain of deeper trees rules out shallower ones untried. */
+#if !defined(LIBXS_PREDICT_GBT_NFIRM)
+#  define LIBXS_PREDICT_GBT_NFIRM 4096
+#endif
 /** Shares of the rows a tree sees and of the inputs a node tries. */
 #if !defined(LIBXS_PREDICT_GBT_ROWS)
 #  define LIBXS_PREDICT_GBT_ROWS 0.8
@@ -1079,16 +1083,20 @@ LIBXS_API_INLINE void internal_libxs_predict_gbt_turn(
  * Boosts the output with every depth on trial and leaves the one the held-back
  * rows lose least with (work->depth), and what they said about it. Returns its
  * number of rounds, zero if all failed.
+ *
+ * With many rows held back the loss has one minimum over the depth: once deeper
+ * trees win, the shallower ones are not tried, which take the most rounds. With
+ * few rows noise makes a second minimum, and every depth is tried.
  */
 LIBXS_API_INLINE int internal_libxs_predict_gbt_depth_trial(const libxs_predict_t* model,
   const internal_libxs_predict_gbt_ctx_t* c, internal_libxs_predict_gbt_work_t* w,
   internal_libxs_predict_gbt_t* out, int tid, int ntasks)
 {
-  static const int step[] = { 0, -1, 1 };
+  static const int step[] = { 0, 1, -1 };
   const int n = (0 != LIBXS_PREDICT_GBT_SPAN) ? (int)(sizeof(step) / sizeof(*step)) : 1;
   double least = HUGE_VAL;
-  int result = 0, depth = LIBXS_PREDICT_GBT_DEPTH, i, j;
-  for (i = 0; i < n; ++i) {
+  int result = 0, depth = LIBXS_PREDICT_GBT_DEPTH, settled = 0, i, j;
+  for (i = 0; i < n && 0 == settled; ++i) {
     const int trial = LIBXS_PREDICT_GBT_DEPTH + step[i] * LIBXS_PREDICT_GBT_SPAN;
     int rounds, better = 0;
     if (0 == tid) {
@@ -1109,7 +1117,10 @@ LIBXS_API_INLINE int internal_libxs_predict_gbt_depth_trial(const libxs_predict_
       else if (0 < result) internal_libxs_predict_gbt_swap(w);
       w->depth = depth;
     }
-    if (0 != libxs_barrier_bcast(w->team, tid, 0, better)) result = rounds;
+    if (0 != libxs_barrier_bcast(w->team, tid, 0, better)) {
+      result = rounds;
+      settled = (0 < step[i] && LIBXS_PREDICT_GBT_NFIRM <= c->nheld) ? 1 : 0;
+    }
   }
   return result;
 }
