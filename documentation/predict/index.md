@@ -220,10 +220,13 @@ so that split holds out the largest shapes. The others use `mix`.
 | Crystals, accuracy (all queries)    | **82.3%** | 78.3%     |
 | Crystals, precision at ~47% coverage| **96.8%** | 96.5%     |
 | Earthquakes, MAE                    | 0.237     | 0.237     |
-| ETTh1, MSE (same 231-hour windows)  | **0.075** | 0.210     |
+| ETTh1, MSE (same 231-hour windows) †| **0.075** | 0.210     |
 
 Reading a window relative to its last value  
 moves the result more than the model choice does.
+
+<span class="dim">† Forecast by the linear part alone, which held-back data chose;
+the neighbors alone reach 0.081</span>
 
 Note: crystal rows come from a gate sweep (`GATE=...`), not one threshold - at
 the single 0.9 gate it reads 96.4%/52.3% against 98.6%/19.9%, which looks like a
@@ -234,11 +237,12 @@ useful (at ~70% coverage 93.8% against 90.2%). It overtakes only below ~35%
 coverage, reaching 100% at 1.8%. Earthquakes: 0.254 if the boosted objective is
 left unaligned to the MAE metric, which alone inverts the result. ETT: both read
 the window of 231 hours the sizer selects; ours reads it relative to its last
-value, which the build chooses by trial, and draws the forecast toward that value
-and toward a linear forecast from the same window, each as far as held-back data
-says (0.081 without the linear one). Its trials decide by squared error, the
-metric's own (0.082 by absolute error), as XGBoost's objective is squared error
-here and absolute error on earthquakes: each side keeps its defaults, with its
+value, which the build chooses by trial. Held-back data also decides how far the
+forecast is drawn toward the last value and toward a linear forecast from the same
+window. Here the linear one takes all of it: 0.075 is a linear regression, as DLinear
+and NLinear are, and the neighbors alone reach 0.081. The trials decide by squared
+error, the metric's own (0.082 by absolute error), as XGBoost's objective is squared
+error here and absolute error on earthquakes: each side keeps its defaults, with its
 objective matched to the metric, and nothing is tuned. Five windows instead of
 one (opt-in) reach 0.072.
 Persistence (repeat the last value) scores 0.117.
@@ -340,7 +344,7 @@ volatile as its training period: QLIKE 0.71 against 0.74 (GARCH, p = 0.31) and
 
 | Domain         | Ours                       | Literature      | Confidence               |
 | -------------- | -------------------------: | --------------: | ------------------------ |
-| ETT\*\* (H=96) | MSE 0.075 (persist. 0.117) | 0.053–0.056     | 22k coefficients, CPU    |
+| ETT\*\* (H=96) | MSE 0.075 (persist. 0.117) | 0.053–0.056     | linear, 22k coefficients |
 | Sunspots       | MAE 15.7 (19.8 at t+6)     | MAE 19.8–45.5   | 1.0 (dense cycles)       |
 | Discharge      | 0.11 err/σ                 | 0.10–0.47 err/σ | 1.0 (seasonal)           |
 | SOI\*          | MAE 0.77 mb (month avg. 0.82) | –            | 1.0 (no clear lead)      |
