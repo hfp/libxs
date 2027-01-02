@@ -698,7 +698,8 @@ LIBXS_API void libxs_predict_set_target(libxs_predict_t* model, int target);
  * LIBXS_PREDICT_SETDIFF: auto feature selection via setdiff scores.
  * LIBXS_PREDICT_FISHER: auto feature selection via Fisher criterion.
  * LIBXS_PREDICT_RF: Random Forest classification or regression (per-output),
- *   joined by boosted trees and lines unless libxs_predict_set_forest names its size.
+ *   joined by boosted trees, lines, and a smoother unless libxs_predict_set_forest
+ *   names its size.
  * LIBXS_PREDICT_HKNN: hierarchical kNN over a Fisher/Gini-guided
  *   kd-tree partition refined by Lloyd iterations.
  *
@@ -1011,15 +1012,16 @@ LIBXS_API void libxs_predict_set_category(libxs_predict_t* model,
 /**
  * Size of the forest LIBXS_PREDICT_RF grows, and how deep its trees may go.
  *
- * ntrees > 0: that many trees per output, and neither boosted trees nor lines.
+ * ntrees > 0: that many trees per output, and no boosted trees, lines, or smoother.
  * ntrees == 0 (default): 64 trees per output, joined by boosted trees. Each of
  *   these is small and grown on what the trees before it leave wrong, until rows
  *   held back stop improving. The same rows weigh the boosted trees against the
  *   forest, which may leave the forest alone, and tell how deep these trees go and
  *   whether they are better off with sums and differences of two inputs. Last,
- *   they tell what share of the answer a linear model gets (logistic for a class).
- *   A model takes longer to build and is larger with boosted trees; name the number
- *   of trees to bound either.
+ *   they tell what share of the answer a linear model gets (logistic for a class),
+ *   and then a smoother (kernel ridge regression), which keeps up to 4096 rows.
+ *   A model takes longer to build and is larger with these; name the number of trees
+ *   to bound either.
  * max_depth > 0: that depth for every output.
  * max_depth == 0 (default): twice the base-2 logarithm of the entry count, as
  *   before.

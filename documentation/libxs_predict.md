@@ -92,8 +92,12 @@ Controls input processing and prediction strategy:
   sums and differences of two inputs and read them where the
   held-back rows clearly gain by it. A linear model (logistic
   for classes) gets a share of the answer where these rows gain
-  by that, mostly in small and noisy tables. Persisted in
-  save/load.
+  by that, mostly in small and noisy tables. So does a smoother
+  (kernel ridge regression), whose answer weighs the stored rows
+  by how close their inputs are to the query: it follows smooth
+  rules made of several inputs at once, which trees approximate
+  by steps. It reads at most 4096 rows (fewer beyond 256 inputs),
+  and has no part in a series. Persisted in save/load.
 - HKNN: hierarchical kNN. An output-aware partition replaces
   the clustering step; inference is kNN within each partition.
 
@@ -264,7 +268,7 @@ void libxs_predict_set_forest(libxs_predict_t* model,
 | `set_floor`   | Floor (0..1) the confidence rescalings pull toward; 0 (default) disables them. Persisted. |
 | `set_missing` | Non-zero: `load_csv` admits rows with an empty or unparsable input field as absent (NaN) instead of skipping them (default 0). Call before push. |
 | `set_category` | Whether an input (negative: every input) is a category, whose values are names without an order: non-zero yes, 0 no, negative (default) found at build. The forest reads its levels beside its values, one input per level for up to 12 levels, otherwise how many rows hold the row's level; other modes read the values as they are. Found among inputs of whole numbers: with many levels where the rows per level jump from level to level (fingerprint decay), with few where a straight line over the levels does not explain the outputs. No series. Call before build; what the build settled on is persisted. |
-| `set_forest`  | `LIBXS_PREDICT_RF` trees per output (ntrees>0: that many, and neither boosted trees nor lines; default 64 with both) and depth (max_depth>0 fixed, 0 (default) derived from the entry count, <0 selected per output at build). Call before build; not persisted. |
+| `set_forest`  | `LIBXS_PREDICT_RF` trees per output (ntrees>0: that many, and neither boosted trees, lines, nor smoother; default 64 with all of them) and depth (max_depth>0 fixed, 0 (default) derived from the entry count, <0 selected per output at build). Call before build; not persisted. |
 
 ```C
 typedef enum libxs_predict_coord_t {
@@ -891,6 +895,7 @@ All are read at build and default to the behavior without them.
 | `LIBXS_PREDICT_CATEGORY`        | 0 leaves categories to `libxs_predict_set_category` alone: an input the caller said nothing about is none. |
 | `LIBXS_PREDICT_PAIRS`           | 0 keeps the boosted trees from trying sums and differences of two inputs. By default up to 16 are chosen by what they tell about the outputs beyond either input, and an output reads them where its held-back loss falls by more than two standard errors. No series. |
 | `LIBXS_PREDICT_LINES`           | 0 keeps the linear model out of the forest's answers. By default an output's held-back rows choose its share, half of which is taken if they gain by more than one standard error. Also turns off the lines of a series forecast (as `libxs_predict_set_series_lines`). |
+| `LIBXS_PREDICT_SMOOTH`          | 0 keeps the smoother (kernel ridge regression over at most 4096 rows) out of the forest's answers. By default an output's held-back rows choose its share, if they gain by any. It costs build time and a larger model, as the model keeps the rows it reads. No series, and no output of more than 32 classes. |
 | `LIBXS_PREDICT_RF_FRONTIER`     | N > 0 builds each forest tree in up to N (at most 64) frontier parts; the trees are the same. Off by default. |
 | `LIBXS_PREDICT_RF_RANDOM`       | Split kind of a regression forest: 1 cuts at random points (extremely randomized trees), 0 at the best point; unset, it is scored per output at build. |
 | `LIBXS_PREDICT_RF_SEED`         | Seed of the forest's bootstraps, split trials and held-back rows (default 1013). Other seeds draw other forests of the same kind, to measure how much a result owes to the draw. |

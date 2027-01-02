@@ -541,6 +541,11 @@ typedef struct internal_libxs_predict_gbt_t {
    *  answer, and per score the level and then two coefficients per input. */
   double share;
   float* line;
+  /** Share of the smoother (libxs_predict_smooth.h) in what these answer, what turns
+   *  a distance into likeness, and the steepness of the class shares; and per score the
+   *  coefficients of the rows and then the level. */
+  double bend, scale, slope;
+  float* coef;
   int ntrees, kn;
 } internal_libxs_predict_gbt_t;
 
@@ -658,6 +663,8 @@ typedef struct internal_libxs_predict_rf_t {
   /** Least and largest value of each input the lines read, NULL without lines. */
   double* clip;
   int nline;
+  /** The rows of the smoother, NULL without it. */
+  struct internal_libxs_predict_smooth_t* smooth;
   /**
    * The rows built from: the hash of their nraw inputs, ascending, and beside
    * it their outputs and weight. Boosted trees smooth over the rows they were
@@ -1046,6 +1053,8 @@ LIBXS_API_INLINE int internal_libxs_predict_build_impl(libxs_barrier_t* barrier,
   int tid, int ntasks);
 LIBXS_API_INLINE void internal_libxs_predict_bank_all(libxs_predict_t* model);
 LIBXS_API_INLINE void internal_libxs_predict_ens_free(libxs_predict_t* model);
+LIBXS_API_INLINE void internal_libxs_predict_smooth_free(
+  struct internal_libxs_predict_smooth_t* s);
 LIBXS_API_INLINE void internal_libxs_predict_tsline_free(
   struct internal_libxs_predict_tsline_t* line);
 
@@ -1127,10 +1136,12 @@ LIBXS_API_INLINE void internal_libxs_predict_rf_free(internal_libxs_predict_rf_t
         for (t = 0; t < rf->gbt[i].ntrees; ++t) free(rf->gbt[i].trees[t].nodes);
         free(rf->gbt[i].trees);
         free(rf->gbt[i].line);
+        free(rf->gbt[i].coef);
       }
       free(rf->gbt);
     }
     free(rf->clip);
+    internal_libxs_predict_smooth_free(rf->smooth);
     free(rf->seen);
     free(rf->seen_out);
     free(rf);
@@ -4861,6 +4872,7 @@ LIBXS_API_INLINE void internal_libxs_predict_input_groups(libxs_predict_t* model
 #include "libxs_predict_rf.h"
 #include "libxs_predict_pair.h"
 #include "libxs_predict_line.h"
+#include "libxs_predict_smooth.h"
 #include "libxs_predict_gbt.h"
 #include "libxs_predict_hknn.h"
 #include "libxs_predict_tsline.h"

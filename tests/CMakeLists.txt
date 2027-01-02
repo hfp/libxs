@@ -42,6 +42,7 @@ set(
   predict_serial
   predict_series
   predict_shape
+  predict_smooth
   predict_tsline
   predict_unique
   predict_weights

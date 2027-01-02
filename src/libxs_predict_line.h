@@ -49,8 +49,6 @@
 #define INTERNAL_LIBXS_PREDICT_LINE_NCG 100
 /** Blocks of rows that are summed separately. */
 #define INTERNAL_LIBXS_PREDICT_LINE_NBLOCK 32
-/** Steps of the share. */
-#define INTERNAL_LIBXS_PREDICT_LINE_NSHARE 20
 
 /** The rows the lines of every output are fitted to. */
 typedef struct internal_libxs_predict_line_ctx_t {
